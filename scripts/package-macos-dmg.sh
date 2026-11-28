@@ -30,7 +30,7 @@ cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 cp "$BUILD/nexus-server" "$APP/Contents/Resources/nexus-server"
 chmod 755 "$APP/Contents/Resources/nexus-server"
-"$SWIFTC" -parse-as-library -O -framework AppKit -framework Security -framework UniformTypeIdentifiers \
+"$SWIFTC" -target arm64-apple-macos13.0 -parse-as-library -O -framework AppKit -framework Security -framework WebKit \
   "$ROOT/packaging/macos/NexusAgent/main.swift" -o "$APP/Contents/MacOS/Nexus Agent"
 chmod 755 "$APP/Contents/MacOS/Nexus Agent"
 

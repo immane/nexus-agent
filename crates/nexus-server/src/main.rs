@@ -529,11 +529,14 @@ fn main() {
         None => None,
     };
     let session_store = session_store.map(|directory| {
-        let store = nexus_session::FileSessionStore::open(directory).unwrap_or_else(|_| {
+        let store = nexus_session::FileSessionStore::open(&directory).unwrap_or_else(|_| {
             eprintln!("nexus-server: cannot open session store");
             std::process::exit(1);
         });
-        nexus_runtime::SessionStoreHandle::new(Box::new(store))
+        (
+            nexus_runtime::SessionStoreHandle::new(Box::new(store)),
+            directory,
+        )
     });
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|error| {
         eprintln!("nexus-server: cannot bind 127.0.0.1:{port} ({error})");
@@ -568,8 +571,15 @@ fn main() {
         eprintln!("nexus-server: invalid tool settings ({error})");
         std::process::exit(2);
     }
-    if let Some(store) = session_store {
+    if let Some((store, directory)) = session_store {
         server.set_session_store(store);
+        if server
+            .load_session_projects(std::path::Path::new(&directory))
+            .is_err()
+        {
+            eprintln!("nexus-server: cannot open session project bindings");
+            std::process::exit(1);
+        }
     }
     server.set_projects(project_catalog, projects_path);
     if benchmark_pilot {

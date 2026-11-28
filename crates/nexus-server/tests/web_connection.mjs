@@ -53,8 +53,9 @@ test('desktop login clears the fragment before exchanging the one-use code', asy
   const replacements = [];
   const context = vm.createContext({
     URLSearchParams,
+    AbortController, setTimeout, clearTimeout,
     TOKEN_PATTERN: /^[a-f\d]{64}$/i,
-    location: { hash: `#nexus-login=${code}`, pathname: '/', search: '' },
+    location: { hash: `#nexus-login=${code}`, pathname: '/', search: '?desktop=1&launch=public-nonce' },
     history: { replaceState: (...args) => replacements.push(args) },
     api: async (...args) => {
       calls.push(args);
@@ -62,13 +63,14 @@ test('desktop login clears the fragment before exchanging the one-use code', asy
     },
   });
   const start = source.indexOf('async function redeemDesktopLoginCode()');
-  const end = source.indexOf('void (async () => {', start);
+  const end = source.indexOf('async function signInFromLocation(', start);
   vm.runInContext(source.slice(start, end), context);
 
   const exchange = vm.runInContext('redeemDesktopLoginCode()', context);
-  assert.deepEqual(replacements, [[null, '', '/']]);
+  assert.deepEqual(replacements, [[null, '', '/?desktop=1']]);
   assert.equal(await exchange, 'd'.repeat(64));
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[
+  assert.ok(calls[0][1].signal instanceof AbortSignal);
+  assert.deepEqual(calls.map(([path, { signal, ...options }]) => [path, JSON.parse(JSON.stringify(options))]), [[
     '/desktop-login',
     { method: 'POST', credential: '', body: { code } },
   ]]);
@@ -85,8 +87,45 @@ test('malformed desktop login fragments are removed without an API request', asy
     api: async () => { requested = true; },
   });
   const start = source.indexOf('async function redeemDesktopLoginCode()');
-  const end = source.indexOf('void (async () => {', start);
+  const end = source.indexOf('async function signInFromLocation(', start);
   vm.runInContext(source.slice(start, end), context);
   assert.equal(await vm.runInContext('redeemDesktopLoginCode()', context), '');
   assert.equal(requested, false);
+});
+
+test('an expired desktop link reports a sign-in failure without using a stale token', async () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const location = { hash: `#nexus-login=${'a'.repeat(64)}`, pathname: '/', search: '?desktop=app' };
+  const status = [];
+  const connections = [];
+  const state = { connected: false, embedded: true };
+  const dom = { connectionDetail: {} };
+  const context = vm.createContext({
+    URLSearchParams, AbortController, setTimeout, clearTimeout,
+    location, state, dom,
+    TOKEN_PATTERN: /^[a-f\d]{64}$/i,
+    history: { replaceState() { location.hash = ''; } },
+    api: async (_, { body }) => {
+      if (body.code === 'a'.repeat(64)) throw new Error('expired');
+      return { token: 'd'.repeat(64) };
+    },
+    readSavedCredential: () => 'b'.repeat(64),
+    connect: async (token) => {
+      connections.push(token);
+      state.connected = token === 'd'.repeat(64);
+    },
+    setConnectionStatus: (text) => status.push(text),
+    setRunStatus() {}, updateControls() {},
+  });
+  vm.runInContext(source.slice(source.indexOf('async function redeemDesktopLoginCode()'),
+    source.indexOf('const desktopLoginExchange =')), context);
+  await vm.runInContext('signInFromLocation(redeemDesktopLoginCode())', context);
+  assert.deepEqual(connections, []);
+  assert.deepEqual(status, ['Sign-in failed']);
+  assert.match(dom.connectionDetail.textContent, /Sign in with Nexus Agent/);
+
+  location.hash = `#nexus-login=${'c'.repeat(64)}`;
+  await vm.runInContext('signInFromLocation(redeemDesktopLoginCode())', context);
+  assert.deepEqual(connections, ['d'.repeat(64)]);
+  assert.equal(location.hash, '');
 });

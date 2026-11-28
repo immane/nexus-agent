@@ -22,6 +22,8 @@ const dom = {
   connect: document.querySelector('#connect'),
   disconnect: document.querySelector('#disconnect'),
   connectionStatus: document.querySelector('#connection-status'),
+  desktopReconnect: document.querySelector('#desktop-reconnect'),
+  welcomeDesktopSignIn: document.querySelector('#welcome-desktop-sign-in'),
   connectionDetail: document.querySelector('#connection-detail'),
   thinkingForm: document.querySelector('#thinking-form'),
   taskThinking: document.querySelector('#task-thinking'),
@@ -38,6 +40,7 @@ const dom = {
   sidebarResizer: document.querySelector('#sidebar-resizer'),
   addProjectSidebar: document.querySelector('#add-project-sidebar'),
   projectsNote: document.querySelector('#projects-note'),
+  previewProjectImport: document.querySelector('#preview-project-import'),
   projectList: document.querySelector('#project-list'),
   projectForm: document.querySelector('#project-form'),
   projectName: document.querySelector('#project-name'),
@@ -270,6 +273,7 @@ dom.theme.addEventListener('change', (event) => {
 /* Installation */
 
 let deferredInstallPrompt = null;
+const desktopMode = new URLSearchParams(location.search).get('desktop');
 
 function runningStandalone() {
   return window.matchMedia?.('(display-mode: standalone)')?.matches === true
@@ -278,6 +282,11 @@ function runningStandalone() {
 
 function updateInstallDisplay(message) {
   if (!dom.installApp || !dom.installNote) return;
+  if (desktopMode === 'app') {
+    dom.installApp.hidden = true;
+    dom.installNote.textContent = 'You are using the Nexus Agent desktop app.';
+    return;
+  }
   if (message) {
     dom.installApp.hidden = true;
     dom.installNote.textContent = message;
@@ -327,7 +336,7 @@ dom.installApp?.addEventListener('click', async () => {
 window.matchMedia?.('(display-mode: standalone)').addEventListener?.('change', () => updateInstallDisplay());
 updateInstallDisplay();
 
-if ('serviceWorker' in navigator) {
+if (desktopMode !== 'app' && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
     // The workspace remains usable when installation is unavailable.
   });
@@ -380,10 +389,21 @@ function updateModelDisplay() {
 // repeating it in the top bar.
 function updateWelcome() {
   dom.welcomeConnect.hidden = state.connected || state.connecting;
+  if (state.embedded) {
+    dom.welcomeDesktopSignIn.hidden = dom.welcomeConnect.hidden;
+    dom.welcomeConnect.hidden = true;
+  }
+  if (dom.desktopReconnect) {
+    dom.desktopReconnect.hidden = !state.embedded || state.connected || state.connecting || !dom.welcome.hidden;
+  }
   if (!state.connected) {
     dom.welcomeContext.textContent = state.connecting
       ? 'Connecting to your local Nexus server…'
-      : 'Connect to your local Nexus server to start.';
+      : state.desktopLogin
+        ? state.embedded
+          ? 'Sign in with Nexus Agent to continue.'
+          : 'Choose Open in Default Browser from the Nexus Agent menu to sign in again.'
+        : 'Connect to your local Nexus server to start.';
     return;
   }
   const parts = [];
@@ -572,7 +592,9 @@ function markUnauthorized() {
   if (readSavedCredential() === state.credential) saveCredential('');
   state.credential = '';
   setConnectionStatus('Authentication required', 'error');
-  dom.connectionDetail.textContent = 'Authentication failed. Enter the current server bearer token.';
+  dom.connectionDetail.textContent = state.desktopLogin
+    ? 'Your desktop sign-in is no longer valid.'
+    : 'Authentication failed. Enter the current server bearer token.';
   setRunStatus('Authentication required', 'error');
   renderSidebarTree();
   updateControls();
@@ -774,9 +796,7 @@ function buildSessionGroups() {
   }
   for (const saved of savedById.values()) {
     const meta = savedSessionMeta(saved.session) || {};
-    const project = typeof meta.project === 'string' && meta.project
-      ? meta.project
-      : typeof saved.project === 'string' ? saved.project : '';
+    const project = Object.hasOwn(saved, 'project') ? saved.project : state.embedded ? null : meta.project;
     entries.push({
       session: saved.session,
       title: plainTitle(saved.title || (typeof meta.title === 'string' ? meta.title : '')) || 'Saved session',
@@ -784,7 +804,7 @@ function buildSessionGroups() {
       active: saved.active === true,
       current: false,
       saved: true,
-      project: enabled ? project : '',
+      project: enabled && typeof project === 'string' ? project : '',
     });
   }
   for (const entry of entries) {
@@ -1581,7 +1601,9 @@ async function connect(candidate) {
     } else if (error instanceof ApiError && error.status === 401) {
       if (readSavedCredential() === candidate) saveCredential('');
       setConnectionStatus('Authentication required', 'error');
-      dom.connectionDetail.textContent = 'Authentication required. Enter the server bearer token.';
+      dom.connectionDetail.textContent = state.desktopLogin
+        ? 'Your desktop sign-in is no longer valid.'
+        : 'Authentication required. Enter the server bearer token.';
       setRunStatus('Authentication required', 'error');
     } else if (error instanceof ApiError) {
       setConnectionStatus('Connection failed', 'error');
@@ -1681,9 +1703,11 @@ async function refreshSavedSessions() {
   try {
     const reply = await api('/sessions');
     state.savedPersistence = reply?.enabled === true;
+    state.savedProjectBindings = reply?.project_bindings === true;
     state.savedSessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
   } catch (error) {
     state.savedPersistence = false;
+    state.savedProjectBindings = false;
     state.savedSessions = [];
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   }
@@ -1901,20 +1925,22 @@ async function openSavedSession(id) {
   if (!state.connected || !id || state.active || state.submitting || state.connecting || state.historyLoading) return;
   if (state.session === id) return;
   const meta = savedSessionMeta(id) || {};
+  const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
   if (meta.provider && meta.model) {
     choice = state.choices.find((entry) => !entry.demo
       && entry.provider === meta.provider && entry.model === meta.model) || choice;
   }
-  const hasProjectMeta = Object.prototype.hasOwnProperty.call(meta, 'project');
+  const serverBound = listed && Object.hasOwn(listed, 'project');
+  const storedProject = serverBound ? listed.project : state.embedded ? null : meta.project;
   let project = null;
   if (state.projects?.enabled) {
-    if (hasProjectMeta) {
-      project = typeof meta.project === 'string' && meta.project
-        ? state.projectChoices.find((entry) => entry.id === meta.project) || null
-        : null;
-    } else {
-      project = state.projectSelection;
+    project = typeof storedProject === 'string'
+      ? state.projectChoices.find((entry) => entry.id === storedProject) || null
+      : null;
+    if ((storedProject && !project) || (state.savedProjectBindings && !serverBound && !project)) {
+      addNotice('warning', 'This session has no available project assignment. Import its assignment from the original browser before reopening it.', 'saved-project-unavailable');
+      return;
     }
   }
   const body = {};
@@ -1930,6 +1956,9 @@ async function openSavedSession(id) {
   updateControls();
   try {
     const reply = await api(`/sessions/${encodeURIComponent(id)}/restore`, { method: 'POST', body });
+    if (reply && Object.hasOwn(reply, 'project')) {
+      project = state.projectChoices.find((entry) => entry.id === reply.project) || null;
+    }
     stopStream();
     resetRunState();
     state.session = reply?.session || id;
@@ -1943,7 +1972,6 @@ async function openSavedSession(id) {
     populateModels();
     if (project) state.projectSelection = project;
     ensureProjectExpanded(state.sessionProjectId || '');
-    const listed = state.savedSessions.find((saved) => saved.session === state.session);
     state.sessionTitle = plainTitle(typeof meta.title === 'string' ? meta.title : listed?.title) || 'Saved session';
     rememberSession(state.session, {
       title: state.sessionTitle,
@@ -1994,6 +2022,9 @@ function updateControls() {
     dom.steerRun.disabled = dom.send.disabled || !state.run || state.cancelRequested;
   }
   const projectEnabled = Boolean(state.projects?.enabled);
+  if (dom.previewProjectImport) {
+    dom.previewProjectImport.hidden = state.embedded || !connected || !projectEnabled || !state.savedProjectBindings;
+  }
   dom.model.disabled = !connected || state.connecting || state.historyLoading || state.submitting || blocked;
   // The native select is the data source; the composer shows the model menu trigger.
   dom.model.hidden = true;
@@ -5718,11 +5749,85 @@ function updateContextEstimate(detail) {
   renderContextMeter();
 }
 
+const popoverSupported = (() => {
+  if (typeof HTMLElement.prototype.showPopover !== 'function'
+    || typeof HTMLElement.prototype.hidePopover !== 'function') return false;
+  try {
+    document.querySelector(':popover-open');
+    return true;
+  } catch {
+    return false;
+  }
+})();
+if (!popoverSupported) document.documentElement.classList.add('no-popover');
+
+function popoverIsOpen(element) {
+  if (element.classList.contains('popover-fallback-open')) return true;
+  if (!popoverSupported) return false;
+  try {
+    return element.matches(':popover-open');
+  } catch {
+    return false;
+  }
+}
+
+function dispatchPopoverToggle(panel, newState) {
+  const event = new Event('toggle');
+  event.oldState = newState === 'open' ? 'closed' : 'open';
+  event.newState = newState;
+  panel.dispatchEvent(event);
+}
+
+function openFallbackPopover(panel) {
+  for (const other of document.querySelectorAll('.popover-fallback-open')) {
+    if (other !== panel) closeFallbackPopover(other);
+  }
+  panel.classList.add('popover-fallback-open');
+  dispatchPopoverToggle(panel, 'open');
+}
+
+function closeFallbackPopover(panel) {
+  if (!panel.classList.contains('popover-fallback-open')) return;
+  panel.classList.remove('popover-fallback-open');
+  dispatchPopoverToggle(panel, 'closed');
+}
+
+function hidePopoverIfOpen(element) {
+  if (!popoverIsOpen(element)) return;
+  if (popoverSupported) element.hidePopover();
+  else closeFallbackPopover(element);
+}
+
+// WebKit can omit the Popover API. Keep the same toggles and placement with
+// a class-based fallback; CSS keeps closed panels hidden either way.
+if (!popoverSupported) {
+  document.addEventListener('click', (event) => {
+    const trigger = event.target.closest?.('[popovertarget]');
+    if (trigger) {
+      const panel = document.getElementById(trigger.getAttribute('popovertarget'));
+      if (!panel) return;
+      event.preventDefault();
+      if (popoverIsOpen(panel)) closeFallbackPopover(panel);
+      else openFallbackPopover(panel);
+      return;
+    }
+    if (event.target.closest?.('.popover-fallback-open')) return;
+    for (const panel of document.querySelectorAll('.popover-fallback-open')) closeFallbackPopover(panel);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const open = document.querySelector('.popover-fallback-open');
+    if (!open) return;
+    event.preventDefault();
+    closeFallbackPopover(open);
+  });
+}
+
 function renderContextMeter() {
   const context = state.context;
   dom.contextMeter.hidden = !context;
   if (!context) {
-    if (dom.contextPanel.matches?.(':popover-open')) dom.contextPanel.hidePopover();
+    hidePopoverIfOpen(dom.contextPanel);
     return;
   }
   const ratio = Math.min(1, context.estimated / context.window);
@@ -6202,6 +6307,55 @@ dom.project.addEventListener('change', () => {
   updateControls();
 });
 
+function projectImportCandidates(savedSessions, choices, index) {
+  const projects = new Map(choices.map((project) => [project.id, project]));
+  return savedSessions.flatMap((saved) => {
+    const project = projects.get(index[saved.session]?.project);
+    return !Object.hasOwn(saved, 'project') && project
+      ? [{ session: saved.session, title: saved.title || 'Saved session', project }]
+      : [];
+  });
+}
+
+const projectImportPreview = document.querySelector('#project-import-preview');
+const projectImportStatus = document.querySelector('#project-import-status');
+const applyProjectImport = document.querySelector('#apply-project-import');
+let projectImportRows = [];
+dom.previewProjectImport.addEventListener('click', async () => {
+  projectImportPreview.hidden = true;
+  dom.previewProjectImport.disabled = true;
+  try {
+    await refreshSavedSessions();
+    projectImportRows = projectImportCandidates(state.savedSessions, state.projectChoices, readSessionIndex());
+    document.querySelector('#project-import-list').replaceChildren(...projectImportRows.map(({ title, project }) =>
+      node('li', '', `${title} → ${project.label}`)));
+    projectImportStatus.textContent = !state.savedPersistence
+      ? 'Could not load saved sessions.'
+      : projectImportRows.length ? '' : 'No matching unassigned sessions found in this browser.';
+    projectImportPreview.hidden = !projectImportRows.length;
+  } finally {
+    dom.previewProjectImport.disabled = false;
+  }
+});
+applyProjectImport.addEventListener('click', async () => {
+  if (!projectImportRows.length || applyProjectImport.disabled) return;
+  applyProjectImport.disabled = true;
+  dom.previewProjectImport.disabled = true;
+  try {
+    const projects = Object.fromEntries(projectImportRows.map(({ session, project }) => [session, project.id]));
+    const result = await api('/sessions/project-import', { method: 'POST', body: { projects } });
+    projectImportRows = [];
+    projectImportPreview.hidden = true;
+    projectImportStatus.textContent = `Imported ${result.imported} assignments. Reopen the desktop app to refresh its sidebar.`;
+    await refreshSavedSessions();
+  } catch (error) {
+    projectImportStatus.textContent = `Could not import assignments: ${error.message}`;
+  } finally {
+    applyProjectImport.disabled = false;
+    dom.previewProjectImport.disabled = false;
+  }
+});
+
 dom.chooseProjectFolder.addEventListener('click', () => void chooseProjectFolder());
 dom.projectForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -6512,6 +6666,9 @@ async function cancelRun() {
 
 /* Initial state */
 
+state.embedded = desktopMode === 'app';
+state.desktopLogin = state.embedded || desktopMode === '1';
+document.querySelector('#desktop-sign-in').hidden = !state.embedded;
 state.collapsedProjects = readCollapsedProjects();
 updateSessionDisplay();
 updateControls();
@@ -6520,25 +6677,51 @@ setConnectionStatus('Connecting…', 'busy');
 setRunStatus('Connecting…', 'busy');
 async function redeemDesktopLoginCode() {
   const fragment = new URLSearchParams(location.hash.slice(1));
-  const code = fragment.get('nexus-login') || '';
-  if (!code) return '';
-  history.replaceState(null, '', `${location.pathname}${location.search}`);
+  const code = fragment.get('nexus-login');
+  if (code === null) return '';
+  const query = new URLSearchParams(location.search);
+  query.delete('launch');
+  const search = query.toString();
+  history.replaceState(null, '', `${location.pathname}${search ? `?${search}` : ''}`);
   if (!TOKEN_PATTERN.test(code)) return '';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
     const reply = await api('/desktop-login', {
       method: 'POST',
       credential: '',
       body: { code },
+      signal: controller.signal,
     });
     return typeof reply?.token === 'string' && TOKEN_PATTERN.test(reply.token)
       ? reply.token
       : '';
   } catch {
     return '';
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-void (async () => {
-  const credential = await redeemDesktopLoginCode();
-  void connect(credential || readSavedCredential());
-})();
+async function signInFromLocation(exchange) {
+  if (!exchange) {
+    await connect(readSavedCredential());
+    return;
+  }
+  const credential = await exchange;
+  if (credential) {
+    await connect(credential);
+  } else if (!state.connected) {
+    setConnectionStatus('Sign-in failed', 'error');
+    setRunStatus('Sign-in failed', 'error');
+    dom.connectionDetail.textContent = state.embedded
+      ? 'The sign-in link expired or could not be used. Sign in with Nexus Agent to try again.'
+      : 'The sign-in link expired or could not be used. Try Open in Default Browser from the Nexus Agent menu.';
+    updateControls();
+  }
+}
+
+const desktopLoginExchange = new URLSearchParams(location.hash.slice(1)).has('nexus-login')
+  ? redeemDesktopLoginCode()
+  : null;
+void signInFromLocation(desktopLoginExchange);

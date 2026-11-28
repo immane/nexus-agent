@@ -39,6 +39,7 @@
       </div>
       <div class="toolbar">
         <span class="status connection-status" id="connection-status" role="status">Not connected</span>
+        <a id="desktop-reconnect" href="nexus-agent://sign-in" hidden>Sign in with Nexus Agent</a>
         <button class="icon-button" id="new-session-mobile" type="button" aria-label="New session" disabled>＋</button>
       </div>
     </header>
@@ -48,6 +49,7 @@
         <h1 id="welcome-title">What should we work on?</h1>
         <p class="welcome-context" id="welcome-context">Connect to your local Nexus server to start.</p>
         <button class="primary" id="welcome-connect" type="button">Connect…</button>
+        <a id="welcome-desktop-sign-in" href="nexus-agent://sign-in" hidden>Sign in with Nexus Agent</a>
         <ul class="welcome-tips" aria-label="Tips">
           <li><kbd>Enter</kbd> sends, <kbd>Shift</kbd> + <kbd>Enter</kbd> adds a line.</li>
           <li>Tool activity, approvals, and the final outcome stream into the conversation. You can cancel a run at any time.</li>
@@ -292,6 +294,7 @@
         <button id="disconnect" type="button" disabled>Disconnect</button>
       </div>
       <p class="dialog-status status" id="connection-detail" role="status">No request made yet.</p>
+      <p id="desktop-sign-in" hidden><a href="nexus-agent://sign-in">Sign in with Nexus Agent</a></p>
     </form>
     <form class="settings-panel" id="thinking-form" aria-labelledby="thinking-title" hidden>
       <h3 id="thinking-title">Task thinking</h3>
@@ -309,6 +312,13 @@
       <h3 id="projects-title">Projects</h3>
       <div class="config-content">
         <p class="muted" id="projects-note">Projects bind a session to an allowed local directory. Real tools are not enabled on this server.</p>
+        <button id="preview-project-import" type="button" hidden>Preview saved session project import</button>
+        <div id="project-import-preview" hidden>
+          <p class="muted">Only the listed project assignments will be added. Existing server assignments are not changed.</p>
+          <ul id="project-import-list"></ul>
+          <button id="apply-project-import" type="button">Import these assignments</button>
+        </div>
+        <p id="project-import-status" class="muted" role="status"></p>
         <div class="config-list" id="project-list"></div>
         <form class="config-form" id="project-form">
           <label for="project-path">Project folder</label>

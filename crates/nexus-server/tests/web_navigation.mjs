@@ -5,6 +5,19 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 
+test('project import matches session IDs, skips unknown projects and never overwrites server bindings', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('function projectImportCandidates('),
+    source.indexOf('const projectImportPreview')), context);
+  const rows = vm.runInContext(`projectImportCandidates(
+    [{session:'a', title:'Same title'}, {session:'b', title:'Same title'},
+     {session:'c', project:null}, {session:'d'}],
+    [{id:'math', label:'Math'}],
+    {a:{project:'math'}, b:{project:'missing'}, c:{project:'math'}, other:{project:'math'}})
+  `, context);
+  assert.deepEqual(Array.from(rows, row => [row.session, row.project.id]), [['a', 'math']]);
+});
+
 test('long histories load the latest page and prioritize older important records', async () => {
   const paths = [];
   const context = vm.createContext({
@@ -111,6 +124,20 @@ test('restore failures clear loading and preserve the current session', async ()
   assert.equal(f.state.session, 'old');
   assert.equal(f.dom.sessionLoading.hidden, true);
   assert.equal(f.dom.main['aria-busy'], 'false');
+});
+
+test('saved server assignments override the selected project and unknown desktop sessions are not rebound', async () => {
+  const f = fixture();
+  f.state.savedProjectBindings = true;
+  f.state.embedded = true;
+  f.state.projectSelection = { id: 'current' };
+  f.state.projectChoices = [{ id: 'math' }, f.state.projectSelection];
+  f.state.savedSessions = [{ session: 'unknown' }, { session: 'saved', project: 'math' }];
+  await f.run("openSavedSession('unknown')");
+  assert.equal(f.requests.length, 0);
+  await f.run("openSavedSession('saved')");
+  assert.equal(f.requests[0].body.project, 'math');
+  assert.equal(f.state.sessionProjectId, 'math');
 });
 
 test('model selection remains available during a run and changes the next task only', async () => {

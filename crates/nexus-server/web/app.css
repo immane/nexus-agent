@@ -2296,7 +2296,21 @@ textarea::placeholder {
   font-size: 11px;
 }
 
-/* Popovers: top-layer panels positioned next to their trigger by script. */
+/* Popovers: top-layer panels positioned next to their trigger by script.
+   The author rule keeps closed panels hidden in WebKit without the API. */
+[popover] {
+  display: none;
+}
+
+[popover]:popover-open {
+  display: block;
+}
+
+.no-popover [popover].popover-fallback-open {
+  display: block;
+  z-index: 60;
+}
+
 .popover-panel {
   position: fixed;
   inset: auto;

@@ -321,40 +321,44 @@ impl ProjectCatalog {
 
     /// Atomically writes the catalog with owner-only permissions on Unix.
     pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
-        let io_error = || error(ProjectErrorKind::Io, "project list could not be written");
-        let parent = path.parent().ok_or_else(io_error)?;
-        let pid = std::process::id();
-        let mut attempts = 0;
-        loop {
-            let nonce = SAVE_NONCE.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or(0);
-            let temporary = parent.join(format!(".nexus-projects-{pid}-{nanos}-{nonce}.tmp"));
-            let mut file = match create_temp(&temporary) {
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 8 => {
-                    attempts += 1;
-                    continue;
-                }
-                Err(_) => return Err(io_error()),
-                Ok(file) => file,
-            };
-            if file.write_all(self.to_json().as_bytes()).is_err()
-                || restrict_owner_only(&temporary).is_err()
-                || file.sync_all().is_err()
-            {
-                drop(file);
-                let _ = std::fs::remove_file(&temporary);
-                return Err(io_error());
+        write_project_data(path, self.to_json().as_bytes())
+    }
+}
+
+pub(crate) fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), ProjectError> {
+    let io_error = || error(ProjectErrorKind::Io, "project list could not be written");
+    let parent = path.parent().ok_or_else(io_error)?;
+    let pid = std::process::id();
+    let mut attempts = 0;
+    loop {
+        let nonce = SAVE_NONCE.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let temporary = parent.join(format!(".nexus-projects-{pid}-{nanos}-{nonce}.tmp"));
+        let mut file = match create_temp(&temporary) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 8 => {
+                attempts += 1;
+                continue;
             }
+            Err(_) => return Err(io_error()),
+            Ok(file) => file,
+        };
+        if file.write_all(contents).is_err()
+            || restrict_owner_only(&temporary).is_err()
+            || file.sync_all().is_err()
+        {
             drop(file);
-            if std::fs::rename(&temporary, path).is_err() {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(io_error());
-            }
-            return Ok(());
+            let _ = std::fs::remove_file(&temporary);
+            return Err(io_error());
         }
+        drop(file);
+        if std::fs::rename(&temporary, path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(io_error());
+        }
+        return Ok(());
     }
 }
 

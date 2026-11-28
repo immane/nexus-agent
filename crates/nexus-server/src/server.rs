@@ -757,6 +757,7 @@ pub struct Server {
     server_settings: ServerSettings,
     tools_settings: ToolsSettings,
     session_store: Option<SessionStoreHandle>,
+    session_projects: Mutex<Option<SessionProjects>>,
     /// Accepted run id to the model id it was submitted with. Entries are
     /// consumed by the completion watcher, a terminal SSE event, a subsequent
     /// run, or safe idle reclamation; admission caps retained entries.
@@ -773,7 +774,21 @@ pub struct Server {
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
     desktop_launcher: bool,
-    desktop_login: Mutex<Option<DesktopLogin>>,
+    desktop_login: Mutex<Vec<DesktopLogin>>,
+}
+
+struct SessionProjects {
+    path: PathBuf,
+    entries: HashMap<String, Option<String>>,
+}
+
+impl SessionProjects {
+    fn save(
+        &self,
+        entries: &HashMap<String, Option<String>>,
+    ) -> Result<(), crate::projects::ProjectError> {
+        crate::projects::write_project_data(&self.path, &body_json(serde_json::json!(entries)))
+    }
 }
 
 struct DesktopLogin {
@@ -856,6 +871,7 @@ impl Server {
             server_settings: ServerSettings::default(),
             tools_settings: ToolsSettings::default(),
             session_store: None,
+            session_projects: Mutex::new(None),
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
             tools_mode: ToolsMode::Fakes,
@@ -864,7 +880,7 @@ impl Server {
             projects_path: None,
             auth_token: None,
             desktop_launcher: false,
-            desktop_login: Mutex::new(None),
+            desktop_login: Mutex::new(Vec::new()),
         }
     }
 
@@ -880,6 +896,21 @@ impl Server {
     /// source history and tool operations remain ephemeral.
     pub fn set_session_store(&mut self, store: SessionStoreHandle) {
         self.session_store = Some(store);
+    }
+
+    /// Loads the Web project bindings beside the locked session store.
+    pub fn load_session_projects(&mut self, directory: &Path) -> std::io::Result<()> {
+        let path = directory.join("session-projects.json");
+        let entries = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(error) => return Err(error),
+        };
+        *self
+            .session_projects
+            .get_mut()
+            .expect("session projects lockable") = Some(SessionProjects { path, entries });
+        Ok(())
     }
 
     /// Installs the tool wiring for sessions created after this call.
@@ -997,8 +1028,9 @@ impl Server {
         self.desktop_launcher = true;
     }
 
-    /// Replaces the pending one-use launcher code. Callers must already have
-    /// passed the normal bearer-authentication boundary.
+    /// Adds a one-use launcher code. More than one code can be pending so the
+    /// built-in window and a browser can sign in during the same launch.
+    /// Callers must already have passed the bearer-authentication boundary.
     pub fn issue_desktop_login(&self, code: &str) -> Result<(), &'static str> {
         if code.len() != 64 || !code.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("desktop login code must be 64 hexadecimal characters");
@@ -1007,33 +1039,29 @@ impl Server {
             .auth_token
             .as_ref()
             .ok_or("server authentication is not configured")?;
-        *self.desktop_login.lock().expect("desktop login lockable") = Some(DesktopLogin {
+        let now = std::time::Instant::now();
+        let mut logins = self.desktop_login.lock().expect("desktop login lockable");
+        logins.retain(|login| now < login.expires_at);
+        const MAX_PENDING: usize = 8;
+        if logins.len() >= MAX_PENDING {
+            logins.remove(0);
+        }
+        logins.push(DesktopLogin {
             code: code.to_owned(),
             token: token.expose_for_desktop_login().to_owned(),
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(120),
+            expires_at: now + std::time::Duration::from_secs(120),
         });
         Ok(())
     }
 
     fn redeem_desktop_login(&self, code: &str) -> Option<String> {
-        let mut login = self.desktop_login.lock().expect("desktop login lockable");
-        let pending = login.as_ref()?;
-        if std::time::Instant::now() >= pending.expires_at {
-            login.take();
-            return None;
-        }
-        let expected = pending.code.as_bytes();
-        let candidate = code.as_bytes();
-        if expected.len() != candidate.len()
-            || expected
-                .iter()
-                .zip(candidate)
-                .fold(0u8, |difference, (left, right)| difference | (left ^ right))
-                != 0
-        {
-            return None;
-        }
-        Some(login.take().expect("login code is present").token)
+        let now = std::time::Instant::now();
+        let mut logins = self.desktop_login.lock().expect("desktop login lockable");
+        logins.retain(|login| now < login.expires_at);
+        let index = logins
+            .iter()
+            .position(|login| desktop_login_code_matches(&login.code, code))?;
+        Some(logins.remove(index).token)
     }
 
     /// Creates a session with a fresh demo-wired runtime and returns its
@@ -1334,6 +1362,43 @@ impl Server {
                 .is_some_and(|store| store.load_session(&entry.session).is_err())
         {
             return Err(SessionError::new(404, "saved session was not found"));
+        }
+        if let Some(bindings) = self
+            .session_projects
+            .lock()
+            .expect("session projects lockable")
+            .as_mut()
+        {
+            if restore {
+                if let Some(bound) = bindings.entries.get(&token)
+                    && bound != &entry.project
+                {
+                    return Err(SessionError::new(
+                        409,
+                        "project binding changed; reopen the session",
+                    ));
+                }
+            } else {
+                let mut entries = bindings.entries.clone();
+                // Abandoned runtimes may never produce a saved checkpoint.
+                if entries.len() >= nexus_core::store::MAX_SESSIONS + MAX_SESSIONS {
+                    let saved = self
+                        .session_store
+                        .as_ref()
+                        .expect("bindings require a store")
+                        .list_sessions(nexus_core::store::MAX_SESSIONS)
+                        .map_err(|_| SessionError::new(503, "session store is unavailable"))?;
+                    let saved: std::collections::HashSet<_> =
+                        saved.iter().map(|item| item.session.as_str()).collect();
+                    entries
+                        .retain(|id, _| sessions.contains_key(id) || saved.contains(id.as_str()));
+                }
+                entries.insert(token.clone(), entry.project.clone());
+                bindings
+                    .save(&entries)
+                    .map_err(|_| SessionError::new(503, "session project could not be saved"))?;
+                bindings.entries = entries;
+            }
         }
         sessions.insert(token.clone(), entry);
         drop(sessions);
@@ -1732,12 +1797,29 @@ impl Server {
                     Ok(delegation) => delegation,
                     Err(response) => return Some(response),
                 };
+                let binding = self
+                    .session_projects
+                    .lock()
+                    .expect("session projects lockable")
+                    .as_ref()
+                    .and_then(|bindings| bindings.entries.get(session))
+                    .cloned();
+                if let (Some(requested), Some(bound)) = (project, &binding)
+                    && Some(requested) != bound.as_deref()
+                {
+                    return Some(json_response(
+                        409,
+                        &json::error_body("requested project conflicts with the saved project"),
+                    ));
+                }
+                let project = binding.as_ref().map_or(project, |bound| bound.as_deref());
                 match self.restore_session(session, provider, model, project, delegation) {
                     Ok(token) => Some(json_response(
                         200,
                         &body_json(serde_json::json!({
                             "session": token,
                             "restored": true,
+                            "project": project,
                             "delegation": self.session_delegation(&token),
                         })),
                     )),
@@ -1747,6 +1829,7 @@ impl Server {
                     )),
                 }
             }
+            Route::ImportSessionProjects => Some(self.import_session_projects(body)),
             Route::SavedHistory { session } => {
                 let after = request
                     .query("after")
@@ -1938,6 +2021,14 @@ impl Server {
                 return json_response(503, &json::error_body("session store is unavailable"));
             }
         };
+        let (project_bindings, bindings) = self
+            .session_projects
+            .lock()
+            .expect("session projects lockable")
+            .as_ref()
+            .map_or((false, HashMap::new()), |state| {
+                (true, state.entries.clone())
+            });
         let mut items = Vec::with_capacity(sessions.len());
         for metadata in sessions {
             let title = store
@@ -1953,13 +2044,17 @@ impl Server {
                 })
                 .unwrap_or_else(|| "Saved session".to_owned());
             let messages = store.last_source_sequence(&metadata.session).unwrap_or(0);
-            items.push(serde_json::json!({
+            let mut item = serde_json::json!({
                 "session": metadata.session.as_str(),
                 "title": title,
                 "logical_revision": metadata.logical_revision,
                 "messages": messages,
                 "active": live.contains(metadata.session.as_str()),
-            }));
+            });
+            if let Some(project) = bindings.get(metadata.session.as_str()) {
+                item["project"] = serde_json::json!(project);
+            }
+            items.push(item);
         }
         items.sort_by(|left, right| {
             right["messages"]
@@ -1969,7 +2064,77 @@ impl Server {
         });
         json_response(
             200,
-            &body_json(serde_json::json!({ "enabled": true, "sessions": items })),
+            &body_json(
+                serde_json::json!({ "enabled": true, "project_bindings": project_bindings, "sessions": items }),
+            ),
+        )
+    }
+
+    fn import_session_projects(&self, body: &Value) -> Response {
+        let fail = |status, message| json_response(status, &json::error_body(message));
+        if self.auth_token.is_none()
+            || !matches!(
+                self.tools_mode,
+                ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
+            )
+        {
+            return fail(409, "project import requires authenticated local projects");
+        }
+        let Some(store) = &self.session_store else {
+            return fail(409, "session persistence is not enabled");
+        };
+        let Some(requested) = body.get("projects").and_then(Value::as_object) else {
+            return fail(400, "expected session-to-project mappings");
+        };
+        if requested.is_empty() || requested.len() > nexus_core::store::MAX_SESSIONS {
+            return fail(400, "invalid number of project mappings");
+        }
+        let sessions = self.sessions.lock().expect("sessions lockable");
+        let mut bindings = self
+            .session_projects
+            .lock()
+            .expect("session projects lockable");
+        let Some(bindings) = bindings.as_mut() else {
+            return fail(409, "session project persistence is not enabled");
+        };
+        let Ok(saved) = store.list_sessions(nexus_core::store::MAX_SESSIONS) else {
+            return fail(503, "session store is unavailable");
+        };
+        let saved: std::collections::HashSet<_> =
+            saved.iter().map(|item| item.session.as_str()).collect();
+        let catalog = self.projects.lock().expect("projects lockable");
+        let mut entries = bindings.entries.clone();
+        for (session, value) in requested {
+            let Some(project) = value.as_str() else {
+                return fail(400, "invalid project mapping");
+            };
+            if !saved.contains(session.as_str())
+                || (project != DEFAULT_PROJECT_ID && catalog.find(project).is_none())
+            {
+                return fail(400, "unknown saved session or project");
+            }
+            let bound = Some(project.to_owned());
+            if entries
+                .get(session)
+                .is_some_and(|existing| existing != &bound)
+                || sessions.get(session).is_some_and(|entry| {
+                    entry.project != bound && !self.session_is_reclaimable(entry)
+                })
+            {
+                return fail(
+                    409,
+                    "a project binding already exists or the session is busy",
+                );
+            }
+            entries.insert(session.clone(), bound);
+        }
+        if bindings.save(&entries).is_err() {
+            return fail(503, "session projects could not be saved");
+        }
+        bindings.entries = entries;
+        json_response(
+            200,
+            &body_json(serde_json::json!({ "imported": requested.len() })),
         )
     }
 
@@ -2135,6 +2300,16 @@ impl Server {
                 );
             }
             sessions.remove(id);
+            if let Some(bindings) = self
+                .session_projects
+                .lock()
+                .expect("session projects lockable")
+                .as_mut()
+                && bindings.entries.remove(id).is_some()
+                && bindings.save(&bindings.entries).is_err()
+            {
+                eprintln!("nexus-server: could not clean up deleted session project");
+            }
         }
         if let Some(run) = last_run {
             self.record_model_use(run.as_str());
@@ -3675,6 +3850,8 @@ enum Route<'a> {
     ListSessions,
     /// `POST /sessions`.
     CreateSession,
+    /// `POST /sessions/project-import`: import previously unknown bindings.
+    ImportSessionProjects,
     /// `POST /sessions/{sid}/restore`: open a saved session.
     RestoreSaved { session: &'a str },
     /// `GET /sessions/{sid}/history?after=<seq>&limit=<n>` or `before=latest|<seq>`.
@@ -3743,6 +3920,7 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("GET", ["", "sessions"]) => Route::ListSessions,
         ("POST", ["", "sessions"]) => Route::CreateSession,
         ("POST", ["", "sessions", session, "restore"]) => Route::RestoreSaved { session },
+        ("POST", ["", "sessions", "project-import"]) => Route::ImportSessionProjects,
         ("GET", ["", "sessions", session, "history"]) => Route::SavedHistory { session },
         ("POST", ["", "sessions", session, "project-image"]) if !session.is_empty() => {
             Route::ProjectImage { session }
@@ -4007,6 +4185,17 @@ fn json_response(status: u16, body: &[u8]) -> Response {
     Response::new(status, "application/json", body.to_vec())
 }
 
+fn desktop_login_code_matches(expected: &str, candidate: &str) -> bool {
+    let expected = expected.as_bytes();
+    let candidate = candidate.as_bytes();
+    expected.len() == candidate.len()
+        && expected
+            .iter()
+            .zip(candidate)
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4014,16 +4203,20 @@ mod tests {
     use nexus_core::{ErrorCategory, FinishReason, TurnId};
 
     #[test]
-    fn desktop_login_code_is_one_use_and_failed_guesses_do_not_consume_it() {
+    fn desktop_login_codes_are_one_use_and_failed_guesses_do_not_consume_them() {
         let (mut server, _runtime) = server_with_gated_config();
         let token = "a".repeat(64);
         let code = "b".repeat(64);
+        let other = "d".repeat(64);
         server.set_auth_token(&token).unwrap();
         server.issue_desktop_login(&code).unwrap();
+        server.issue_desktop_login(&other).unwrap();
 
         assert_eq!(server.redeem_desktop_login(&"c".repeat(64)), None);
-        assert_eq!(server.redeem_desktop_login(&code), Some(token));
+        assert_eq!(server.redeem_desktop_login(&code), Some(token.clone()));
         assert_eq!(server.redeem_desktop_login(&code), None);
+        assert_eq!(server.redeem_desktop_login(&other), Some(token));
+        assert_eq!(server.redeem_desktop_login(&other), None);
         assert!(server.issue_desktop_login("short").is_err());
     }
 
@@ -4296,6 +4489,73 @@ mod tests {
         };
         assert!(server.set_provider_settings(&invalid).is_err());
         assert_eq!(server.provider_settings, settings);
+    }
+
+    #[test]
+    fn imported_session_projects_survive_reload_and_reject_invalid_batches() {
+        use nexus_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore};
+        let directory = std::env::temp_dir().join(format!(
+            "nexus-session-projects-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut store = nexus_session::FileSessionStore::open(&directory).unwrap();
+        for name in ["sess-legacy-a", "sess-legacy-b"] {
+            store
+                .initialize_session(
+                    &SessionCheckpoint::new(
+                        SessionId::new(name).unwrap(),
+                        STORE_FORMAT_REVISION,
+                        1,
+                        Vec::new(),
+                        WEB_PROFILE,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let (mut server, _runtime) = server_with_gated_config();
+        server.set_session_store(SessionStoreHandle::new(Box::new(store)));
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        server
+            .set_tools_mode(ToolsMode::Development {
+                root: directory.clone(),
+            })
+            .unwrap();
+        server.load_session_projects(&directory).unwrap();
+        let batch = |value| server.import_session_projects(&value).status;
+        assert_eq!(
+            batch(
+                serde_json::json!({"projects":{"sess-legacy-a":"default","sess-legacy-b":"missing"}})
+            ),
+            400
+        );
+        assert!(!directory.join("session-projects.json").exists());
+        assert_eq!(
+            batch(serde_json::json!({"projects":{"sess-legacy-a":"default"}})),
+            200
+        );
+        server.load_session_projects(&directory).unwrap();
+        let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
+        let rows = listed["sessions"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|row| row["session"] == "sess-legacy-a")
+                .unwrap()["project"],
+            "default"
+        );
+        assert!(
+            rows.iter()
+                .find(|row| row["session"] == "sess-legacy-b")
+                .unwrap()
+                .get("project")
+                .is_none()
+        );
+        drop(server);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
