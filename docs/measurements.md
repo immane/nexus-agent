@@ -1,0 +1,96 @@
+# Distribution and compatibility measurements
+
+These are local measurements, not published release sizes or a platform support
+matrix. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
+evidence, and [GitHub Releases](https://github.com/immane/nexus-agent/releases)
+for current downloads and checksums.
+
+## macOS desktop package size
+
+Local Apple Silicon builds of `0.3.0-alpha` compare the previous packaging
+settings against the size-focused `release-package` profile. Both include the
+same server features, including optional container support.
+
+| Artifact | Previous build | Size-optimized build | Reduction |
+| --- | ---: | ---: | ---: |
+| `.app` on disk (`du -sk`) | 5,960 KiB | 4,124 KiB | 30.8% |
+| Bundled `nexus-server` | 5,738,256 bytes | 3,913,024 bytes | 31.8% |
+| DMG | 2,715,501 bytes | 2,122,074 bytes | 21.9% |
+| App ZIP | 2,219,141 bytes | 1,671,112 bytes | 24.7% |
+
+The [macOS packaging script](../scripts/package-macos-dmg.sh) builds the server
+with `opt-level = "s"`, one codegen unit, and symbol stripping, and strips local
+symbols from the Swift launcher. CLI archives still use the standard `release`
+profile.
+
+In 25 interleaved server launches per build, median time from process start to
+loopback `/health` went from 3.6 ms to 4.1 ms (p95: 5.2 ms to 4.9 ms). The
+optimized build had a 725.8 ms first-run sample. This measures server readiness,
+not when the WebKit workspace becomes interactive.
+
+## Native CLI archives at M0 close
+
+These local `0.2.4-alpha` archives used rustc 1.99.0, locked dependencies, the
+standard release profile, and the `nexus-tui/container` and
+`nexus-server/container` features. They differ from the default-feature TUI
+startup builds. Sizes below are in bytes.
+
+| Artifact / installed file | macOS arm64 | Linux x86_64 |
+| --- | ---: | ---: |
+| `nexus-tui` | 5,935,488 | 6,935,392 |
+| `nexus-server` | 4,253,344 | 4,805,376 |
+| `nexus-headless` | 2,456,624 | 2,808,864 |
+| `nexus-config` | 26,191 | 26,191 |
+| Four installed commands | 12,671,647 | 14,575,823 |
+| Complete `.tar.gz` archive | 4,700,780 | 5,173,727 |
+
+The archives include the offline installer, license, and checksum/provenance
+manifest. The source trees were dirty; these are not published, signed,
+notarized, or reproducible-build claims. Extracted installation and command
+smoke checks passed on the two reference hosts. Per-file hashes and build
+metadata: [macOS](tasks/evidence/distribution-release-macos-m0-close.json) ·
+[Linux](tasks/evidence/distribution-release-linux-m0-close.json).
+
+## Raspberry Pi 3 compatibility probe
+
+Recorded on **2026-11-10** on one Raspberry Pi 3 Model B+ Rev 1.3 (4× ARMv7,
+1.4 GHz configured, 927 MiB RAM, 802 MiB available), running Raspbian GNU/Linux 9
+(Stretch), Linux 4.14.34-v7+, glibc 2.24, Python 3.5.3, and GCC 6.3.0. The custom
+`0.3.0-alpha` build used rustc 1.99.0 and `armv7-unknown-linux-musleabihf` with
+default features (no container support). `nexus-config` is a shell script.
+
+| Installed command | Bytes |
+| --- | ---: |
+| `nexus-tui` | 6,083,936 |
+| `nexus-server` | 4,717,064 |
+| `nexus-headless` | 2,718,328 |
+| `nexus-config` | 26,191 |
+| Total | 13,545,519 |
+
+| Measurement | Samples | Result |
+| --- | ---: | --- |
+| Server spawn → `/health` | 3 | 44.0 ms first; 14.2 / 14.4 ms subsequent |
+| TUI `--check-config` | 3 | 6.8–7.1 ms |
+| TUI `--help` | 3 | 5.9–6.1 ms |
+| Headless scripted one-shot | 3 | 8.5–16.4 ms; peak RSS 4,512–4,524 KiB |
+| Server idle RSS / VmHWM | 1 | 3,668 / 4,192 KiB; 6 threads |
+| TUI idle RSS / VmHWM | 1 | 3,404 / 3,404 KiB; 1 thread |
+| Server idle CPU | 10 s | 0.0% (process-specific sampling) |
+| Loopback `/health` | 20 | p50 5.13 ms; max 35.87 ms |
+| LAN `/health` through proxy | 20 | p50 34.00 ms; max 151.23 ms (Wi-Fi) |
+| LAN proxy RSS / VmHWM | 1 | 12,964 / 13,176 KiB; 1 thread |
+| Tetris Python test server RSS | 1 | 12,876 KiB; 2 threads |
+
+Provider-dominated runs took 7.711 s (2 turns, 1 tool call), 16.230 s (7 turns,
+10 tool calls), and 134.865 s (11 turns, 13 tool calls). A later run was
+cancelled after 63.167 s. The session store was 212 KiB and the workspace 48 KiB.
+The board was at 600 MHz (idle scaling) and 56.4 °C; background kernel/fbcp
+activity made system load unsuitable as an agent CPU metric.
+
+Stretch is end-of-life. This was not a supported deployment baseline, a
+controlled benchmark, or a test of container mode, TUI interactivity, or
+long-session memory growth. `host_exec` needed a locally built bubblewrap 0.3.3
+and a `/usr/bin/true` compatibility symlink; otherwise it failed closed. The
+LAN test used a separate header-rewriting proxy because the server accepts only
+loopback Host/Origin. LAN HTTP was unencrypted and did not provide a secure
+context for PWA installation.

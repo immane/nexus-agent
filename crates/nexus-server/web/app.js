@@ -51,6 +51,9 @@ const dom = {
   providerList: document.querySelector('#provider-list'),
   providerForm: document.querySelector('#provider-form'),
   providerFields: document.querySelector('#provider-fields'),
+  providerPresets: document.querySelector('#provider-presets'),
+  providerPresetHint: document.querySelector('#provider-preset-hint'),
+  providerAddModel: document.querySelector('#provider-add-model'),
   providerEditorTitle: document.querySelector('#provider-editor-title'),
   providerEditorMode: document.querySelector('#provider-editor-mode'),
   providerAdvanced: document.querySelector('#provider-advanced'),
@@ -1219,16 +1222,52 @@ function renderModelList() {
   dom.newModel.disabled = !providers.length || !state.connected || Boolean(state.configSaving || state.thinkingSaving);
 }
 
+const PROVIDER_PRESETS = new Map([
+  ['opencode-go', { name: 'OpenCode Go', endpoint: 'https://opencode.ai/inference/go/openai/v1', env: 'OPENCODE_API_KEY', hint: 'Use a key from your OpenCode Go subscription and an OpenAI-compatible model ID from its catalog.' }],
+  ['deepseek', { name: 'DeepSeek', endpoint: 'https://api.deepseek.com', env: 'DEEPSEEK_API_KEY', hint: 'Use a DeepSeek API key and a model ID available to your account.' }],
+  ['openai', { name: 'OpenAI', endpoint: 'https://api.openai.com/v1', env: 'OPENAI_API_KEY', hint: 'Use an OpenAI API key. A ChatGPT subscription does not include API access.' }],
+  ['ollama', { name: 'Ollama', endpoint: 'http://127.0.0.1:11434/v1', env: 'OLLAMA_API_KEY', hint: 'Start Ollama on the Nexus server host. Use an installed model name from ollama list. For the preset endpoint, leave the API key blank to use a local placeholder.' }],
+  ['anthropic', { name: 'Anthropic', endpoint: 'https://api.anthropic.com', protocol: 'anthropic_messages', env: 'ANTHROPIC_API_KEY', hint: 'Use an Anthropic API key and the exact Claude API model ID.' }],
+  ['openrouter', { name: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1', env: 'OPENROUTER_API_KEY', hint: 'Use an OpenRouter API key and the full model ID, including its provider prefix.' }],
+]);
+
+function applyProviderPreset(key) {
+  const preset = PROVIDER_PRESETS.get(key);
+  if ((!preset && key !== 'custom') || dom.providerForm.dataset.original
+    || !resetProviderForm({ open: true })) return;
+  if (!preset) return;
+  const providers = state.config?.providers || [];
+  const used = new Set(providers.flatMap(({ id, credential }) => [id, credential?.stored]));
+  let id = key;
+  for (let suffix = 2; used.has(id); suffix += 1) id = `${key}-${suffix}`;
+  dom.providerForm.dataset.preset = key;
+  dom.providerForm.dataset.dirty = 'true';
+  dom.providerId.value = id;
+  dom.providerDisplay.value = preset.name;
+  dom.providerEndpoint.value = preset.endpoint;
+  dom.providerProtocol.value = preset.protocol || 'chat_completions';
+  dom.providerCredentialKind.value = 'stored';
+  updateProviderCredentialFields();
+  dom.providerPresetHint.textContent = preset.hint;
+  setFormStatus(dom.providerStatus, 'Preset applied. Review the settings before saving.', 'busy');
+  (key === 'ollama' ? dom.providerDefaultModel : dom.providerApiToken).focus();
+}
+
 function updateProviderCredentialFields() {
   const stored = dom.providerCredentialKind.value === 'stored';
+  const preset = PROVIDER_PRESETS.get(dom.providerForm.dataset.preset);
+  dom.providerCredentialName.readOnly = Boolean(stored && preset);
   dom.providerTokenField.hidden = !stored;
   dom.providerCredentialName.placeholder = stored ? 'stored-name' : 'OPENAI_API_KEY';
   dom.providerCredentialLabel.textContent = stored ? 'Local key reference' : 'Environment variable name';
   dom.providerCredentialHint.textContent = stored
     ? 'The API key is saved privately on this server, never returned to the browser. The reference is a local name, not the key itself.'
     : "Set this variable in the server's environment, not in your browser.";
-  if (stored && !dom.providerCredentialName.value) {
+  if (stored && (preset || !dom.providerCredentialName.value)) {
     dom.providerCredentialName.value = dom.providerId.value.trim();
+  } else if (!stored && preset && (!dom.providerCredentialName.value
+    || dom.providerCredentialName.value === dom.providerId.value.trim())) {
+    dom.providerCredentialName.value = preset.env;
   }
   if (!stored) dom.providerApiToken.value = '';
 }
@@ -1264,6 +1303,10 @@ function resetProviderForm({ open = false, force = false } = {}) {
   dom.saveProvider.textContent = 'Create provider';
   dom.providerAdvanced.open = false;
   dom.providerForm.dataset.original = '';
+  dom.providerForm.dataset.preset = '';
+  dom.providerPresets.hidden = false;
+  dom.providerPresetHint.textContent = 'Choose a preset to fill in connection settings, or enter them yourself.';
+  dom.providerAddModel.hidden = true;
   dom.providerId.readOnly = false;
   dom.providerId.value = '';
   dom.providerDisplay.value = '';
@@ -1298,6 +1341,9 @@ function editProvider(id, { force = false } = {}) {
   dom.saveProvider.textContent = 'Save changes';
   dom.providerAdvanced.open = provider.task_reasoning_effort != null;
   dom.providerForm.dataset.original = id;
+  dom.providerForm.dataset.preset = '';
+  dom.providerPresets.hidden = true;
+  dom.providerAddModel.hidden = provider.enabled === false;
   dom.providerId.readOnly = true;
   dom.providerId.value = provider.id;
   dom.providerDisplay.value = provider.display_name || '';
@@ -6403,6 +6449,35 @@ dom.projectForm.addEventListener('submit', async (event) => {
 });
 
 dom.newProvider.addEventListener('click', () => resetProviderForm({ open: true }));
+dom.providerPresets.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-provider-preset]');
+  if (button) applyProviderPreset(button.dataset.providerPreset);
+});
+dom.providerAddModel.addEventListener('click', () => {
+  const provider = state.config?.providers?.find(({ id, enabled }) =>
+    id === dom.providerForm.dataset.original && enabled !== false);
+  if (!provider || !canLeaveEditor(dom.providerForm)) return;
+  const model = state.config.models?.find(({ provider: id, name }) =>
+    id === provider.id && name === provider.default_model);
+  if (model) {
+    if (!canLeaveEditor(dom.modelForm)) return;
+    selectSettingsSection('models-block');
+    editModel(model.id, { force: true });
+    return;
+  }
+  if (!resetModelForm({ open: true })) return;
+  dom.modelProvider.value = provider.id;
+  dom.modelName.value = provider.default_model;
+  const base = provider.default_model.replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .slice(0, 56).replace(/^-+|-+$/g, '') || 'model';
+  const used = new Set((state.config.models || []).map(({ id }) => id));
+  let id = base;
+  for (let suffix = 2; used.has(id); suffix += 1) id = `${base}-${suffix}`;
+  dom.modelId.value = id;
+  dom.modelForm.dataset.dirty = 'true';
+  selectSettingsSection('models-block');
+  dom.modelId.focus();
+});
 dom.newModel.addEventListener('click', () => {
   if (!state.config?.providers?.length) return;
   resetModelForm({ open: true });
@@ -6420,6 +6495,11 @@ for (const form of [dom.providerForm, dom.modelForm]) {
   form.addEventListener('change', markDirty);
 }
 dom.providerCredentialKind.addEventListener('change', updateProviderCredentialFields);
+dom.providerId.addEventListener('input', () => {
+  if (dom.providerForm.dataset.preset && dom.providerCredentialKind.value === 'stored') {
+    dom.providerCredentialName.value = dom.providerId.value.trim();
+  }
+});
 dom.deleteProvider.addEventListener('click', () => deleteProvider(dom.providerForm.dataset.original));
 
 dom.thinkingForm.addEventListener('submit', async (event) => {
@@ -6487,8 +6567,18 @@ dom.providerForm.addEventListener('submit', async (event) => {
     context_window_tokens: contextWindow,
     task_reasoning_effort: dom.providerTaskThinking.value,
   };
-  if (credentialKind === 'stored' && dom.providerApiToken.value) {
-    body.api_token = dom.providerApiToken.value;
+  if (credentialKind === 'stored') {
+    const preset = dom.providerForm.dataset.preset;
+    const token = dom.providerApiToken.value || (preset === 'ollama'
+      && endpoint === PROVIDER_PRESETS.get('ollama').endpoint && body.adapter === 'direct'
+      && body.protocol === 'chat_completions' && credentialName === id
+      && !state.config?.providers?.some((provider) => provider.credential?.stored === id) ? 'ollama' : '');
+    if (preset && !token) {
+      setFormStatus(dom.providerStatus, 'Enter an API key, or choose a server environment variable.', 'error');
+      dom.providerApiToken.focus();
+      return;
+    }
+    if (token) body.api_token = token;
   }
   dom.saveProvider.disabled = true;
   state.configSaving = 'provider';

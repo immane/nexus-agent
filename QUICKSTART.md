@@ -100,7 +100,10 @@ other architectures and older OS/glibc versions have not been validated.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and
-Rust toolchains. The app starts the loopback server and opens the workspace
+Rust toolchains. It builds the bundled server with the `release-package` Cargo
+profile, which strips symbol tables and favors size; use the ordinary release
+profile when you need symbols for local diagnosis. The app starts the loopback
+server and opens the workspace
 in a built-in macOS WebKit window; no browser or Web App installation is needed.
 **Open in Default Browser** is available in the menu bar when you want a
 browser tab instead. Both paths sign in with a one-use login code. The launcher
@@ -798,6 +801,14 @@ when replacing a draft or leaving the page. Advanced limits/thinking are
 collapsed unless the edited entry already has overrides. A provider's **+ Model**
 action opens a new model with that provider selected. Local IDs cannot be renamed,
 and a new entry cannot silently overwrite an existing ID.
+
+When adding a provider, pick an OpenCode Go, DeepSeek, OpenAI, Ollama,
+Anthropic, or OpenRouter preset, or enter a custom connection. Presets fill
+connection settings without contacting the service; review them and enter a
+model ID your account or local installation supports. Local Ollama at the
+preset loopback endpoint can be saved without a real API key. After saving,
+**Add model to composer…** opens an editable model draft for the default
+model (or opens that model if it already exists).
 
 Providers support environment-variable credential references or an API key saved
 privately on the server. Stored keys are never returned to the browser. Providers

@@ -141,7 +141,7 @@ function thinkingFixture(config = {}) {
   const run = (code) => vm.runInContext(code, context);
   run(source.slice(source.indexOf('class ApiError '), source.indexOf('function markUnauthorized(')));
   run(source.slice(source.indexOf('function updateProjectFormControls('), source.indexOf('function renderProviderList(')));
-  run(source.slice(source.indexOf('function updateProviderCredentialFields('), source.indexOf('function populateModels(')));
+  run(source.slice(source.indexOf('const PROVIDER_PRESETS ='), source.indexOf('function populateModels(')));
   run(source.slice(source.indexOf('function updateControls('), source.indexOf('function resetRunState(')));
   run(source.slice(source.indexOf('function selectSettingsSection('), source.indexOf('/* Wiring */')));
   run(source.slice(source.indexOf("dom.newProvider.addEventListener('click'"), source.indexOf("dom.message.addEventListener('input'")));
@@ -155,6 +155,47 @@ function thinkingFixture(config = {}) {
     allowDiscard(value) { discard = value; },
   };
 }
+
+test('provider presets fill an editable draft without writing or overwriting another provider', () => {
+  const f = thinkingFixture({ providers: [{ id: 'openai', credential: { stored: 'openai-2' } }] });
+  f.dom.newProvider.listeners.click();
+  f.run("applyProviderPreset('openai')");
+  assert.equal(f.dom.providerId.value, 'openai-3');
+  assert.equal(f.dom.providerCredentialName.value, 'openai-3');
+  f.dom.providerId.value = 'work-openai';
+  f.dom.providerId.listeners.input();
+  assert.equal(f.dom.providerCredentialName.value, 'work-openai');
+  f.dom.providerCredentialKind.value = 'env';
+  f.dom.providerCredentialKind.listeners.change();
+  assert.equal(f.dom.providerCredentialName.value, 'OPENAI_API_KEY');
+  f.allowDiscard(false);
+  f.run("applyProviderPreset('anthropic')");
+  assert.equal(f.dom.providerEndpoint.value, 'https://api.openai.com/v1');
+  f.allowDiscard(true);
+  f.run("applyProviderPreset('anthropic')");
+  assert.equal(f.dom.providerProtocol.value, 'anthropic_messages');
+  assert.equal(f.requests.length, 0);
+});
+
+test('local Ollama preset needs no API key but a changed endpoint is not given a placeholder', async () => {
+  const f = thinkingFixture();
+  f.run("applyProviderPreset('ollama')");
+  f.dom.providerDefaultModel.value = 'qwen';
+  f.dom.providerEndpoint.value = 'https://ollama.example.com/v1';
+  await f.submit('providerForm');
+  assert.equal(f.requests.length, 0);
+  assert.match(f.dom.providerStatus.textContent, /Enter an API key/);
+  f.dom.providerEndpoint.value = 'http://127.0.0.1:11434/v1';
+  await f.submit('providerForm');
+  assert.equal(f.requests[0].body.api_token, 'ollama');
+  assert.equal(f.dom.providerPresets.hidden, true);
+  f.dom.providerAddModel.listeners.click();
+  assert.equal(f.dom.modelProvider.value, 'ollama');
+  assert.equal(f.dom.modelName.value, 'qwen');
+  assert.equal(f.dom.modelId.value, 'qwen');
+  assert.equal(f.dom.modelForm.hidden, false);
+  assert.equal(f.requests.length, 1);
+});
 
 test('thinking controls hydrate omitted defaults without writes or copying inherited settings', () => {
   for (const effort of [undefined, 'low', 'none']) {
