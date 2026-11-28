@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(
             systemSymbolName: "sparkle",
@@ -114,15 +115,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         statusItem.button?.toolTip = server?.isRunning == true ? "Nexus Agent is running" : "Nexus Agent is stopped"
     }
 
-    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
-        let result = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let result = NSMenuItem(title: title, action: action, keyEquivalent: key)
         result.target = self
         return result
+    }
+
+    private func installMainMenu() {
+        let main = NSMenu()
+        let nexus = NSMenu(title: "Nexus Agent")
+        nexus.addItem(item("About Nexus Agent", #selector(showAbout)))
+        nexus.addItem(.separator())
+        nexus.addItem(item("Settings…", #selector(openWorkspaceSettings), key: ","))
+        nexus.addItem(.separator())
+        nexus.addItem(item("Quit Nexus Agent", #selector(quit), key: "q"))
+
+        // Leave these targets unset so AppKit routes actions to WebKit or to
+        // the native field editor, depending on what currently has focus.
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let windows = NSMenu(title: "Window")
+        windows.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let fullScreen = windows.addItem(
+            withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f"
+        )
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
+        for submenu in [nexus, edit, windows] {
+            let entry = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+            entry.submenu = submenu
+            main.addItem(entry)
+        }
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windows
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(openInDefaultBrowser) {
             return serviceReady && !restarting && openingInterfaceFor !== server
+        }
+        if menuItem.action == #selector(openWorkspaceSettings) {
+            return webView != nil && window?.isKeyWindow == true
         }
         return true
     }
@@ -228,10 +269,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func openInterface() {
         let window = workspaceWindow()
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if !restarting && server == nil { startServer() }
         else if serviceReady { Task { await loadWorkspace() } }
+    }
+
+    @objc private func openWorkspaceSettings() {
+        guard let webView, window?.isKeyWindow == true else { return }
+        webView.evaluateJavaScript("""
+            (() => {
+                if (!document.querySelector('dialog[open]')) {
+                    document.getElementById('open-settings')?.click();
+                }
+            })()
+            """, completionHandler: nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // Closing the workspace leaves the status-bar helper and service
+        // running. Restore the accessory policy once the window is hidden.
+        DispatchQueue.main.async { [weak self] in
+            if self?.window?.isVisible == false {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
     }
 
     @objc private func openInDefaultBrowser() {

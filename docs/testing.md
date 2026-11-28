@@ -263,6 +263,12 @@ Default Browser** and verify it signs in without adding a title-bar inset
 to the Web layout. With a project on an external drive, verify the built-in
 window explains the startup delay until access is allowed.
 
+With the desktop window focused, verify Command-comma opens Settings and
+Command-A/X/C/V/Z and Shift-Command-Z work in the composer. Check
+Control-Command-F, Command-M, Command-W and Command-Q. Closing the window
+should leave the service and status-bar menu running; **Open Nexus** should
+restore the application menus when reopening the window.
+
 ## Measuring slowness
 
 Separate compilation, test discovery, and test execution. A nextest test summary
