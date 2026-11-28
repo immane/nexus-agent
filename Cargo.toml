@@ -15,3 +15,12 @@ debug = false
 [profile.debugging]
 inherits = "dev"
 debug = true
+
+# Distributed macOS app artifacts. Dropping the symbol table and favoring size
+# removes about 30% of the packaged app; measured spawn-to-health latency was
+# unchanged. The ordinary release profile keeps symbols for local diagnosis.
+[profile.release-package]
+inherits = "release"
+opt-level = "s"
+codegen-units = 1
+strip = "symbols"

@@ -6,7 +6,8 @@ OUT=${1:-"$ROOT/dist"}
 APP="$OUT/Nexus Agent.app"
 DMG="$OUT/Nexus-Agent-macos-arm64.dmg"
 TARGET=aarch64-apple-darwin
-BUILD="$ROOT/target/macos-app/$TARGET/release"
+PROFILE=release-package
+BUILD="$ROOT/target/macos-app/$TARGET/$PROFILE"
 WEB_ICON="$ROOT/crates/nexus-server/web/icon-512.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nexus-tui/Cargo.toml" | sed 's/-.*//')
 SWIFTC=$(xcrun --find swiftc)
@@ -22,7 +23,7 @@ if [ -e "$APP" ] || [ -e "$DMG" ]; then
   exit 2
 fi
 
-cargo build --release --locked --target "$TARGET" --target-dir "$ROOT/target/macos-app" \
+cargo build --profile "$PROFILE" --locked --target "$TARGET" --target-dir "$ROOT/target/macos-app" \
   -p nexus-server --features nexus-server/container --bins
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -32,6 +33,9 @@ cp "$BUILD/nexus-server" "$APP/Contents/Resources/nexus-server"
 chmod 755 "$APP/Contents/Resources/nexus-server"
 "$SWIFTC" -target arm64-apple-macos13.0 -parse-as-library -O -framework AppKit -framework Security -framework WebKit \
   "$ROOT/packaging/macos/NexusAgent/main.swift" -o "$APP/Contents/MacOS/Nexus Agent"
+# The launcher is re-signed by the packaging step; dropping its local symbols
+# keeps the bundle small without affecting the AppKit/WebKit entry points.
+strip -x "$APP/Contents/MacOS/Nexus Agent"
 chmod 755 "$APP/Contents/MacOS/Nexus Agent"
 
 STAGING=$(mktemp -d "${TMPDIR:-/private/var/folders}/nexus-dmg.XXXXXX")

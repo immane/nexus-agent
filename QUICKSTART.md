@@ -100,7 +100,10 @@ other architectures and older OS/glibc versions have not been validated.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and
-Rust toolchains. The app starts the loopback server and opens the workspace
+Rust toolchains. It builds the bundled server with the `release-package` Cargo
+profile, which strips symbol tables and favors size; use the ordinary release
+profile when you need symbols for local diagnosis. The app starts the loopback
+server and opens the workspace
 in a built-in macOS WebKit window; no browser or Web App installation is needed.
 **Open in Default Browser** is available in the menu bar when you want a
 browser tab instead. Both paths sign in with a one-use login code. The launcher
