@@ -438,6 +438,18 @@ body {
   height: 100%;
 }
 
+/* Set only by the native WKWebView. Cancel body zoom to match the AppKit
+   drag region at every interface size. */
+.macos-workspace {
+  --workspace-titlebar-inset: calc(var(--macos-titlebar-height) / var(--ui-scale, 1));
+  --workspace-window-controls: calc(var(--macos-window-controls-width) / var(--ui-scale, 1));
+}
+
+.macos-app :is(.sidebar, .topbar, .composer-footer) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 body {
   /* Interface size: zoom keeps every px-based control proportional. Height
      and viewport units are divided by the same factor. */
@@ -562,7 +574,7 @@ a {
 }
 
 .skip:focus {
-  top: 10px;
+  top: calc(10px + var(--workspace-titlebar-inset, 0px));
 }
 
 .eyebrow,
@@ -594,7 +606,7 @@ body[data-sidebar="closed"] .sidebar {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding: 14px 10px 12px;
+  padding: max(14px, var(--workspace-titlebar-inset, 0px)) 10px 12px;
   background: var(--panel);
   border-right: 1px solid var(--line);
   display: flex;
@@ -970,6 +982,15 @@ body[data-sidebar="closed"] .sidebar {
   justify-content: space-between;
   gap: 16px;
   font-size: 12px;
+}
+
+.macos-workspace .topbar {
+  min-height: var(--workspace-titlebar-inset);
+  padding-block: 0;
+}
+
+.macos-workspace body[data-sidebar="closed"] .topbar {
+  padding-inline-start: calc(var(--workspace-window-controls) + 16px);
 }
 
 .topbar-start {
@@ -2296,7 +2317,21 @@ textarea::placeholder {
   font-size: 11px;
 }
 
-/* Popovers: top-layer panels positioned next to their trigger by script. */
+/* Popovers: top-layer panels positioned next to their trigger by script.
+   The author rule keeps closed panels hidden in WebKit without the API. */
+[popover] {
+  display: none;
+}
+
+[popover]:popover-open {
+  display: block;
+}
+
+.no-popover [popover].popover-fallback-open {
+  display: block;
+  z-index: 60;
+}
+
 .popover-panel {
   position: fixed;
   inset: auto;
@@ -2651,7 +2686,7 @@ textarea::placeholder {
 dialog {
   width: min(1000px, calc(100% - 48px));
   height: min(760px, calc(100dvh / var(--ui-scale, 1) - 48px));
-  max-height: calc(100dvh / var(--ui-scale, 1) - 48px);
+  max-height: calc(100dvh / var(--ui-scale, 1) - 48px - var(--workspace-titlebar-inset, 0px));
   /* `clip` (unlike `hidden`) cannot be scrolled by focus or script, so a
      focused control never shifts the whole dialog away from its frame. */
   overflow: hidden;
@@ -2662,6 +2697,10 @@ dialog {
   background: var(--panel);
   color: var(--fg);
   box-shadow: var(--shadow);
+}
+
+.macos-workspace dialog {
+  inset-block-start: var(--workspace-titlebar-inset);
 }
 
 dialog::backdrop {
@@ -3068,7 +3107,7 @@ dialog .theme-card {
     inset: 0 auto 0 0;
     z-index: 20;
     width: min(300px, calc(86vw / var(--ui-scale, 1)));
-    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    padding-top: calc(max(14px, var(--workspace-titlebar-inset, 0px)) + env(safe-area-inset-top, 0px));
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     box-shadow: var(--shadow);
     transform: translateX(-100%);
@@ -3103,6 +3142,10 @@ dialog .theme-card {
     min-height: 52px;
     padding: 8px 12px 8px 16px;
     gap: 10px;
+  }
+
+  .macos-workspace .topbar {
+    padding-inline-start: calc(var(--workspace-window-controls) + 16px);
   }
 
   .crumb {
@@ -3203,7 +3246,7 @@ dialog .theme-card {
   dialog {
     width: calc(100% - 20px);
     height: calc(100dvh / var(--ui-scale, 1) - 20px);
-    max-height: calc(100dvh / var(--ui-scale, 1) - 20px);
+    max-height: calc(100dvh / var(--ui-scale, 1) - 20px - var(--workspace-titlebar-inset, 0px));
   }
 
   .settings-layout {
@@ -3871,7 +3914,7 @@ dialog.side-question {
   /* A modal dialog is inset on all sides, so `auto` would stretch it to the
      maximum; size it to its content instead. */
   height: fit-content;
-  max-height: min(720px, calc(85dvh / var(--ui-scale, 1)));
+  max-height: min(720px, calc(85dvh / var(--ui-scale, 1) - var(--workspace-titlebar-inset, 0px)));
   flex-direction: column;
   border-radius: 16px;
   background: var(--raised);
@@ -4014,6 +4057,6 @@ dialog.side-question[data-state="error"] .side-question-answer {
   dialog.side-question {
     width: calc(100% - 20px);
     height: fit-content;
-    max-height: calc(100dvh / var(--ui-scale, 1) - 40px);
+    max-height: calc(100dvh / var(--ui-scale, 1) - 40px - var(--workspace-titlebar-inset, 0px));
   }
 }

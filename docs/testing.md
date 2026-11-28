@@ -240,6 +240,29 @@ Routine local
 validation does not enable `low-value-tests` or run ignored checks. Compile the
 optional target when changing the test-only keymap or doing a complete review.
 
+## macOS launcher smoke test
+
+On a test macOS account with the previous Nexus Agent Keychain item still
+present, launch the rebuilt app. It should open the built-in window and sign in
+without a Keychain prompt. From the menu bar, choose **Restart Service** and
+verify that the built-in window can still load saved sessions without signing
+in again. Then quit and relaunch the app; verify that the window signs in
+without a Keychain prompt and that saved sessions are still available. Close
+the window, then choose **Open Nexus** and verify it reuses the same
+workspace. Verify the sidebar background extends under the system window
+buttons and that the right-hand header aligns with those buttons. Verify
+that the green button enters and exits native full screen. In full screen,
+move the pointer to the top edge and verify the system chrome does not cover
+the workspace. In windowed mode, drag next to the window buttons and from
+the session title text and the gap beside it. Check that the
+sidebar toggle, Settings, and New session button remain clickable. Check
+with the sidebar closed, a narrow window, and a non-default interface size. Check file
+selection and confirmation dialogs in the built-in window. Open the model
+menu and a usage breakdown to verify the WebKit popover path. Try **Open in
+Default Browser** and verify it signs in without adding a title-bar inset
+to the Web layout. With a project on an external drive, verify the built-in
+window explains the startup delay until access is allowed.
+
 ## Measuring slowness
 
 Separate compilation, test discovery, and test execution. A nextest test summary

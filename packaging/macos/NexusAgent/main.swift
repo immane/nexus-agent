@@ -1,19 +1,60 @@
 import AppKit
 import Security
-import UniformTypeIdentifiers
+import WebKit
+
+private final class TitlebarDragView: NSView {
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
+private final class WorkspaceWindow: NSWindow {
+    private var mouseDownForDrag: NSEvent?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown: mouseDownForDrag = event
+        case .leftMouseUp: mouseDownForDrag = nil
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    func beginTitlebarDrag() {
+        guard !styleMask.contains(.fullScreen), NSEvent.pressedMouseButtons & 1 != 0,
+              let event = mouseDownForDrag,
+              ProcessInfo.processInfo.systemUptime - event.timestamp < 0.5 else { return }
+        mouseDownForDrag = nil
+        performDrag(with: event)
+    }
+}
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+private final class TitlebarDragHandler: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              let window = message.webView?.window as? WorkspaceWindow else { return }
+        window.beginTitlebarDrag()
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     private let port = 8471
-    private let keychainService = "dev.nexus-agent.desktop"
-    private let keychainAccount = "server-token"
+    private let titlebarHeight = 52
+    private let windowControlsWidth = 96
     private var statusItem: NSStatusItem!
     private var server: Process?
     private var logHandle: FileHandle?
     private var restarting = false
     private var choosingProject = false
-    private var openedOnLaunch = false
-    private var serverToken = ""
+    private var window: NSWindow?
+    private var titlebarDragView: NSView?
+    private var fullScreenLayout = false
+    private var webView: WKWebView?
+    private var serviceReady = false
+    private var openingInterfaceFor: Process?
+    private var serverToken: String?
     private var serverExecutable: URL {
         Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/nexus-server")
     }
@@ -34,12 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             accessibilityDescription: "Nexus Agent"
         )
         rebuildMenu()
-        startServer()
+        openInterface()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         server?.terminate()
-        serverToken = ""
+        serverToken = nil
         try? logHandle?.close()
     }
 
@@ -56,7 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func rebuildMenu() {
         let menu = NSMenu()
-        let status = NSMenuItem(title: server?.isRunning == true ? "Service Running" : "Service Stopped", action: nil, keyEquivalent: "")
+        let statusTitle = serviceReady ? "Service Running" : server?.isRunning == true ? "Service Starting" : "Service Stopped"
+        let status = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
         menu.addItem(.separator())
@@ -64,10 +106,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Open in Default Browser", #selector(openInDefaultBrowser)))
         menu.addItem(item("Open Project…", #selector(chooseProject)))
         menu.addItem(item("Restart Service", #selector(restartServer)))
-        menu.addItem(item("Choose Installed Web App…", #selector(chooseWebApp)))
-        if UserDefaults.standard.string(forKey: "selectedWebApp") != nil {
-            menu.addItem(item("Forget Installed Web App", #selector(forgetWebApp)))
-        }
         menu.addItem(item("View Service Log", #selector(showLog)))
         menu.addItem(.separator())
         menu.addItem(item("About Nexus Agent", #selector(showAbout)))
@@ -82,8 +120,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return result
     }
 
-    private func startServer(preferWebApp: Bool = true) {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(openInDefaultBrowser) {
+            return serviceReady && !restarting && openingInterfaceFor !== server
+        }
+        return true
+    }
+
+    private func startServer() {
         guard server == nil else { return }
+        serviceReady = false
+        showStartup("Starting Nexus…", detail: "If macOS asks for access to your project or external drive, allow it to continue.")
         do {
             try FileManager.default.createDirectory(at: supportURL, withIntermediateDirectories: true)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportURL.path)
@@ -98,7 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             logHandle = try FileHandle(forWritingTo: logURL)
             try logHandle?.seekToEnd()
 
-            let token = try keychainToken()
+            // Keep existing browser logins valid across service restarts in this app run.
+            let token = try serverToken ?? randomHex()
             serverToken = token
             let process = Process()
             process.executableURL = serverExecutable
@@ -129,93 +177,333 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             process.standardError = logHandle
             process.terminationHandler = { [weak self] process in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.server === process else { return }
                     self.server = nil
+                    self.serviceReady = false
                     self.rebuildMenu()
+                    if !self.restarting {
+                        self.showStartup("Nexus service stopped", detail: "Try again or check the service log from the menu bar.")
+                    }
                 }
             }
             try process.run()
             server = process
             rebuildMenu()
-            Task { await waitUntilReadyAndOpen(process, preferWebApp: preferWebApp) }
+            Task { await waitUntilReadyAndOpen(process) }
         } catch {
             server = nil
             rebuildMenu()
-            showError("Nexus Service Failed to Start", detail: error.localizedDescription)
+            showStartup("Nexus service failed to start", detail: error.localizedDescription)
         }
     }
 
-    private func waitUntilReadyAndOpen(_ process: Process, preferWebApp: Bool) async {
+    private func waitUntilReadyAndOpen(_ process: Process) async {
         let healthURL = URL(string: "http://127.0.0.1:\(port)/health")!
-        for _ in 0..<100 {
+        let started = ContinuousClock.now
+        var showedDelay = false
+        while true {
             guard server === process, process.isRunning, !restarting else { return }
             do {
-                let (_, response) = try await URLSession.shared.data(from: healthURL)
+                let request = URLRequest(url: healthURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+                let (_, response) = try await URLSession.shared.data(for: request)
                 if (response as? HTTPURLResponse)?.statusCode == 200,
                    server === process, process.isRunning, !restarting {
-                    if !openedOnLaunch {
-                        openedOnLaunch = true
-                        await openInterfaceWithLogin(preferWebApp: preferWebApp)
-                    }
+                    serviceReady = true
+                    rebuildMenu()
+                    await loadWorkspace()
                     return
                 }
             } catch {
                 // The local listener may not be ready yet.
             }
-            try? await Task.sleep(for: .milliseconds(200))
+            guard server === process, process.isRunning, !restarting else { return }
+            let waiting = ContinuousClock.now - started > .seconds(5)
+            if waiting && !showedDelay {
+                showedDelay = true
+                showStartup("Still waiting for Nexus", detail: "Check for a macOS project-access prompt, choose another project, or check the service log.")
+            }
+            try? await Task.sleep(for: .milliseconds(waiting ? 2000 : 250))
         }
-        showError("Nexus Service Did Not Become Ready", detail: "Check the service log from the menu bar, then try again.")
     }
 
     @objc private func openInterface() {
-        Task { await openInterfaceWithLogin(preferWebApp: true) }
+        let window = workspaceWindow()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        if !restarting && server == nil { startServer() }
+        else if serviceReady { Task { await loadWorkspace() } }
     }
 
     @objc private func openInDefaultBrowser() {
-        Task { await openInterfaceWithLogin(preferWebApp: false) }
-    }
-
-    private func openInterfaceWithLogin(preferWebApp: Bool) async {
-        guard !restarting else { return }
-        guard server?.isRunning == true else {
-            openedOnLaunch = false
-            startServer(preferWebApp: preferWebApp)
-            return
-        }
-        let code: String
-        do {
-            code = try await issueLoginCode()
-        } catch {
-            showError("Could Not Open Nexus", detail: "The local service could not prepare automatic sign-in. Try again or view the service log.")
-            return
-        }
-        var components = URLComponents(string: "http://127.0.0.1:\(port)/")!
-        components.fragment = "nexus-login=\(code)"
-        guard let url = components.url else { return }
-
-        if preferWebApp, let selected = UserDefaults.standard.string(forKey: "selectedWebApp") {
-            if FileManager.default.fileExists(atPath: selected) {
-                do {
-                    _ = try await NSWorkspace.shared.open(
-                        [url],
-                        withApplicationAt: URL(fileURLWithPath: selected),
-                        configuration: NSWorkspace.OpenConfiguration()
-                    )
-                    return
-                } catch {
-                    // Fall back to the default browser if the selected app cannot be opened.
+        guard serviceReady, !restarting, let process = server,
+              openingInterfaceFor !== process else { return }
+        openingInterfaceFor = process
+        Task {
+            defer { if openingInterfaceFor === process { openingInterfaceFor = nil } }
+            do {
+                let code = try await issueLoginCode()
+                guard server === process, serviceReady, !restarting else { return }
+                if !NSWorkspace.shared.open(loginURL(code, embedded: false)) {
+                    showError("Could Not Open Nexus", detail: "macOS could not open the default browser.")
+                }
+            } catch {
+                if server === process, !restarting {
+                    showError("Could Not Open Nexus", detail: "The local service could not prepare automatic sign-in.")
                 }
             }
-            if UserDefaults.standard.string(forKey: "selectedWebApp") == selected {
-                forgetWebApp()
+        }
+    }
+
+    private func loadWorkspace() async {
+        guard serviceReady, !restarting, webView == nil, let process = server,
+              openingInterfaceFor !== process else { return }
+        openingInterfaceFor = process
+        defer { if openingInterfaceFor === process { openingInterfaceFor = nil } }
+        do {
+            let code = try await issueLoginCode()
+            guard server === process, serviceReady, !restarting else { return }
+            let configuration = WKWebViewConfiguration()
+            let controller = configuration.userContentController
+            controller.add(TitlebarDragHandler(), contentWorld: .defaultClient, name: "dragTitlebar")
+            controller.addUserScript(WKUserScript(
+                source: """
+                    document.documentElement.classList.add('macos-app');
+                    \(titlebarLayoutScript)
+                    document.addEventListener('mousedown', event => {
+                        if (!event.isTrusted || event.button !== 0 ||
+                            !document.documentElement.classList.contains('macos-workspace')) return;
+                        const target = event.target;
+                        if (!(target instanceof Element)) return;
+                        const header = target.closest('.topbar') &&
+                            !target.closest('button, a, input, select, textarea, [role="button"], [contenteditable]');
+                        const sidebar = target.id === 'sidebar' && event.clientY < \(titlebarHeight);
+                        if (!header && !sidebar) return;
+                        event.preventDefault();
+                        window.webkit.messageHandlers.dragTitlebar.postMessage(null);
+                    });
+                    """,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .defaultClient
+            ))
+            let view = WKWebView(frame: .zero, configuration: configuration)
+            view.navigationDelegate = self
+            view.uiDelegate = self
+            webView = view
+            showWindowContent(view)
+            view.load(URLRequest(url: loginURL(code, embedded: true)))
+        } catch {
+            if server === process, !restarting {
+                showStartup("Could not sign in", detail: "Try again or check the service log.")
             }
         }
-        if !NSWorkspace.shared.open(url) {
-            showError("Could Not Open Nexus", detail: "macOS could not open the Nexus page in your default browser.")
+    }
+
+    private func loginURL(_ code: String, embedded: Bool) -> URL {
+        var components = URLComponents(string: "http://127.0.0.1:\(port)/")!
+        components.queryItems = [URLQueryItem(name: "desktop", value: embedded ? "app" : "1")]
+        if !embedded {
+            // Always navigate to a fresh document, even when the browser reuses a tab.
+            components.queryItems?.append(URLQueryItem(name: "launch", value: UUID().uuidString))
         }
+        components.fragment = "nexus-login=\(code)"
+        return components.url!
+    }
+
+    private func workspaceWindow() -> NSWindow {
+        if let window { return window }
+        let created = WorkspaceWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false
+        )
+        created.title = "Nexus Agent"
+        created.titleVisibility = .hidden
+        created.titlebarAppearsTransparent = true
+        // The unified toolbar gives the system buttons more top and left
+        // padding without overriding AppKit's button frames or actions.
+        created.toolbarStyle = .unified
+        created.toolbar = NSToolbar(identifier: "NexusWorkspaceToolbar")
+        created.titlebarSeparatorStyle = .none
+        created.collectionBehavior.insert(.fullScreenPrimary)
+        created.delegate = self
+        created.isReleasedWhenClosed = false
+        created.center()
+        created.setFrameAutosaveName("NexusWorkspace")
+        window = created
+        return created
+    }
+
+    private var titlebarLayoutScript: String {
+        """
+        document.documentElement.classList.toggle('macos-workspace', \(!fullScreenLayout));
+        document.documentElement.style.setProperty('--macos-titlebar-height', '\(fullScreenLayout ? 0 : titlebarHeight)px');
+        document.documentElement.style.setProperty('--macos-window-controls-width', '\(windowControlsWidth)px');
+        """
+    }
+
+    private func updateWebTitlebar() {
+        webView?.evaluateJavaScript(titlebarLayoutScript, in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private func setFullScreenLayout(_ enabled: Bool) {
+        guard let window else { return }
+        fullScreenLayout = enabled
+        if enabled {
+            // Let AppKit place the workspace below system chrome when it is
+            // revealed at the top of the full-screen Space.
+            window.styleMask.remove(.fullSizeContentView)
+            window.titlebarAppearsTransparent = false
+            window.toolbar?.isVisible = false
+        } else {
+            window.styleMask.insert(.fullSizeContentView)
+            window.titlebarAppearsTransparent = true
+            window.toolbar?.isVisible = true
+        }
+        titlebarDragView?.isHidden = enabled
+        updateWebTitlebar()
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        setFullScreenLayout(true)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        setFullScreenLayout(false)
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        setFullScreenLayout(false)
+    }
+
+    private func showWindowContent(_ view: NSView) {
+        let container = NSView()
+        let dragRegion = TitlebarDragView()
+        dragRegion.isHidden = fullScreenLayout
+        titlebarDragView = dragRegion
+        view.translatesAutoresizingMaskIntoConstraints = false
+        dragRegion.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        // Keep native dragging beside the system buttons, without covering
+        // the WebKit controls that share the right side of the title bar.
+        container.addSubview(dragRegion)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            dragRegion.topAnchor.constraint(equalTo: container.topAnchor),
+            dragRegion.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            dragRegion.widthAnchor.constraint(equalToConstant: CGFloat(windowControlsWidth)),
+            dragRegion.heightAnchor.constraint(equalToConstant: CGFloat(titlebarHeight)),
+        ])
+        workspaceWindow().contentView = container
+    }
+
+    private func showStartup(_ title: String, detail: String) {
+        webView?.stopLoading()
+        webView = nil
+        let view = NSView()
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 22, weight: .semibold)
+        let message = NSTextField(wrappingLabelWithString: detail)
+        message.textColor = .secondaryLabelColor
+        let actions = NSStackView(views: [
+            NSButton(title: "Try Again", target: self, action: #selector(openInterface)),
+            NSButton(title: "Choose Project…", target: self, action: #selector(chooseProject)),
+            NSButton(title: "View Service Log", target: self, action: #selector(showLog)),
+        ])
+        let stack = NSStackView(views: [heading, message, actions])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+        ])
+        showWindowContent(view)
+    }
+
+    private func isWorkspaceURL(_ url: URL) -> Bool {
+        url.scheme == "http" && url.host == "127.0.0.1" && url.port == port
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard webView === view, let url = action.request.url else { return .cancel }
+        if isWorkspaceURL(url) { return .allow }
+        guard action.sourceFrame.isMainFrame, action.navigationType == .linkActivated,
+              let source = action.sourceFrame.request.url, isWorkspaceURL(source) else { return .cancel }
+        switch url.absoluteString {
+        case "nexus-agent://open-project": chooseProject()
+        case "nexus-agent://sign-in":
+            showStartup("Signing in…", detail: "Nexus is opening your workspace.")
+            openInterface()
+        default:
+            if url.scheme == "http" || url.scheme == "https" { NSWorkspace.shared.open(url) }
+        }
+        return .cancel
+    }
+
+    func webView(_ view: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, isWorkspaceURL(url) { view.load(action.request) }
+        return nil
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard let url = response.response.url, isWorkspaceURL(url) else { return .cancel }
+        return .allow
+    }
+
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        if view === webView { updateWebTitlebar() }
+    }
+
+    func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        webView(view, didFailProvisionalNavigation: navigation, withError: error)
+    }
+
+    func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === view, (error as NSError).code != NSURLErrorCancelled else { return }
+        showStartup("Could not open the workspace", detail: "Try again or check the service log.")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        if webView === view {
+            showStartup("The workspace closed unexpectedly", detail: "Try again to reopen it.")
+        }
+    }
+
+    func webView(_ view: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard frame.isMainFrame, let url = frame.request.url, isWorkspaceURL(url),
+              let window, window.isVisible else { return false }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
+    }
+
+    func webView(_ view: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        guard frame.isMainFrame, let url = frame.request.url, isWorkspaceURL(url),
+              let window, window.isVisible else { return nil }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        return await panel.beginSheetModal(for: window) == .OK ? panel.urls : nil
     }
 
     private func issueLoginCode() async throws -> String {
+        guard let serverToken else {
+            throw NSError(domain: "NexusDesktop", code: 2)
+        }
         let code = try randomHex()
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/desktop-login/issue")!)
         request.httpMethod = "POST"
@@ -237,6 +525,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func restartService(project: URL?) {
         guard !restarting else { return }
         restarting = true
+        serviceReady = false
+        rebuildMenu()
+        showStartup("Restarting Nexus…", detail: "The workspace will reopen when the service is ready.")
         let process = server
         if process?.isRunning == true { process?.terminate() }
         let port = self.port
@@ -259,7 +550,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let project {
                 UserDefaults.standard.set(project.path, forKey: "projectRoot")
-                openedOnLaunch = false
             }
             startServer()
         }
@@ -340,27 +630,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return "TCP port \(port) was not released. A new service was not started."
     }
 
-    @objc private func chooseWebApp() {
-        NSApp.activate(ignoringOtherApps: true)
-        let panel = NSOpenPanel()
-        panel.title = "Choose an Installed Nexus Web App"
-        panel.message = "Choose the app installed for the Nexus website, not a regular browser application."
-        panel.prompt = "Choose"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.application]
-        if panel.runModal() == .OK, let url = panel.url {
-            UserDefaults.standard.set(url.path, forKey: "selectedWebApp")
-            rebuildMenu()
-            openInterface()
-        }
-    }
-
-    @objc private func forgetWebApp() {
-        UserDefaults.standard.removeObject(forKey: "selectedWebApp")
-        rebuildMenu()
-    }
-
     @objc private func showLog() {
         NSWorkspace.shared.open(logURL)
     }
@@ -372,43 +641,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quit() {
         NSApp.terminate(nil)
-    }
-
-    private func keychainToken() throws -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecSuccess, let data = result as? Data,
-           let token = String(data: data, encoding: .utf8) {
-            guard token.utf8.count == 64,
-                  token.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
-            else {
-                throw NSError(domain: "NexusDesktop", code: 2)
-            }
-            return token
-        }
-        guard status == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-        let token = try randomHex()
-        let add: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: Data(token.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let addStatus = SecItemAdd(add as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus))
-        }
-        return token
     }
 
     private func randomHex() throws -> String {

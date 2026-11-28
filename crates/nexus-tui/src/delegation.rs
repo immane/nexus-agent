@@ -451,20 +451,25 @@ mod tests {
             .build()
             .expect("current-thread runtime");
         let handle = runtime.handle().clone();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let (finished, completion) = tokio::sync::oneshot::channel();
         let worker = std::thread::spawn(move || {
-            wait_on(
+            let result = wait_on(
                 &handle,
                 async {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     7
                 },
-                deadline,
-            )
+                Instant::now() + Duration::from_secs(5),
+            );
+            let _ = finished.send(result);
         });
-        runtime.block_on(async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        let result = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), completion)
+                .await
+                .expect("worker finishes while the runtime is driven")
+                .expect("worker reports its result")
         });
-        assert_eq!(worker.join().expect("worker joins"), Ok(7));
+        worker.join().expect("worker joins");
+        assert_eq!(result, Ok(7));
     }
 }

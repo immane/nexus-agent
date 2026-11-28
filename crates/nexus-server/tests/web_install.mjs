@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function installFixture() {
+function installFixture(search = '') {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const listeners = {};
   const buttonListeners = {};
@@ -24,6 +24,8 @@ function installFixture() {
   };
   const context = vm.createContext({
     window,
+    URLSearchParams,
+    location: { search },
     navigator: {
       serviceWorker: {
         register(path, options) {
@@ -80,6 +82,13 @@ test('dismissal and appinstalled leave a truthful note', async () => {
   listeners.appinstalled();
   assert.equal(button.hidden, true);
   assert.match(note.textContent, /installed/);
+});
+
+test('the built-in desktop window does not prompt users to install another app', () => {
+  const { button, note, registrations } = installFixture('?desktop=app');
+  assert.equal(button.hidden, true);
+  assert.match(note.textContent, /desktop app/);
+  assert.equal(registrations.length, 0);
 });
 
 test('manifest and install assets match the declared contract', () => {

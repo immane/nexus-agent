@@ -100,12 +100,19 @@ other architectures and older OS/glibc versions have not been validated.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and
-Rust toolchains. The app starts the loopback server, opens the Web client, and
-keeps its server token in the macOS Keychain; the browser receives only a
-one-use login code in the URL fragment. If **Open Nexus** does not show a page
-after choosing an installed Web App, use **Open in Default Browser** to bypass
-that choice once, or **Forget Installed Web App** to make **Open Nexus** use
-the browser again. **About Nexus Agent** shows the installed app version. The
+Rust toolchains. The app starts the loopback server and opens the workspace
+in a built-in macOS WebKit window; no browser or Web App installation is needed.
+**Open in Default Browser** is available in the menu bar when you want a
+browser tab instead. Both paths sign in with a one-use login code. The launcher
+keeps the server token in memory without using the macOS Keychain. Restarting
+the service keeps the same token; quitting and relaunching generates a new
+one. If an older browser tab loses access, use **Open in Default Browser**
+again. **Open Nexus** focuses the built-in window.
+If the project is on an external volume, macOS may ask for file access again
+after a new build; allow it in **System Settings → Privacy & Security →
+Files and Folders**. Saved conversations are shared, but browser-local
+appearance and background settings are separate. **About Nexus Agent** shows
+the installed app version. The
 menu can also restart the server, show logs, or quit (which stops the server).
 Restart can stop a stale `nexus-server` owned by the
 current user and listening on `127.0.0.1:8471`; other listeners are left alone.
@@ -113,6 +120,13 @@ Local tools are off until you choose **Open Project…** in the menu bar or in
 Web Settings → Projects. Confirming a folder restarts the service, interrupts
 active tasks, and remembers the folder as the startup workspace. Add or switch
 additional project folders in the Web client without restarting.
+
+New session project assignments are stored in `session-projects.json` beside
+the local session store. To recover older assignments, open the original
+browser at the same loopback address and port, then choose **Settings →
+Projects → Preview saved session project import**. Verify the assignments
+before importing, then quit and reopen the desktop app. The import only adds
+matched assignments and does not copy chat history or credentials.
 HTTPS model providers currently require OpenSSL with `s_client` hostname and
 IP verification. The Apple Silicon app finds Homebrew's `openssl@3` without
 relying on the shell's `PATH`; install it with `brew install openssl@3` if
