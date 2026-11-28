@@ -15,13 +15,18 @@ same server features, including optional container support.
 | --- | ---: | ---: | ---: |
 | `.app` on disk (`du -sk`) | 5,960 KiB | 4,124 KiB | 30.8% |
 | Bundled `nexus-server` | 5,738,256 bytes | 3,913,024 bytes | 31.8% |
-| DMG | 2,715,501 bytes | 2,122,074 bytes | 21.9% |
+| DMG | 2,715,501 bytes | 1,468,701 bytes | 45.9% |
 | App ZIP | 2,219,141 bytes | 1,671,112 bytes | 24.7% |
 
 The [macOS packaging script](../scripts/package-macos-dmg.sh) builds the server
 with `opt-level = "s"`, one codegen unit, and symbol stripping, and strips local
-symbols from the Swift launcher. CLI archives still use the standard `release`
-profile.
+symbols from the Swift launcher. The DMG uses LZMA (`ULMO`), which needs macOS
+10.15 or later; the bundle targets macOS 13. CLI archives still use the standard
+`release` profile.
+
+A `opt-level = "z"` build was also measured: about 90 KB smaller than this one
+on every artifact, but demo-session round trips were 8–20% slower in both fresh
+and long sessions. It was not adopted.
 
 In 25 interleaved server launches per build, median time from process start to
 loopback `/health` went from 3.6 ms to 4.1 ms (p95: 5.2 ms to 4.9 ms). The
