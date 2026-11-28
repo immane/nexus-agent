@@ -54,3 +54,26 @@ test('popover fallback does not require the native selector', () => {
   assert.equal(element.classes.has('popover-fallback-open'), false);
   assert.deepEqual(element.events, ['open', 'closed']);
 });
+
+test('popover placement clears the native title bar without changing browser placement', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function positionPopover(');
+  const end = source.indexOf('function showMenuView(', start);
+  for (const [inset, expectedTop] of [['', '9.6px'], ['36px', '35.2px']]) {
+    const context = vm.createContext({
+      dom: { root: { style: { getPropertyValue: () => inset } } },
+      window: { innerWidth: 640, innerHeight: 480 },
+      interfaceZoom: () => 1.25,
+    });
+    vm.runInContext(source.slice(start, end), context);
+    const panel = { style: {}, getBoundingClientRect: () => ({ width: 140, height: 100 }) };
+    const anchor = { getBoundingClientRect: () => ({ top: 120, bottom: 150, right: 160 }) };
+    context.positionPopover(panel, anchor);
+    assert.equal(panel.style.top, inset ? '126.4px' : expectedTop);
+
+    // When neither side of the anchor fits, the native top margin still wins.
+    context.window.innerHeight = 130;
+    context.positionPopover(panel, anchor);
+    assert.equal(panel.style.top, expectedTop);
+  }
+});

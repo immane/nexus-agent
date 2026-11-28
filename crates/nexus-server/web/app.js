@@ -5972,12 +5972,13 @@ function positionPopover(panel, anchor, align = 'end') {
   const rect = anchor.getBoundingClientRect();
   const box = panel.getBoundingClientRect();
   const margin = 8;
+  const topMargin = margin + (Number.parseFloat(dom.root.style.getPropertyValue('--macos-titlebar-height')) || 0);
   let left = align === 'start' ? rect.left : rect.right - box.width;
   left = Math.max(margin, Math.min(left, window.innerWidth - box.width - margin));
   let top = rect.top - box.height - margin;
-  if (top < margin) top = Math.min(rect.bottom + margin, window.innerHeight - box.height - margin);
+  if (top < topMargin) top = Math.min(rect.bottom + margin, window.innerHeight - box.height - margin);
   panel.style.left = `${left / zoom}px`;
-  panel.style.top = `${Math.max(margin, top) / zoom}px`;
+  panel.style.top = `${Math.max(topMargin, top) / zoom}px`;
 }
 
 function showMenuView(view) {

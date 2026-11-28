@@ -2,15 +2,55 @@ import AppKit
 import Security
 import WebKit
 
+private final class TitlebarDragView: NSView {
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
+private final class WorkspaceWindow: NSWindow {
+    private var mouseDownForDrag: NSEvent?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown: mouseDownForDrag = event
+        case .leftMouseUp: mouseDownForDrag = nil
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    func beginTitlebarDrag() {
+        guard !styleMask.contains(.fullScreen), NSEvent.pressedMouseButtons & 1 != 0,
+              let event = mouseDownForDrag,
+              ProcessInfo.processInfo.systemUptime - event.timestamp < 0.5 else { return }
+        mouseDownForDrag = nil
+        performDrag(with: event)
+    }
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, WKNavigationDelegate, WKUIDelegate {
+private final class TitlebarDragHandler: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              let window = message.webView?.window as? WorkspaceWindow else { return }
+        window.beginTitlebarDrag()
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     private let port = 8471
+    private let titlebarHeight = 52
+    private let windowControlsWidth = 96
     private var statusItem: NSStatusItem!
     private var server: Process?
     private var logHandle: FileHandle?
     private var restarting = false
     private var choosingProject = false
     private var window: NSWindow?
+    private var titlebarDragView: NSView?
+    private var fullScreenLayout = false
     private var webView: WKWebView?
     private var serviceReady = false
     private var openingInterfaceFor: Process?
@@ -222,11 +262,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         do {
             let code = try await issueLoginCode()
             guard server === process, serviceReady, !restarting else { return }
-            let view = WKWebView()
+            let configuration = WKWebViewConfiguration()
+            let controller = configuration.userContentController
+            controller.add(TitlebarDragHandler(), contentWorld: .defaultClient, name: "dragTitlebar")
+            controller.addUserScript(WKUserScript(
+                source: """
+                    document.documentElement.classList.add('macos-app');
+                    \(titlebarLayoutScript)
+                    document.addEventListener('mousedown', event => {
+                        if (!event.isTrusted || event.button !== 0 ||
+                            !document.documentElement.classList.contains('macos-workspace')) return;
+                        const target = event.target;
+                        if (!(target instanceof Element)) return;
+                        const header = target.closest('.topbar') &&
+                            !target.closest('button, a, input, select, textarea, [role="button"], [contenteditable]');
+                        const sidebar = target.id === 'sidebar' && event.clientY < \(titlebarHeight);
+                        if (!header && !sidebar) return;
+                        event.preventDefault();
+                        window.webkit.messageHandlers.dragTitlebar.postMessage(null);
+                    });
+                    """,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .defaultClient
+            ))
+            let view = WKWebView(frame: .zero, configuration: configuration)
             view.navigationDelegate = self
             view.uiDelegate = self
             webView = view
-            workspaceWindow().contentView = view
+            showWindowContent(view)
             view.load(URLRequest(url: loginURL(code, embedded: true)))
         } catch {
             if server === process, !restarting {
@@ -248,17 +312,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func workspaceWindow() -> NSWindow {
         if let window { return window }
-        let created = NSWindow(
+        let created = WorkspaceWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         created.title = "Nexus Agent"
+        created.titleVisibility = .hidden
+        created.titlebarAppearsTransparent = true
+        // The unified toolbar gives the system buttons more top and left
+        // padding without overriding AppKit's button frames or actions.
+        created.toolbarStyle = .unified
+        created.toolbar = NSToolbar(identifier: "NexusWorkspaceToolbar")
+        created.titlebarSeparatorStyle = .none
+        created.collectionBehavior.insert(.fullScreenPrimary)
+        created.delegate = self
         created.isReleasedWhenClosed = false
         created.center()
         created.setFrameAutosaveName("NexusWorkspace")
         window = created
         return created
+    }
+
+    private var titlebarLayoutScript: String {
+        """
+        document.documentElement.classList.toggle('macos-workspace', \(!fullScreenLayout));
+        document.documentElement.style.setProperty('--macos-titlebar-height', '\(fullScreenLayout ? 0 : titlebarHeight)px');
+        document.documentElement.style.setProperty('--macos-window-controls-width', '\(windowControlsWidth)px');
+        """
+    }
+
+    private func updateWebTitlebar() {
+        webView?.evaluateJavaScript(titlebarLayoutScript, in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private func setFullScreenLayout(_ enabled: Bool) {
+        guard let window else { return }
+        fullScreenLayout = enabled
+        if enabled {
+            // Let AppKit place the workspace below system chrome when it is
+            // revealed at the top of the full-screen Space.
+            window.styleMask.remove(.fullSizeContentView)
+            window.titlebarAppearsTransparent = false
+            window.toolbar?.isVisible = false
+        } else {
+            window.styleMask.insert(.fullSizeContentView)
+            window.titlebarAppearsTransparent = true
+            window.toolbar?.isVisible = true
+        }
+        titlebarDragView?.isHidden = enabled
+        updateWebTitlebar()
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        setFullScreenLayout(true)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        setFullScreenLayout(false)
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        setFullScreenLayout(false)
+    }
+
+    private func showWindowContent(_ view: NSView) {
+        let container = NSView()
+        let dragRegion = TitlebarDragView()
+        dragRegion.isHidden = fullScreenLayout
+        titlebarDragView = dragRegion
+        view.translatesAutoresizingMaskIntoConstraints = false
+        dragRegion.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        // Keep native dragging beside the system buttons, without covering
+        // the WebKit controls that share the right side of the title bar.
+        container.addSubview(dragRegion)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            dragRegion.topAnchor.constraint(equalTo: container.topAnchor),
+            dragRegion.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            dragRegion.widthAnchor.constraint(equalToConstant: CGFloat(windowControlsWidth)),
+            dragRegion.heightAnchor.constraint(equalToConstant: CGFloat(titlebarHeight)),
+        ])
+        workspaceWindow().contentView = container
     }
 
     private func showStartup(_ title: String, detail: String) {
@@ -286,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
         ])
-        workspaceWindow().contentView = view
+        showWindowContent(view)
     }
 
     private func isWorkspaceURL(_ url: URL) -> Bool {
@@ -318,6 +457,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard let url = response.response.url, isWorkspaceURL(url) else { return .cancel }
         return .allow
+    }
+
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        if view === webView { updateWebTitlebar() }
     }
 
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
