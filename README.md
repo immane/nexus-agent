@@ -12,13 +12,17 @@ saved conversations without adding a separate frontend build.
 
 [Download](https://github.com/immane/nexus-agent/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
-<div align="center">
-<img src="docs/images/demo.gif" alt="Nexus Agent terminal demo" width="100%" />
-</div>
+## See it in action
 
-<div align="center">
-<img src="docs/images/web.jpg" alt="Nexus Agent embedded web client" width="100%" />
-</div>
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Nexus Agent terminal demo" width="800" /><br />
+  <strong>Terminal</strong> — A keyboard-first workspace for coding and reviewing changes.
+</p>
+
+<p align="center">
+  <img src="docs/images/web.jpg" alt="Nexus Agent embedded web client" width="800" /><br />
+  <strong>Web &amp; macOS</strong> — A visual workspace for projects, conversations, and settings.
+</p>
 
 ## Fast and small
 
