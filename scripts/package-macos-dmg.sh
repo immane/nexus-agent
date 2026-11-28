@@ -52,5 +52,7 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/NexusAgent.icns"
 mkdir "$STAGING/disk"
 cp -R "$APP" "$STAGING/disk/"
 ln -s /Applications "$STAGING/disk/Applications"
-hdiutil create -volname "Nexus Agent" -srcfolder "$STAGING/disk" -ov -format UDZO "$DMG"
+# LZMA images are smaller than zlib and need macOS 10.15+; the bundle targets
+# macOS 13.0, so every supported Host can mount this image.
+hdiutil create -volname "Nexus Agent" -srcfolder "$STAGING/disk" -ov -format ULMO "$DMG"
 echo "Created $DMG"

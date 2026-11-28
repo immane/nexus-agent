@@ -29,7 +29,7 @@ saved conversations without adding a separate frontend build.
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Size-optimized macOS arm64 desktop build | **2.02 MiB** DMG · **1.59 MiB** App ZIP · **4.03 MiB** installed |
+| Size-optimized macOS arm64 desktop build | **1.40 MiB** DMG · **1.59 MiB** App ZIP · **4.03 MiB** installed |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. Desktop sizes
