@@ -3062,6 +3062,15 @@ dialog .theme-card {
   min-width: 0;
 }
 
+.provider-presets {
+  gap: 8px;
+}
+
+.provider-presets button {
+  min-width: 0;
+  text-align: start;
+}
+
 .info-box {
   color: var(--muted);
 }

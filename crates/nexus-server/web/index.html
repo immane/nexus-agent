@@ -338,6 +338,19 @@
         <form class="config-form config-editor" id="provider-form" hidden aria-labelledby="provider-editor-title">
           <div class="editor-heading"><div><span class="eyebrow" id="provider-editor-mode">NEW PROVIDER</span><h4 id="provider-editor-title">Add provider</h4></div><button id="cancel-provider" type="button">Cancel</button></div>
           <fieldset class="editor-fields" id="provider-fields">
+          <div id="provider-presets">
+            <h5>Choose a service</h5>
+            <div class="form-grid provider-presets" aria-label="Provider presets" role="group">
+              <button type="button" data-provider-preset="opencode-go">OpenCode Go</button>
+              <button type="button" data-provider-preset="deepseek">DeepSeek</button>
+              <button type="button" data-provider-preset="openai">OpenAI</button>
+              <button type="button" data-provider-preset="ollama">Ollama · local</button>
+              <button type="button" data-provider-preset="anthropic">Anthropic</button>
+              <button type="button" data-provider-preset="openrouter">OpenRouter</button>
+              <button type="button" data-provider-preset="custom">Custom endpoint</button>
+            </div>
+            <p class="hint" id="provider-preset-hint" role="status">Choose a preset to fill in connection settings, or enter them yourself.</p>
+          </div>
           <h5>Connection</h5>
           <div class="form-grid">
             <div><label for="provider-id">Provider ID</label><input id="provider-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="openai-main" required aria-describedby="provider-id-hint"><p class="hint" id="provider-id-hint">Unique local ID. Cannot be renamed after creation.</p></div>
@@ -359,12 +372,12 @@
           </div>
           <p class="hint" id="provider-credential-hint">Set this variable in the server's environment, not in your browser.</p>
           <div id="provider-token-field" hidden>
-            <label for="provider-api-token">API token <span class="muted">(stored locally; leave blank to keep the current token)</span></label>
+            <label for="provider-api-token">API key <span class="muted">(leave blank to keep an existing key)</span></label>
             <input id="provider-api-token" type="password" maxlength="16384" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Paste a token to add or replace it">
             <p class="hint">Saved beside the configuration with owner-only permissions. The token stays out of the configuration document and is never returned by the API.</p>
           </div>
           <h5>Default model</h5>
-          <p class="hint">The vendor's model name used as this provider's default. Add a model entry in Models to make it selectable in the composer.</p>
+          <p class="hint">Enter the exact model ID from your service. After saving, use Add model to composer to make it selectable.</p>
           <div class="form-grid">
             <div><label for="provider-default-model">Default model</label><input id="provider-default-model" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5" required></div>
             <div><label for="provider-context-window">Context window <span class="muted">(optional)</span></label><input id="provider-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
@@ -381,6 +394,7 @@
           </details>
           <div class="dialog-actions">
             <button class="primary" id="save-provider" type="submit">Save provider</button>
+            <button id="provider-add-model" type="button" hidden>Add model to composer…</button>
             <button class="danger" id="delete-provider" type="button" aria-describedby="provider-delete-hint" hidden>Delete provider</button>
           </div>
           <p class="hint" id="provider-delete-hint" hidden></p>

@@ -799,6 +799,14 @@ collapsed unless the edited entry already has overrides. A provider's **+ Model*
 action opens a new model with that provider selected. Local IDs cannot be renamed,
 and a new entry cannot silently overwrite an existing ID.
 
+When adding a provider, pick an OpenCode Go, DeepSeek, OpenAI, Ollama,
+Anthropic, or OpenRouter preset, or enter a custom connection. Presets fill
+connection settings without contacting the service; review them and enter a
+model ID your account or local installation supports. Local Ollama at the
+preset loopback endpoint can be saved without a real API key. After saving,
+**Add model to composer…** opens an editable model draft for the default
+model (or opens that model if it already exists).
+
 Providers support environment-variable credential references or an API key saved
 privately on the server. Stored keys are never returned to the browser. Providers
 can be deleted once all referencing models are reassigned; model deletion still
