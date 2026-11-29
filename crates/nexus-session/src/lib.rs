@@ -1875,6 +1875,18 @@ fn source_record_value(record: &SourceRecord) -> Value {
 fn context_item_value(item: &ModelContextItem) -> Value {
     match item {
         ModelContextItem::UserText(text) => json!({ "kind": "user_text", "text": text.as_str() }),
+        ModelContextItem::UserImage { text, images } => {
+            let text = text.as_ref().map_or("", |text| text.as_str());
+            if let [image] = images.as_slice() {
+                json!({"kind":"user_image", "text":text, "mime":image.mime(), "base64":image.base64()})
+            } else {
+                let images: Vec<_> = images
+                    .iter()
+                    .map(|image| json!({"mime": image.mime(), "base64": image.base64()}))
+                    .collect();
+                json!({"kind":"user_images", "text":text, "images":images})
+            }
+        }
         ModelContextItem::ChildCompletion(result) => {
             let mut value = json!({
                 "kind": "child_completion",
@@ -1979,6 +1991,31 @@ fn parse_context_item(value: &Value) -> Result<ModelContextItem, AgentError> {
         "user_text" => {
             check_keys(value, &["kind", "text"])?;
             ModelContextItem::user_text(string(field(value, "text")?)?)
+        }
+        "user_image" => {
+            check_keys(value, &["kind", "text", "mime", "base64"])?;
+            ModelContextItem::user_image(
+                string(field(value, "text")?)?,
+                nexus_core::provider::ImageInput::new(
+                    &string(field(value, "mime")?)?,
+                    &string(field(value, "base64")?)?,
+                )?,
+            )
+        }
+        "user_images" => {
+            use nexus_core::provider::{ImageInput, MAX_PROMPT_IMAGES};
+            check_keys(value, &["kind", "text", "images"])?;
+            let images = bounded_array(field(value, "images")?, MAX_PROMPT_IMAGES)?
+                .iter()
+                .map(|image| {
+                    check_keys(image, &["mime", "base64"])?;
+                    ImageInput::new(
+                        &string(field(image, "mime")?)?,
+                        &string(field(image, "base64")?)?,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            ModelContextItem::user_images(string(field(value, "text")?)?, images)
         }
         "child_completion" => {
             use nexus_core::provider::{ChildCompletion, ChildStatus};
@@ -2555,6 +2592,36 @@ fn capacity_error(message: &'static str) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_source_round_trips_as_typed_input() {
+        use nexus_core::provider::ImageInput;
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
+        let item = ModelContextItem::user_image(
+            "Describe the image".to_owned(),
+            ImageInput::new("image/png", png).unwrap(),
+        )
+        .unwrap();
+        let encoded = context_item_value(&item);
+        assert_eq!(parse_context_item(&encoded).unwrap(), item);
+        assert!(!format!("{item:?}").contains(png));
+        let mut invalid = encoded;
+        invalid["mime"] = json!("image/jpeg");
+        assert!(parse_context_item(&invalid).is_err());
+    }
+
+    #[test]
+    fn multiple_image_source_preserves_order_without_requiring_prompt_text() {
+        use nexus_core::provider::ImageInput;
+        let png = ImageInput::new("image/png", "iVBORw0KGgo=").unwrap();
+        let jpeg = ImageInput::new("image/jpeg", "/9j/AAAA/9k=").unwrap();
+        let item = ModelContextItem::user_images(String::new(), vec![png, jpeg]).unwrap();
+        let encoded = context_item_value(&item);
+        assert_eq!(encoded["kind"], "user_images");
+        assert_eq!(encoded["images"][0]["mime"], "image/png");
+        assert_eq!(encoded["images"][1]["mime"], "image/jpeg");
+        assert_eq!(parse_context_item(&encoded).unwrap(), item);
+    }
 
     #[test]
     fn child_completion_source_round_trips_and_rejects_invalid_provenance() {

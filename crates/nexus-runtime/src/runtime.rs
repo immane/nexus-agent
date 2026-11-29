@@ -962,7 +962,7 @@ impl Runtime {
                 return CommandResponse::new(command.request, CommandReply::Rejected, None);
             }
         };
-        let items = match restore_items(recovered.items().cloned().collect()) {
+        let items = match restore_items(restored_image_history(recovered.source_records())) {
             Ok(items) => items,
             Err(()) => {
                 self.shared.state.lock().await.restore_busy = false;
@@ -1018,7 +1018,12 @@ impl Runtime {
         if command.validate().is_err() {
             return CommandResponse::new(command.request.clone(), CommandReply::Rejected, None);
         }
-        let Ok(item) = ModelContextItem::user_text(command.input) else {
+        let item = if command.images.is_empty() {
+            ModelContextItem::user_text(command.input)
+        } else {
+            ModelContextItem::user_images(command.input, command.images)
+        };
+        let Ok(item) = item else {
             return CommandResponse::new(command.request, CommandReply::Rejected, None);
         };
         self.submit_source(
@@ -4456,7 +4461,7 @@ impl Runtime {
         let session = session.clone();
         let profile = profile.to_owned();
         let run = run.clone();
-        let item = item.clone();
+        let item = retained_input(item);
         let worker = tokio::task::spawn_blocking(move || {
             let mut store = store.lock().map_err(|_| {
                 runtime_error(
@@ -4910,6 +4915,13 @@ impl Runtime {
                     state.history_safety_exhausted = true;
                 }
             }
+            for item in &mut items {
+                if matches!(item, ModelContextItem::UserImage { .. })
+                    && item.payload_bytes() > item.context_budget_bytes()
+                {
+                    *item = retained_input(item);
+                }
+            }
             // The final answer is already persisted. Keep the next run's
             // retained cache within the local byte budget without publishing
             // another nonterminal event during finalization; source records
@@ -5179,8 +5191,49 @@ fn append_assistant_text(
 
 fn conversation_bytes(items: &[ModelContextItem]) -> usize {
     items.iter().fold(0usize, |total, item| {
-        total.saturating_add(item.payload_bytes())
+        total.saturating_add(item.context_budget_bytes())
     })
+}
+
+fn retained_input(item: &ModelContextItem) -> ModelContextItem {
+    let ModelContextItem::UserImage { text, images } = item else {
+        return item.clone();
+    };
+    if item.payload_bytes() == item.context_budget_bytes() {
+        return item.clone();
+    }
+    let mut projected = text
+        .as_ref()
+        .map_or_else(String::new, |text| text.as_str().to_owned());
+    let mut retained = Vec::new();
+    let mut retained_bytes = 0;
+    for image in images {
+        let bytes = image.base64().len();
+        if retained_bytes + bytes <= nexus_core::provider::MAX_REPLAYABLE_IMAGE_BASE64 {
+            retained.push(image.clone());
+            retained_bytes += bytes;
+        } else {
+            if !projected.is_empty() {
+                projected.push('\n');
+            }
+            projected.push_str(&format!(
+                "[Image attachment: {}; bytes not retained]",
+                image.mime()
+            ));
+        }
+    }
+    // Preserve intact user input if adding markers would exceed the text bound.
+    let text = nexus_core::content::TextContent::new(projected)
+        .ok()
+        .or_else(|| text.clone());
+    if retained.is_empty() {
+        ModelContextItem::UserText(text.expect("image marker or original text"))
+    } else {
+        ModelContextItem::UserImage {
+            text,
+            images: retained,
+        }
+    }
 }
 
 fn outcome_summary_is_certain(outcome: &OutcomeSummary) -> bool {
@@ -5339,6 +5392,38 @@ fn bounded_context_projection(
 fn context_notice_item() -> Result<ModelContextItem, Terminal> {
     ModelContextItem::assistant_text(CONTEXT_NOTICE_ITEM_KEY, CONTEXT_NOTICE_TEXT)
         .map_err(Terminal::failed)
+}
+
+fn restored_image_history(records: &[nexus_core::store::SourceRecord]) -> Vec<ModelContextItem> {
+    // Source inputs are persisted before the provider call. A run with no
+    // durable provider output may have been rejected or interrupted, so do
+    // not re-submit its image while rebuilding the active conversation.
+    let answered: HashSet<_> = records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.item(),
+                ModelContextItem::AssistantText { .. }
+                    | ModelContextItem::AssistantReasoning { .. }
+                    | ModelContextItem::AssistantCall { .. }
+                    | ModelContextItem::AssistantDeniedCall { .. }
+                    | ModelContextItem::ToolResult { .. }
+            )
+        })
+        .map(|record| record.run())
+        .collect();
+    records
+        .iter()
+        .map(|record| match record.item() {
+            ModelContextItem::UserImage { text, .. } if !answered.contains(record.run()) => {
+                ModelContextItem::UserText(text.clone().unwrap_or_else(|| {
+                    nexus_core::content::TextContent::new("[Previous image was not replayed]")
+                        .expect("static input")
+                }))
+            }
+            item => item.clone(),
+        })
+        .collect()
 }
 
 fn restore_items(source: Vec<ModelContextItem>) -> Result<Vec<ModelContextItem>, ()> {
@@ -6169,6 +6254,38 @@ fn snapshot_view(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restored_history_only_replays_images_with_durable_provider_output() {
+        use super::*;
+        let session = SessionId::new("images").unwrap();
+        let rejected = RunId::new("rejected-image").unwrap();
+        let answered = RunId::new("answered-image").unwrap();
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
+        let image = nexus_core::provider::ImageInput::new("image/png", png).unwrap();
+        let rejected_item =
+            ModelContextItem::user_image("rejected prompt".into(), image.clone()).unwrap();
+        let answered_item = ModelContextItem::user_image("answered prompt".into(), image).unwrap();
+        let response = ModelContextItem::assistant_text("answer", "answer").unwrap();
+        let record = |sequence, run: &RunId, item| {
+            nexus_core::store::SourceRecord::new(session.clone(), sequence, run.clone(), item)
+                .unwrap()
+        };
+        let records = [
+            record(1, &answered, answered_item.clone()),
+            record(2, &answered, response.clone()),
+            record(3, &rejected, rejected_item.clone()),
+        ];
+        assert_eq!(
+            restored_image_history(&records),
+            [
+                answered_item,
+                response,
+                ModelContextItem::user_text("rejected prompt").unwrap(),
+            ]
+        );
+        assert_eq!(records[2].item(), &rejected_item);
+    }
+
     use super::*;
     use crate::transport::event_is_live;
     use nexus_core::{ApprovedScope, ProviderCapabilities};

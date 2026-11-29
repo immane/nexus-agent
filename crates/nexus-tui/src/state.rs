@@ -1756,6 +1756,13 @@ impl AppState {
                     self.record_submitted(text.as_str());
                     continue;
                 }
+                ModelContextItem::UserImage { text, .. } => {
+                    self.record_submitted(&format!(
+                        "{}\n[Image attachment]",
+                        text.as_ref().map_or("", |text| text.as_str())
+                    ));
+                    continue;
+                }
                 ModelContextItem::ChildCompletion(result) => (
                     EntryKind::Tool,
                     format!(
@@ -1786,7 +1793,9 @@ impl AppState {
                         .iter()
                         .rev()
                         .find(|item| match item {
-                            ModelContextItem::UserText(_) => true,
+                            ModelContextItem::UserText(_) | ModelContextItem::UserImage { .. } => {
+                                true
+                            }
                             ModelContextItem::AssistantCall {
                                 call: candidate, ..
                             } => candidate.call() == call,

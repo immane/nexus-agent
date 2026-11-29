@@ -145,6 +145,7 @@
 
 #![forbid(unsafe_code)]
 
+mod attachments;
 mod auth;
 pub mod http;
 pub mod json;

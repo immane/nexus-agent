@@ -80,7 +80,7 @@ fn read(item: &str, provider_ref: &str, path: &str) -> CallCandidate {
 /// sequence instead of a length alone.
 fn kind(item: &ModelContextItem) -> &'static str {
     match item {
-        ModelContextItem::UserText(_) => "user",
+        ModelContextItem::UserText(_) | ModelContextItem::UserImage { .. } => "user",
         ModelContextItem::ChildCompletion(_) => "child-completion",
         ModelContextItem::AssistantText { .. } => "text",
         ModelContextItem::AssistantCall { .. } => "call",

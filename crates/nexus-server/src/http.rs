@@ -163,7 +163,18 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, HttpError> {
             .parse()
             .map_err(|_| bad(400, "content length is malformed"))?,
     };
-    if content_length > MAX_BODY_BYTES {
+    let route_path = path.split('?').next().unwrap_or(path);
+    let image_upload = method == "POST"
+        && route_path
+            .strip_prefix("/sessions/")
+            .and_then(|tail| tail.strip_suffix("/attachments"))
+            .is_some_and(|session| !session.is_empty() && !session.contains('/'));
+    let max_body_bytes = if image_upload {
+        nexus_core::provider::MAX_PROMPT_IMAGE_BASE64 + MAX_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if content_length > max_body_bytes {
         return Err(bad(413, "request body is too large"));
     }
     let mut body = vec![0u8; content_length];

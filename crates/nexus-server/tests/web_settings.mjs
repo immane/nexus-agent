@@ -144,7 +144,7 @@ function thinkingFixture(config = {}) {
   run(source.slice(source.indexOf('const PROVIDER_PRESETS ='), source.indexOf('function populateModels(')));
   run(source.slice(source.indexOf('function updateControls('), source.indexOf('function resetRunState(')));
   run(source.slice(source.indexOf('function selectSettingsSection('), source.indexOf('/* Wiring */')));
-  run(source.slice(source.indexOf("dom.newProvider.addEventListener('click'"), source.indexOf("dom.message.addEventListener('input'")));
+  run(source.slice(source.indexOf("dom.newProvider.addEventListener('click'"), source.indexOf('/* Composer palette */')));
   run('resetProviderForm(); resetModelForm(); renderConfigEditors({ hydrateThinking: true }); updateControls();');
   return {
     dom, state, requests, run,
