@@ -2054,6 +2054,8 @@ impl Server {
             Route::RemoveProvider { provider } => Some(self.remove_provider(provider)),
             Route::UpsertModel => Some(self.upsert_model(body)),
             Route::Projects => Some(json_response(200, &self.projects_body())),
+            Route::Skills => Some(self.local_skills(None)),
+            Route::PreviewSkill => Some(self.local_skills(Some(body))),
             Route::BrowseProject { project } => {
                 let root = match &self.tools_mode {
                     ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
@@ -3001,6 +3003,50 @@ impl Server {
             .as_ref()
             .map(|path| path.with_file_name("credentials.json"))
             .or_else(nexus_config::credentials_path)
+    }
+
+    fn local_skills(&self, preview: Option<&Value>) -> Response {
+        use nexus_tools::skills::{SkillCatalog, SkillId};
+
+        if self.auth_token.is_none() {
+            return json_response(
+                403,
+                &json::error_body("skills require an authenticated server"),
+            );
+        }
+        // Project Skills require a separate trust decision. Browsing a
+        // project or selecting it for tools does not make it a Skill source.
+        let catalog = SkillCatalog::for_user_config(self.config_path.as_deref());
+        if let Some(body) = preview {
+            let Some(id) = body
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| SkillId::parse(id).ok())
+            else {
+                return json_response(400, &json::error_body("invalid skill ID"));
+            };
+            return match catalog.load(&id) {
+                Ok(text) => json_response(200, &body_json(serde_json::json!({"text":text}))),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    json_response(404, &json::error_body("skill not available"))
+                }
+                Err(_) => json_response(422, &json::error_body("skill could not be read")),
+            };
+        }
+        match catalog.discover() {
+            Ok(entries) => {
+                let items: Vec<_> = entries.into_iter().map(|(id, entry)| {
+                    serde_json::json!({"id":id.to_string(),"name":entry.name,"description":entry.description})
+                }).collect();
+                json_response(200, &body_json(serde_json::json!({"items": items})))
+            }
+            Err(_) => json_response(500, &json::error_body("skill directory could not be read")),
+        }
     }
 
     /// Accepts a task for the session. Only `Accepted` mints a run; every
@@ -4039,6 +4085,10 @@ enum Route<'a> {
     UpsertModel,
     /// `GET /projects`: startup workspace plus operator projects.
     Projects,
+    /// `GET /skills`: list user Skill metadata.
+    Skills,
+    /// `POST /skills/preview`: read one user Skill by ID.
+    PreviewSkill,
     /// `POST /projects/{id}/files`: list relative names in an admitted project.
     BrowseProject { project: &'a str },
     /// `POST /projects`: add one validated project root.
@@ -4121,6 +4171,8 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("POST", ["", "config", "models"]) => Route::UpsertModel,
         ("GET", ["", "projects"]) => Route::Projects,
+        ("GET", ["", "skills"]) => Route::Skills,
+        ("POST", ["", "skills", "preview"]) => Route::PreviewSkill,
         ("POST", ["", "projects", project, "files"]) if !project.is_empty() => {
             Route::BrowseProject { project }
         }
@@ -5624,6 +5676,8 @@ mod tests {
         assert_eq!(route_path("DELETE", "/config/providers/"), Route::NotFound);
         assert_eq!(route_path("POST", "/config/models"), Route::UpsertModel);
         assert_eq!(route_path("GET", "/projects"), Route::Projects);
+        assert_eq!(route_path("GET", "/skills"), Route::Skills);
+        assert_eq!(route_path("POST", "/skills/preview"), Route::PreviewSkill);
         assert_eq!(route_path("POST", "/projects"), Route::AddProject);
         assert_eq!(
             route_path("DELETE", "/projects/project-1"),
@@ -5631,6 +5685,46 @@ mod tests {
                 project: "project-1"
             }
         );
+    }
+
+    #[test]
+    fn web_skills_only_preview_enabled_local_user_ids() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::new(runtime.handle().clone());
+        assert_eq!(server.local_skills(None).status, 403);
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("nexus-web-skills-{}-{nonce}", std::process::id()));
+        let skill = root.join("skills/review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: review\ndescription: Review a change\n---\nPrivate body",
+        )
+        .unwrap();
+        server.config_path = Some(root.join("config.json"));
+        let list = server.local_skills(None);
+        let preview = |id: &str| server.local_skills(Some(&serde_json::json!({"id": id})));
+        let good = preview("user:review");
+        let denied = preview("project:review");
+        let malformed = preview("user:../review");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(list.status, 200);
+        let list: Value = serde_json::from_slice(&list.body).unwrap();
+        assert_eq!(list["items"][0]["id"], "user:review");
+        assert!(list["items"][0].get("text").is_none());
+        assert_eq!(good.status, 200);
+        let good: Value = serde_json::from_slice(&good.body).unwrap();
+        assert_eq!(good["text"], "Private body");
+        assert_eq!(denied.status, 404);
+        assert_eq!(malformed.status, 400);
     }
 
     /// Each configuration route refuses the other methods, so a read cannot

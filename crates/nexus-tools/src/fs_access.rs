@@ -83,6 +83,14 @@ impl BoundRoot {
         self.open_relative(path, OFlags::RDONLY | OFlags::DIRECTORY)
     }
 
+    pub(crate) fn bind_directory(&self, path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            directory: self.open_directory(path)?,
+            path: path.to_owned(),
+            replacement_metadata: self.replacement_metadata,
+        })
+    }
+
     fn open_relative(&self, path: &Path, flags: OFlags) -> io::Result<File> {
         let relative = path.strip_prefix(&self.path).map_err(|_| {
             io::Error::new(

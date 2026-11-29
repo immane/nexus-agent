@@ -24,6 +24,14 @@ tests, and clippy commands share the target directory lock and do not accelerate
 validation. Avoid checking the same code immediately before clippy (which already
 checks it).
 
+The local Skill reader's unit tests (`cargo test -p nexus-tools --locked
+--offline --lib skills::tests`) cover metadata-only discovery, independent
+user and project IDs, explicit project enablement, and descriptor-scoped
+body and reference access. For frontend smoke checks, open `/skills` in the
+authenticated Web client, or enter `:skills` then `:skills user:<name>` in the
+TUI command line. Close the preview with Escape and confirm the draft and
+transcript are unchanged. Previewing a Skill must not start a run.
+
 Cancellation/storage regressions in `nexus-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
 the same session without replay, and blocked writers that remain protected even

@@ -2016,6 +2016,7 @@ impl Frontend {
                 "Show observed input/output token usage".into(),
             ),
             ("session".into(), "Show or manage local sessions".into()),
+            ("skills".into(), "List or preview local Skills".into()),
             ("s".into(), "List sessions".into()),
             ("q".into(), "Quit the TUI".into()),
             ("quit".into(), "Quit the TUI".into()),
@@ -2908,6 +2909,36 @@ async fn handle_key_batch(
     })
 }
 
+fn local_skill_document(
+    config_path: Option<&std::path::Path>,
+    id: Option<&str>,
+) -> Result<(String, String), &'static str> {
+    use nexus_tools::skills::{SkillCatalog, SkillId};
+    use std::fmt::Write as _;
+
+    let catalog = SkillCatalog::for_user_config(config_path);
+    if let Some(id) = id {
+        let id = SkillId::parse(id).map_err(|_| "Usage: :skills [user:<name>]")?;
+        let text = catalog
+            .load(&id)
+            .map_err(|_| "This local user Skill could not be read.")?;
+        return Ok((format!("Skill preview · {id}"), text));
+    }
+    let entries = catalog
+        .discover()
+        .map_err(|_| "Could not read the local Skills directory.")?;
+    let mut text = "Local user Skills. Previewing does not send anything to the model.\n\
+                    To preview one, close this dialog and enter :skills user:<name>.\n\n"
+        .to_owned();
+    if entries.is_empty() {
+        text.push_str("No local user Skills found.");
+    }
+    for (id, entry) in entries {
+        let _ = writeln!(text, "{id} — {}", entry.description);
+    }
+    Ok(("Skills".to_owned(), text))
+}
+
 /// Executes a local desktop command. Returns true only when the loop must
 /// exit (`:quit`); everything else answers inline or opens a dialog and keeps the session
 /// alive. Model switches reuse the same admission-order selection as the
@@ -2943,6 +2974,19 @@ fn handle_slash(front: &mut Frontend, command: SlashCommand) -> bool {
                         .unwrap_or_else(|| "?".to_owned()),
                 )),
                 None => front.state.notice("no usage observed yet"),
+            }
+            false
+        }
+        SlashCommand::Skills(id) => {
+            let path = front
+                .user_config
+                .lock()
+                .expect("user configuration lockable")
+                .path
+                .clone();
+            match local_skill_document(path.as_deref(), id.as_deref()) {
+                Ok((title, text)) => front.state.open_local_document(&title, &text),
+                Err(message) => front.state.notice(message),
             }
             false
         }
@@ -8561,6 +8605,36 @@ mod cov_main_topup {
             assert!(!handle_key(&mut front, &runtime, press(KeyCode::Char(char))).await);
         }
         assert!(handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
+    }
+
+    #[tokio::test]
+    async fn local_skill_preview_opens_without_submitting_or_recording_its_body() {
+        let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
+        let mut front = Frontend::new(session());
+        let dir = temp_config_dir("local-skills");
+        let path = dir.join("config.json");
+        let skill = dir.join("skills/review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: review\ndescription: Review changes\n---\nPrivate preview",
+        )
+        .unwrap();
+        front.user_config.lock().unwrap().path = Some(path.clone());
+        let (_, list) = local_skill_document(Some(&path), None).unwrap();
+        assert!(list.contains("user:review — Review changes"));
+        assert!(!list.contains("Private preview"));
+        let (_, preview) = local_skill_document(Some(&path), Some("user:review")).unwrap();
+        assert_eq!(preview, "Private preview");
+        assert!(local_skill_document(Some(&path), Some("project:review")).is_err());
+        type_command(&mut front, "skills user:review");
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
+        assert!(front.state.help_open());
+        assert!(front.state.active_run().is_none());
+        assert!(!transcript(&front).contains("Private preview"));
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Esc)).await);
+        assert!(!front.state.help_open());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

@@ -698,6 +698,10 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
     ));
     lines.push(help_row(":usage", "Show the last observed token usage"));
     lines.push(help_row(
+        ":skills [user:<name>]",
+        "List or preview local Skills",
+    ));
+    lines.push(help_row(
         "Ctrl+S · :s · :session",
         "Choose a live or saved session",
     ));
@@ -820,9 +824,9 @@ fn render_help_dialog(state: &AppState, area: Rect, buf: &mut Buffer) {
                 .fg(color(&theme.accent))
                 .bg(color(&theme.modal_background)),
         )
-        .title(format!(
-            " Nexus Agent · Help · v{} ",
-            env!("CARGO_PKG_VERSION")
+        .title(state.local_document().map_or_else(
+            || format!(" Nexus Agent · Help · v{} ", env!("CARGO_PKG_VERSION")),
+            |(title, _)| format!(" {title} "),
         ))
         .title_bottom(" ↑↓ / j k scroll · PgUp / PgDn page · Enter / Esc close ");
     let inner = block.inner(popup);
@@ -830,10 +834,29 @@ fn render_help_dialog(state: &AppState, area: Rect, buf: &mut Buffer) {
     if inner.is_empty() {
         return;
     }
-    let content = help_lines(state);
-    let visible: Vec<Line<'static>> = content
+    let content = match state.local_document() {
+        Some((_, body)) => body
+            .split('\n')
+            .flat_map(|line| {
+                if line.is_empty() {
+                    vec![Line::default()]
+                } else {
+                    chunks(line, inner.width as usize).map(Line::from).collect()
+                }
+            })
+            .collect(),
+        None => help_lines(state),
+    };
+    let last_offset = content.len().saturating_sub(inner.height as usize);
+    state.set_local_document_scroll_limit(last_offset);
+    let offset = if state.local_document().is_some() {
+        state.help_scroll().min(last_offset)
+    } else {
+        state.help_scroll()
+    };
+    let visible: Vec<Line<'_>> = content
         .into_iter()
-        .skip(state.help_scroll())
+        .skip(offset)
         .take(inner.height as usize)
         .collect();
     Paragraph::new(visible)
