@@ -67,8 +67,12 @@
       <form class="composer" id="composer">
         <label class="sr-only" for="message">Message</label>
         <textarea id="message" rows="1" disabled aria-controls="composer-palette" aria-autocomplete="list" placeholder="Connect to start a task…"></textarea>
+        <input id="attachment-picker" type="file" multiple hidden>
+        <div id="attachment-draft" class="attachment-draft" aria-label="Draft attachments" hidden></div>
+        <p id="attachment-status" class="attachment-status" role="status" hidden></p>
         <div class="composer-footer">
           <div class="composer-context">
+            <button class="round-button attach-button" id="attach-file" type="button" title="Attach a text file" aria-label="Attach a text file" disabled>+</button>
             <span class="composer-project">
               <label class="sr-only" for="project">Project</label>
               <select id="project" disabled aria-label="Project"></select>

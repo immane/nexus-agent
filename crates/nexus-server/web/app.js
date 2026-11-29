@@ -102,6 +102,10 @@ const dom = {
   composer: document.querySelector('#composer'),
   promptInbox: document.querySelector('#prompt-inbox'),
   steerRun: document.querySelector('#steer-run'),
+  attachFile: document.querySelector('#attach-file'),
+  attachmentPicker: document.querySelector('#attachment-picker'),
+  attachmentDraft: document.querySelector('#attachment-draft'),
+  attachmentStatus: document.querySelector('#attachment-status'),
   sideQuestion: document.querySelector('#side-question'),
   sideQuestionAnswer: document.querySelector('#side-question-answer'),
   sideQuestionUsage: document.querySelector('#side-question-usage'),
@@ -1970,6 +1974,7 @@ function renderHistoryItems(items) {
 async function openSavedSession(id) {
   if (!state.connected || !id || state.active || state.submitting || state.connecting || state.historyLoading) return;
   if (state.session === id) return;
+  if (state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
@@ -2008,6 +2013,7 @@ async function openSavedSession(id) {
     stopStream();
     resetRunState();
     state.session = reply?.session || id;
+    if (state.attachmentDraft?.length) clearDraftAttachments();
     state.sessionProvider = body.provider || null;
     state.sessionModel = body.model || null;
     state.sessionProjectId = project?.id || null;
@@ -2058,8 +2064,12 @@ function updateControls() {
   dom.newSession.disabled = !canNewSession;
   dom.newSessionMobile.disabled = !canNewSession;
   dom.message.disabled = !connected || blocked || state.historyLoading;
+  if (dom.attachFile) {
+    dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
+  }
   dom.send.disabled = !connected || state.submitting || state.connecting || state.historyLoading
-    || blocked || (!state.session && !state.selection) || !dom.message.value.trim();
+    || blocked || (!state.session && !state.selection)
+    || (!dom.message.value.trim() && !state.attachmentDraft?.length);
   const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
   dom.send.setAttribute('aria-label', sendLabel);
   dom.send.title = state.active ? 'Queue for after the current run' : sendLabel;
@@ -2166,8 +2176,11 @@ function startNewSession({ force = false } = {}) {
     );
     return;
   }
-  if (!force && dom.conversation.childElementCount > 0) {
-    if (!window.confirm('Start a new session? The current session remains available in saved history.')) return;
+  if (!force && (dom.conversation.childElementCount > 0 || state.attachmentDraft?.length)) {
+    const question = state.attachmentDraft?.length
+      ? 'Start a new session and discard unsent attachments?'
+      : 'Start a new session? The current session remains available in saved history.';
+    if (!window.confirm(question)) return;
   }
   flushText();
   stopStream();
@@ -2195,6 +2208,7 @@ function startNewSession({ force = false } = {}) {
   state.pinned = true;
   updateJumpLatest();
   dom.message.value = '';
+  if (state.attachmentDraft?.length) clearDraftAttachments();
   updateSessionDisplay();
   renderSidebarTree();
   updateControls();
@@ -2415,9 +2429,14 @@ async function askSideQuestion(draft, question) {
 async function sendMessage({ steer = false } = {}) {
   const draft = dom.message.value;
   const text = draft.trim();
-  if (!text || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
+  const files = state.attachmentDraft || [];
+  if ((!text && !files.length) || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
   if (/^\/btw(?:\s|$)/.test(text)) {
+    if (files.length) {
+      setAttachmentStatus('Side questions do not accept attachments. Remove them or send a regular message.');
+      return;
+    }
     await askSideQuestion(draft, text.slice(4).trim());
     return;
   }
@@ -2435,11 +2454,25 @@ async function sendMessage({ steer = false } = {}) {
       body: { input: text, delivery: steer ? 'steer' : 'queue', submission_id: crypto.randomUUID(),
         ...(steer ? { run: state.run } : {}) },
     };
+    let upload;
+    if (files.length) {
+      if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
+      const payload = await readDraftAttachments(files);
+      state.attachmentDraftId ||= crypto.randomUUID();
+      upload = { id: state.attachmentDraftId, files: payload };
+      options.body.attachment_id = upload.id;
+    }
+    const submit = async () => {
+      if (upload) {
+        await api(`/sessions/${encodeURIComponent(state.session)}/attachments`, { method: 'POST', body: upload });
+      }
+      submittingRun = true;
+      return api(path, options);
+    };
     if (!state.active) setRunStatus('Starting run…', 'busy');
-    submittingRun = true;
     let reply;
     try {
-      reply = await api(path, options);
+      reply = await submit();
     } catch (error) {
       if (steer || state.active || !(error instanceof ApiError)
           || error.status !== 404 || error.message !== 'unknown session') throw error;
@@ -2453,11 +2486,11 @@ async function sendMessage({ steer = false } = {}) {
         throw new ApiError(0, 'Could not restore the session. Check the server connection and try again.');
       }
       setRunStatus('Starting run…', 'busy');
-      submittingRun = true;
-      reply = await api(path, options);
+      reply = await submit();
     }
     if (reply?.reply === 'queued' || reply?.reply === 'steering') {
       if (dom.message.value === draft) dom.message.value = '';
+      if (files.length) clearDraftAttachments();
       await refreshPromptInbox(state.session, { adopt: !state.active });
       return;
     }
@@ -2466,7 +2499,9 @@ async function sendMessage({ steer = false } = {}) {
     }
 
     if (dom.message.value === draft) dom.message.value = '';
-    startDisplayingRun(reply.run, text);
+    if (files.length) clearDraftAttachments();
+    const display = files.length ? [text, `Attached: ${files.map((file) => file.name).join(', ')}`].filter(Boolean).join('\n\n') : text;
+    startDisplayingRun(reply.run, display);
   } catch (error) {
     if (error instanceof ApiError) {
       addNotice('error', `Request failed: ${error.message}`, null);
@@ -2482,8 +2517,8 @@ async function sendMessage({ steer = false } = {}) {
       );
       setRunStatus('Submission outcome unknown', 'error');
     } else {
-      addNotice('error', 'Could not create a session. Check the server connection.', null);
-      setRunStatus('Session creation failed', 'error');
+      addNotice('error', files.length ? 'Could not stage attachments. The draft is still available.' : 'Could not create a session. Check the server connection.', null);
+      setRunStatus(files.length ? 'Attachment staging failed' : 'Session creation failed', 'error');
     }
   } finally {
     state.submitting = false;
@@ -6720,6 +6755,98 @@ dom.modelForm.addEventListener('submit', async (event) => {
 const composerPalette = document.querySelector('#composer-palette');
 const composerMenu = { generation: 0, timer: 0, token: null, directory: '', project: '', rows: [], selected: 0 };
 
+const MAX_ATTACHMENT_BYTES = 24 * 1024;
+const MAX_DRAFT_ATTACHMENTS = 4;
+
+function setAttachmentStatus(message) {
+  dom.attachmentStatus.textContent = message;
+  dom.attachmentStatus.hidden = !message;
+}
+
+function renderDraftAttachments() {
+  const files = state.attachmentDraft || [];
+  dom.attachmentDraft.replaceChildren();
+  dom.attachmentDraft.hidden = !files.length;
+  for (const [index, file] of files.entries()) {
+    const chip = node('span', 'attachment-chip');
+    const remove = node('button', '', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${file.name}`);
+    remove.addEventListener('click', () => {
+      if (state.submitting || state.inFlightUnknown) return;
+      state.attachmentDraft = files.filter((_, i) => i !== index);
+      state.attachmentDraftId = null;
+      setAttachmentStatus('');
+      renderDraftAttachments();
+      updateControls();
+      dom.message.focus();
+    });
+    chip.append(node('span', '', file.name), node('small', '', `${Math.ceil(file.size / 1024)} KiB`), remove);
+    dom.attachmentDraft.append(chip);
+  }
+}
+
+function clearDraftAttachments() {
+  state.attachmentDraft = [];
+  state.attachmentDraftId = null;
+  setAttachmentStatus('');
+  renderDraftAttachments();
+}
+
+function addDraftAttachments(files) {
+  if (dom.attachFile.disabled) {
+    setAttachmentStatus('Select a configured model before attaching files.');
+    return;
+  }
+  const next = [...(state.attachmentDraft || [])];
+  let bytes = next.reduce((size, file) => size + file.size, 0);
+  let message = '';
+  for (const file of files) {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
+      message = 'Image attachments are not supported yet. Select a UTF-8 text file.';
+      continue;
+    }
+    if (!file.size || next.length >= MAX_DRAFT_ATTACHMENTS || bytes + file.size > MAX_ATTACHMENT_BYTES) {
+      message = 'Attach up to four non-empty text files, 24 KiB total.';
+      continue;
+    }
+    bytes += file.size;
+    next.push(file);
+  }
+  if (next.length !== (state.attachmentDraft?.length || 0)) {
+    state.attachmentDraft = next;
+    state.attachmentDraftId = null;
+  }
+  setAttachmentStatus(message);
+  renderDraftAttachments();
+  updateControls();
+}
+
+function pastedFiles(clipboard) {
+  const files = [...(clipboard?.files || [])];
+  if (files.length) return files;
+  return [...(clipboard?.items || [])].filter((item) => item.kind === 'file')
+    .map((item) => item.getAsFile()).filter(Boolean);
+}
+
+async function readDraftAttachments(files) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const attached = [];
+  for (const file of files) {
+    let text;
+    try {
+      text = decoder.decode(await file.arrayBuffer());
+    } catch {
+      throw new ApiError(400, `${file.name} could not be read as UTF-8 text.`);
+    }
+    if (!text || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) {
+      throw new ApiError(400, `${file.name} is not a supported plain-text file.`);
+    }
+    attached.push({ name: file.name, text });
+  }
+  return attached;
+}
+
 function composerToken(text, start, end) {
   if (start !== end) return null;
   const prefix = text.slice(0, start);
@@ -6758,8 +6885,14 @@ function selectComposerOption(index) {
 
 function showComposerOptions(label, rows, empty) {
   composerMenu.rows = rows;
-  composerPalette.replaceChildren(node('div', 'composer-palette-heading', label));
+  composerPalette.replaceChildren();
+  let group = rows[0]?.group ? '' : label;
+  if (group) composerPalette.append(node('div', 'composer-palette-heading', group));
   for (const [i, row] of rows.entries()) {
+    if (row.group && group !== row.group) {
+      group = row.group;
+      composerPalette.append(node('div', 'composer-palette-heading', group));
+    }
     const option = node('div', 'composer-palette-option');
     option.id = `composer-option-${i}`;
     option.setAttribute('role', 'option');
@@ -6788,6 +6921,7 @@ function refreshComposerMenu({ immediate = false } = {}) {
   if (token.kind === '/') {
     composerMenu.directory = '';
     const commands = [
+      ['attach', 'File', 'Attach a UTF-8 text file', () => dom.attachFile.click(), !dom.attachFile.disabled],
       ['new', 'New session', 'Start a new conversation', () => dom.newSession.click(), !dom.newSession.disabled],
       ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
       ['settings', 'Settings', 'Open Nexus settings', () => dom.openSettings.click(), true],
@@ -6795,7 +6929,9 @@ function refreshComposerMenu({ immediate = false } = {}) {
     ];
     const rows = commands.filter(([name, label, , , enabled]) => enabled &&
       `${name} ${label}`.toLowerCase().includes(token.query.toLowerCase()))
-      .map(([name, label, hint, action]) => ({ label: `/${name} · ${label}`, hint, action, name }));
+      .map(([name, label, hint, action]) => ({
+        label: `/${name} · ${label}`, hint, action, name, group: name === 'attach' ? 'Add' : 'Commands',
+      }));
     showComposerOptions('Commands', rows, 'No matching commands');
     return;
   }
@@ -6862,6 +6998,17 @@ function acceptComposerOption(index) {
 
 composerPalette.addEventListener('mousedown', (event) => {
   if (event.target.closest('[role="option"]')) event.preventDefault();
+});
+dom.attachFile.addEventListener('click', () => dom.attachmentPicker.click());
+dom.attachmentPicker.addEventListener('change', () => {
+  addDraftAttachments(dom.attachmentPicker.files);
+  dom.attachmentPicker.value = '';
+});
+dom.message.addEventListener('paste', (event) => {
+  const files = pastedFiles(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  addDraftAttachments(files);
 });
 dom.message.addEventListener('blur', closeComposerMenu);
 dom.message.addEventListener('click', () => refreshComposerMenu());

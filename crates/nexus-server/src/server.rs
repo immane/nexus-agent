@@ -245,6 +245,7 @@ pub struct Session {
     last_activity: Mutex<Instant>,
     last_run: Mutex<Option<RunId>>,
     inbox: Mutex<PromptInbox>,
+    attachments: Mutex<crate::attachments::DraftAttachments>,
 }
 
 const MAX_WAITING_PROMPTS: usize = 16;
@@ -1348,6 +1349,7 @@ impl Server {
             last_activity: Mutex::new(Instant::now()),
             last_run: Mutex::new(None),
             inbox: Mutex::new(PromptInbox::default()),
+            attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         if sessions.contains_key(&token) {
@@ -1881,9 +1883,40 @@ impl Server {
                 Some(response)
             }),
             Route::DeleteSaved { session } => Some(self.delete_saved_session(session)),
-            Route::SubmitRun { session } => {
-                self.with_session(session, |entry| self.submit_run(&entry, body))
-            }
+            Route::StageAttachments { session } => self.with_session(session, |entry| {
+                if entry.provider.is_none() {
+                    return Some(json_response(
+                        409,
+                        &json::error_body("attachments need a configured model"),
+                    ));
+                }
+                let result = entry
+                    .attachments
+                    .lock()
+                    .expect("attachments lockable")
+                    .stage(body);
+                Some(match result {
+                    Ok(()) => {
+                        json_response(201, &body_json(serde_json::json!({"reply": "staged"})))
+                    }
+                    Err((status, message)) => json_response(status, &json::error_body(message)),
+                })
+            }),
+            Route::SubmitRun { session } => self.with_session(session, |entry| {
+                let response = self.submit_run(&entry, body);
+                if response
+                    .as_ref()
+                    .is_some_and(|reply| matches!(reply.status, 201 | 202))
+                    && let Some(id) = body_str(body, "attachment_id")
+                {
+                    entry
+                        .attachments
+                        .lock()
+                        .expect("attachments lockable")
+                        .accept(id);
+                }
+                response
+            }),
             Route::SideQuestion { session } => self.with_session(session, |entry| {
                 if entry.provider.is_none() {
                     return Some(json_response(
@@ -2937,6 +2970,25 @@ impl Server {
                 Err(response) => return Some(response),
             };
         let input = body_str(body, "input").unwrap_or("");
+        let attached;
+        let input = if let Some(id) = body.get("attachment_id") {
+            match session
+                .attachments
+                .lock()
+                .expect("attachments lockable")
+                .input(id, input)
+            {
+                Ok(input) => {
+                    attached = input;
+                    attached.as_str()
+                }
+                Err((status, message)) => {
+                    return Some(json_response(status, &json::error_body(message)));
+                }
+            }
+        } else {
+            input
+        };
         let profile = body_str(body, "profile").unwrap_or(WEB_PROFILE);
         let steer_run = if body_str(body, "delivery") == Some("steer") {
             let Some(run) = body_str(body, "run").and_then(|id| RunId::new(id).ok()) else {
@@ -3898,6 +3950,8 @@ enum Route<'a> {
     DeleteSaved { session: &'a str },
     /// `POST /sessions/{sid}/runs`.
     SubmitRun { session: &'a str },
+    /// `POST /sessions/{sid}/attachments`: stage a bounded batch of text files.
+    StageAttachments { session: &'a str },
     /// `POST /sessions/{sid}/side-question`.
     SideQuestion { session: &'a str },
     /// `GET /sessions/{sid}/inbox`.
@@ -3967,6 +4021,9 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
             Route::DeleteSaved { session }
         }
         ("POST", ["", "sessions", session, "runs"]) => Route::SubmitRun { session },
+        ("POST", ["", "sessions", session, "attachments"]) if !session.is_empty() => {
+            Route::StageAttachments { session }
+        }
         ("POST", ["", "sessions", session, "side-question"]) if !session.is_empty() => {
             Route::SideQuestion { session }
         }

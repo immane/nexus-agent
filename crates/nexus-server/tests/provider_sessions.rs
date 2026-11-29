@@ -246,6 +246,62 @@ fn real_sessions_complete_with_mock_text_and_fake_sessions_coexist() {
 }
 
 #[test]
+fn staged_text_files_are_session_scoped_and_reach_the_model_only_on_submit() {
+    let (base, mock) = serve_mock();
+    let port = spawn_server(configured(&base, "HOME"));
+    let (_, first) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    let (_, second) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    let first = first["session"].as_str().unwrap();
+    let second = second["session"].as_str().unwrap();
+    let upload = format!("/sessions/{first}/attachments");
+    let files =
+        r#"{"id":"attached-1","files":[{"name":"notes.txt","text":"marker from the file"}]}"#;
+    let unauthenticated = format!(
+        "POST {upload} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncontent-length: {}\r\n\r\n{files}",
+        files.len()
+    );
+    assert_eq!(round_trip(port, &unauthenticated).0, 401);
+    assert_eq!(post(port, &upload, files).0, 201);
+    assert_eq!(post(port, &upload, files).0, 201);
+    let conflicting = files.replace("marker from the file", "different");
+    assert_eq!(post(port, &upload, &conflicting).0, 409);
+    let invalid = files.replace("notes.txt", "../notes.txt");
+    assert_eq!(post(port, &upload, &invalid).0, 400);
+    let too_large = files.replace("marker from the file", &"a".repeat(24 * 1024 + 1));
+    assert_eq!(post(port, &upload, &too_large).0, 413);
+    let submit = r#"{"input":"summarize the file","attachment_id":"attached-1","delivery":"queue","submission_id":"submit-1"}"#;
+    assert_eq!(
+        post(port, &format!("/sessions/{second}/runs"), submit).0,
+        404
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+
+    let runs = format!("/sessions/{first}/runs");
+    let (status, body) = post(port, &runs, submit);
+    assert_eq!(status, 201, "{body}");
+    let run = body["run"].as_str().unwrap();
+    let events = events_until_terminal(port, first, run);
+    assert_eq!(events.last().unwrap()["detail"]["outcome"], "completed");
+    let (status, repeated) = post(port, &runs, submit);
+    assert_eq!(status, 201, "{repeated}");
+    assert_eq!(repeated["run"], run);
+    let raw = mock.request.lock().unwrap();
+    let raw = String::from_utf8_lossy(&raw);
+    for expected in [
+        "summarize the file",
+        "notes.txt",
+        "marker from the file",
+        "reference data",
+    ] {
+        assert!(
+            raw.contains(expected),
+            "provider request contains {expected}"
+        );
+    }
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn bound_sessions_route_all_configured_protocols_to_their_native_endpoint() {
     for (protocol, path, auth) in [
         (

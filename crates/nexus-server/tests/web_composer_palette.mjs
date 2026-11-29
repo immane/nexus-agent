@@ -26,3 +26,21 @@ test('project references match at a word boundary without capturing email addres
   assert.equal(token('@src/main.rs', 5), null);
   assert.equal(token('@src/main.rs next'), null);
 });
+
+test('clipboard detection falls back to file items without intercepting plain text', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('function pastedFiles('), source.indexOf('async function readDraftAttachments(')), context);
+  assert.equal(vm.runInContext(`pastedFiles({ files: [], items: [{ kind: 'string' }] }).length`, context), 0);
+  assert.equal(vm.runInContext(`pastedFiles({ files: [], items: [{ kind: 'file', getAsFile: () => ({ name: 'notes.txt' }) }] })[0].name`, context), 'notes.txt');
+});
+
+test('attachment reads preserve UTF-8 and reject binary data without sending it', async () => {
+  const context = vm.createContext({ TextDecoder, Uint8Array, ApiError: Error });
+  vm.runInContext(source.slice(source.indexOf('async function readDraftAttachments('), source.indexOf('function composerToken(')), context);
+  const file = (bytes) => `[{ name: 'notes.txt', arrayBuffer: async () => new Uint8Array([${bytes}]).buffer }]`;
+  const result = await vm.runInContext(`readDraftAttachments(${file([233, 155, 170, 10, 9])})`, context);
+  assert.equal(result[0].text, '雪\n\t');
+  assert.equal(result[0].name, 'notes.txt');
+  await assert.rejects(vm.runInContext(`readDraftAttachments(${file([0, 65])})`, context));
+  await assert.rejects(vm.runInContext(`readDraftAttachments(${file([255, 216])})`, context));
+});

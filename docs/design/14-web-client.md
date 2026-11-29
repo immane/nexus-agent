@@ -496,6 +496,22 @@ A network failure after a submit request may mean the server accepted a run; the
 UI says the outcome is unknown and does not silently submit again. Starting a
 new session never claims to cancel work that may still be executing.
 
+### Text file attachments
+
+The composer can stage files from the file picker or a clipboard that exposes
+real `File` objects. Nothing is transferred before Send or Steer. The
+authenticated `POST /sessions/{id}/attachments` takes
+`{"id":"<client batch id>","files":[{"name":"notes.txt","text":"…"}]}`. It
+accepts at most four UTF-8 text files and 24 KiB of file text per batch; the
+normal HTTP request limit still applies. Repeating a batch ID with identical
+files is safe; using it for different files is rejected. Draft batches are
+session-local, expire after ten minutes, and are not saved as files.
+
+An optional `attachment_id` on `POST /sessions/{id}/runs` resolves the staged
+files into labeled reference text before admission. That text counts against the
+ordinary input and inbox limits and follows the accepted message into model
+requests and saved history. Image and binary inputs are not supported.
+
 ## Known limits
 
 - Saved history is available only when the server starts with
@@ -507,7 +523,7 @@ new session never claims to cancel work that may still be executing.
 - Retained event queues are bounded; saturated or evicted content is reported
   as incomplete, never reconstructed.
 - Projects require local real tools. Container-mode per-project roots are not
-  implemented, and the client does not browse a project's files.
+  implemented. Local `@` completion browses relative names, not file contents.
 - A project cannot be removed while a retained session still references it;
   sessions may remain for the idle-cleanup window after a run finishes.
 - Stored project roots are revalidated at startup; a missing directory prevents

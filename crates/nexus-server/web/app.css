@@ -2077,6 +2077,49 @@ pre {
   border-color: var(--accent);
 }
 
+.attachment-draft {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 0.8rem;
+}
+
+.attachment-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip small,
+.attachment-status {
+  color: var(--muted);
+}
+
+.attachment-chip small {
+  flex: none;
+}
+
+.attachment-chip button {
+  padding: 0 4px;
+}
+
+.attachment-status {
+  margin: 0 12px 8px;
+  font-size: 0.8rem;
+}
+
 .composer[data-activity="running"]::after {
   content: "";
   position: absolute;
