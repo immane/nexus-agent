@@ -147,6 +147,21 @@
       </div>
     </footer>
   </dialog>
+  <dialog id="skills-dialog" class="skills-dialog" aria-labelledby="skills-title">
+    <header class="dialog-heading">
+      <h2 id="skills-title">Skills</h2>
+      <form method="dialog"><button class="icon-button" type="submit" aria-label="Close skills">✕</button></form>
+    </header>
+    <div class="skills-body">
+      <p class="muted">Local user skills. Previewing a skill does not send it to the model.</p>
+      <p id="skills-status" role="status"></p>
+      <ul id="skills-list" class="skills-list"></ul>
+      <section id="skill-preview" aria-labelledby="skill-preview-title" hidden>
+        <h3 id="skill-preview-title"></h3>
+        <pre id="skill-preview-text"></pre>
+      </section>
+    </div>
+  </dialog>
   <div id="attachment-tooltip" class="attachment-tooltip" role="tooltip" hidden></div>
   <div id="image-lightbox" class="image-lightbox" hidden tabindex="-1">
     <img id="image-lightbox-image" alt="">

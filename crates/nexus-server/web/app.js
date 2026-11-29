@@ -107,6 +107,12 @@ const dom = {
   attachmentDraft: document.querySelector('#attachment-draft'),
   attachmentStatus: document.querySelector('#attachment-status'),
   attachmentTooltip: document.querySelector('#attachment-tooltip'),
+  skillsDialog: document.querySelector('#skills-dialog'),
+  skillsStatus: document.querySelector('#skills-status'),
+  skillsList: document.querySelector('#skills-list'),
+  skillPreview: document.querySelector('#skill-preview'),
+  skillPreviewTitle: document.querySelector('#skill-preview-title'),
+  skillPreviewText: document.querySelector('#skill-preview-text'),
   sideQuestion: document.querySelector('#side-question'),
   sideQuestionAnswer: document.querySelector('#side-question-answer'),
   sideQuestionUsage: document.querySelector('#side-question-usage'),
@@ -2438,6 +2444,12 @@ async function sendMessage({ steer = false } = {}) {
   const text = draft.trim();
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
+  if (text.toLowerCase() === '/skills') {
+    dom.message.value = '';
+    updateControls();
+    await openSkills();
+    return;
+  }
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
   const imageFiles = files.filter((file) => imageMime(file));
   const textFiles = files.filter((file) => !imageMime(file));
@@ -7126,6 +7138,63 @@ function showComposerOptions(label, rows, empty) {
   else composerPalette.append(node('div', 'composer-palette-heading', empty));
 }
 
+let skillRequest = null;
+
+function cancelSkillRequest() {
+  skillRequest?.abort();
+  skillRequest = null;
+}
+
+async function openSkills() {
+  cancelSkillRequest();
+  const request = new AbortController();
+  skillRequest = request;
+  dom.skillsList.replaceChildren();
+  dom.skillPreview.hidden = true;
+  dom.skillsStatus.textContent = 'Looking up local skills…';
+  if (!dom.skillsDialog.open) dom.skillsDialog.showModal();
+  try {
+    const result = await api('/skills', { signal: request.signal });
+    if (skillRequest !== request || !dom.skillsDialog.open) return;
+    const { items } = result;
+    dom.skillsStatus.textContent = items.length ? '' : 'No local user skills found.';
+    for (const item of items) {
+      const row = node('li', '');
+      const button = node('button', '', item.name);
+      button.type = 'button';
+      button.addEventListener('click', () => void previewSkill(item));
+      row.append(button, node('span', 'muted', item.description));
+      dom.skillsList.append(row);
+    }
+  } catch (error) {
+    if (skillRequest === request) dom.skillsStatus.textContent = `Could not list skills: ${error.message}`;
+  }
+}
+
+async function previewSkill(item) {
+  cancelSkillRequest();
+  const request = new AbortController();
+  skillRequest = request;
+  dom.skillPreview.hidden = true;
+  dom.skillsStatus.textContent = 'Reading skill…';
+  try {
+    const result = await api('/skills/preview', { method: 'POST', body: { id: item.id }, signal: request.signal });
+    if (skillRequest !== request || !dom.skillsDialog.open) return;
+    dom.skillPreviewTitle.textContent = item.name;
+    dom.skillPreviewText.textContent = result.text;
+    dom.skillPreview.hidden = false;
+    dom.skillsStatus.textContent = 'Skill preview loaded.';
+    dom.skillPreview.scrollIntoView({ block: 'nearest' });
+  } catch (error) {
+    if (skillRequest === request) dom.skillsStatus.textContent = `Could not preview skill: ${error.message}`;
+  }
+}
+
+dom.skillsDialog.addEventListener('close', () => {
+  cancelSkillRequest();
+  dom.skillPreviewText.textContent = '';
+});
+
 function refreshComposerMenu({ immediate = false } = {}) {
   const field = dom.message;
   const token = composerToken(field.value, field.selectionStart, field.selectionEnd);
@@ -7144,6 +7213,7 @@ function refreshComposerMenu({ immediate = false } = {}) {
       ['new', 'New session', 'Start a new conversation', () => dom.newSession.click(), !dom.newSession.disabled],
       ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
       ['settings', 'Settings', 'Open Nexus settings', () => dom.openSettings.click(), true],
+      ['skills', 'Skills', 'Browse and preview local skills', openSkills, true],
       ['btw', 'Side question', 'Ask separately without changing this conversation', null, true],
     ];
     const rows = commands.filter(([name, label, , , enabled]) => enabled &&

@@ -896,6 +896,8 @@ pub enum Overlay {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpDialog {
     scroll: usize,
+    document: Option<(String, String)>,
+    last_offset: Cell<usize>,
 }
 
 /// A command or file completion row. `insert` is kept separate from its
@@ -2387,7 +2389,37 @@ impl AppState {
     pub fn open_help(&mut self) {
         self.command_line = None;
         self.clear_completions();
-        self.overlay = Some(Overlay::Help(HelpDialog { scroll: 0 }));
+        self.overlay = Some(Overlay::Help(HelpDialog {
+            scroll: 0,
+            document: None,
+            last_offset: Cell::new(64),
+        }));
+    }
+
+    /// Shows local reference text in a transient, scrollable overlay.
+    pub fn open_local_document(&mut self, title: &str, text: &str) {
+        self.open_help();
+        if let Some(Overlay::Help(dialog)) = &mut self.overlay {
+            dialog.document = Some((sanitize(title), sanitize(text)));
+        }
+    }
+
+    pub(crate) fn local_document(&self) -> Option<(&str, &str)> {
+        match &self.overlay {
+            Some(Overlay::Help(dialog)) => dialog
+                .document
+                .as_ref()
+                .map(|(title, body)| (title.as_str(), body.as_str())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_local_document_scroll_limit(&self, limit: usize) {
+        if let Some(Overlay::Help(dialog)) = &self.overlay
+            && dialog.document.is_some()
+        {
+            dialog.last_offset.set(limit);
+        }
     }
 
     /// Whether the help dialog owns keyboard focus.
@@ -2411,8 +2443,9 @@ impl AppState {
             help.scroll = if lines < 0 {
                 help.scroll.saturating_sub(lines.unsigned_abs())
             } else {
-                help.scroll.saturating_add(lines as usize).min(64)
-            };
+                help.scroll.saturating_add(lines as usize)
+            }
+            .min(help.last_offset.get());
         }
     }
 

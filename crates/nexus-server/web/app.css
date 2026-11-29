@@ -2910,6 +2910,34 @@ dialog {
   inset-block-start: var(--workspace-titlebar-inset);
 }
 
+dialog.skills-dialog {
+  width: min(42rem, calc(100% - 2rem));
+}
+
+.skills-body {
+  padding: 0 18px 18px;
+}
+
+.skills-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.skills-list li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+}
+
+#skill-preview-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }

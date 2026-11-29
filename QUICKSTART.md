@@ -791,6 +791,12 @@ image data per message is retained for later turns. Remaining images are
 available in the current run only; saved history shows attachment markers.
 Ordinary text pastes are unchanged. Other binary documents are not supported.
 
+Use `/skills` to browse and preview local user Skills in the authenticated Web
+client or macOS app. In the TUI, use `:skills` to list them and
+`:skills user:<name>` to preview one. Place each `SKILL.md` in `skills/<name>/` next to the Nexus
+configuration file. Preview is read-only and does not send a Skill to the model.
+Project Skills and model activation are not available in this browser yet.
+
 Real local tools remain an explicit startup choice; the web page cannot switch
 the server out of fake mode. Use, for example:
 

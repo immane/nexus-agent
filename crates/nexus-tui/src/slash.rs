@@ -14,6 +14,8 @@ pub enum SlashCommand {
     Model(Option<String>),
     /// Show the last observed input/output token counters.
     Usage,
+    /// List local user Skills or preview one exact ID.
+    Skills(Option<String>),
     /// Inspect or switch the local conversation session.
     Session(SessionArgs),
     /// Leave the TUI.
@@ -116,6 +118,7 @@ impl SlashCommand {
                 }
             }
             "usage" => SlashCommand::Usage,
+            "skills" => SlashCommand::Skills((!args.is_empty()).then(|| args.to_owned())),
             "s" | "session" => SlashCommand::Session(if word == "s" && args.is_empty() {
                 SessionArgs::Pick
             } else {
@@ -135,6 +138,7 @@ impl SlashCommand {
          :m, :model — open the model picker\n\
          :m <id>, :model <id>, :model set <id> — select an exact configured model\n\
          :usage — show observed input/output tokens\n\
+         :skills [user:<name>] — list local Skills or preview one\n\
          Ctrl+S, :s, :session — choose a live or saved session\n\
          :session [show|new|list|import|delete <id>|restore <id>|switch <target>|help] — manage sessions\n\
          :q, :quit — leave the TUI\n\
