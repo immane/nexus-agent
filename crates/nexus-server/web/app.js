@@ -4400,6 +4400,56 @@ function appendToolSection(body, section) {
   body.append(root);
 }
 
+function commandOutputFilter() {
+  // Keep only parser state between previews: an escape sequence can span
+  // several events. Never interpret an escape as styling or a terminal action.
+  let escape = '';
+  return (chunk) => {
+    let text = '';
+    for (const char of chunk) {
+      if (escape === 'string' || escape === 'string-escape') {
+        if (char === '\x07' || char === '\x9c' || (escape === 'string-escape' && char === '\\')) {
+          escape = '';
+          continue;
+        }
+        if (char !== '\n' && char !== '\r') {
+          escape = char === '\x1b' ? 'string-escape' : 'string';
+          continue;
+        }
+      } else if (escape === 'csi') {
+        if (char >= '@' && char <= '~') {
+          escape = '';
+          continue;
+        }
+        if (char >= ' ' && char <= '?') continue;
+      } else if (escape === 'esc' || escape === 'intermediate') {
+        if (escape === 'esc' && char === '[') {
+          escape = 'csi';
+          continue;
+        }
+        if (escape === 'esc' && ']PX^_'.includes(char)) {
+          escape = 'string';
+          continue;
+        }
+        if (char >= ' ' && char <= '/') {
+          escape = 'intermediate';
+          continue;
+        }
+        if (char >= '0' && char <= '~') {
+          escape = '';
+          continue;
+        }
+      }
+      escape = '';
+      if (char === '\x1b') escape = 'esc';
+      else if (char === '\x9b') escape = 'csi';
+      else if ('\x90\x98\x9d\x9e\x9f'.includes(char)) escape = 'string';
+      else if (char < '\x80' || char > '\x9f') text += char;
+    }
+    return text;
+  };
+}
+
 function startTool(detail) {
   const call = String(detail.call ?? '');
   if (!call || state.tools.has(call)) return;
@@ -4476,6 +4526,7 @@ function startTool(detail) {
     resultSlot,
     outputSection,
     outputText,
+    filterOutput: presentation.kind === 'exec' ? commandOutputFilter() : null,
     meta,
     chars: 0,
     truncated: false,
@@ -4491,14 +4542,15 @@ function updateToolOutput(detail) {
   const record = state.tools.get(call);
   if (!record) return;
   const preview = typeof detail.preview === 'string' ? detail.preview : '';
-  if (preview) {
+  const visible = record.filterOutput ? record.filterOutput(preview) : preview;
+  if (visible) {
     record.outputSection.hidden = false;
     if (record.chars < MAX_TOOL_CHARS) {
       const remaining = MAX_TOOL_CHARS - record.chars;
-      const piece = preview.length > remaining ? clip(preview, remaining) : preview;
+      const piece = clip(visible, remaining);
       queueText(record.outputText, piece);
       record.chars += piece.length;
-      if (piece.length < preview.length && !record.truncated) {
+      if (piece.length < visible.length && !record.truncated) {
         flushText();
         record.truncated = true;
         record.meta.append(node('span', '', 'Output truncated in this view'));
@@ -4520,10 +4572,12 @@ function finishTool(detail) {
   const status = typeof outcome.status === 'string' ? outcome.status : 'Unknown';
   const content = typeof outcome.content === 'string' ? outcome.content : '';
   if (content) {
-    record.outputSection.hidden = false;
-    record.outputText.data = clip(content, MAX_TOOL_CHARS);
+    // The final result replaces the stream; it starts in plain text state.
+    const visible = record.filterOutput ? commandOutputFilter()(content) : content;
+    record.outputSection.hidden = !visible;
+    record.outputText.data = clip(visible, MAX_TOOL_CHARS);
     record.chars = record.outputText.data.length;
-    if (content.length > MAX_TOOL_CHARS) record.truncated = true;
+    if (visible.length > MAX_TOOL_CHARS) record.truncated = true;
   }
   let tone = status === 'Succeeded' ? 'ok'
     : status === 'Cancelled' || status === 'Interrupted' || status === 'TimedOut' ? 'busy'

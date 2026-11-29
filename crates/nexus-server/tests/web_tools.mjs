@@ -64,6 +64,31 @@ test('exec starts compact, shows safely quoted argv and keeps complete output', 
   assert.doesNotMatch(cards[0].textContent, /first chunk/);
 });
 
+test('exec output strips split terminal sequences and renders final output as literal text', () => {
+  const { run } = fixture();
+  run(`startTool({ call: 'exec', tool: 'host_exec' });`);
+  const preview = (text) => run(`updateToolOutput({ call: 'exec', preview: ${JSON.stringify(text)} });`);
+  const output = () => run(`state.tools.get('exec').outputText.data`);
+  preview('...\x1b');
+  preview('[41;');
+  preview('37mF\x1b[0m\t14 / 14\n\x1b]8;;https://example.test\x1b');
+  preview('\\<script>literal</script>\x1b]8;;\x07\x1b[2J');
+  assert.equal(output(), '...F\t14 / 14\n<script>literal</script>');
+
+  preview('\x1b]unfinished');
+  const final = '\x1b[41;37mF\x1b[0m\nThere was 1 failure:\n\x1b[31\nActual assertion';
+  run(`finishTool({ call: 'exec', outcome: { status: 'Failed', content: ${JSON.stringify(final)} } });`);
+  assert.equal(output(), 'F\nThere was 1 failure:\n\nActual assertion');
+});
+
+test('command output filtering does not alter non-command tool results', () => {
+  const { run } = fixture();
+  const content = '\x1b[31mliteral file content';
+  run(`startTool({ call: 'other', tool: 'host_write' });`);
+  run(`finishTool({ call: 'other', outcome: { status: 'Succeeded', content: ${JSON.stringify(content)} } });`);
+  assert.equal(run(`state.tools.get('other').outputText.data`), content);
+});
+
 test('write and patch start compact and render literal content and a proposed diff', () => {
   const { cards, run } = fixture();
   run(`startTool({ call: 'write', tool: 'host_write', args_preview: JSON.stringify({ path: 'src/main.rs', content: '<script>unsafe()</script>\\nsecond line' }) });`);
