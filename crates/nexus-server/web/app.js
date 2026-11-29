@@ -106,6 +106,7 @@ const dom = {
   attachmentPicker: document.querySelector('#attachment-picker'),
   attachmentDraft: document.querySelector('#attachment-draft'),
   attachmentStatus: document.querySelector('#attachment-status'),
+  attachmentTooltip: document.querySelector('#attachment-tooltip'),
   sideQuestion: document.querySelector('#side-question'),
   sideQuestionAnswer: document.querySelector('#side-question-answer'),
   sideQuestionUsage: document.querySelector('#side-question-usage'),
@@ -1805,7 +1806,7 @@ async function loadSessionHistory(id) {
   dom.welcome.hidden = !dom.conversation.hidden;
   state.pinned = true;
   scrollToBottomSoon();
-  if (active) startDisplayingRun(active.run, active.input);
+  if (active) startDisplayingRun(active.run, active.input, inboxImageRetry(active));
   more.addEventListener('click', async () => {
     more.disabled = true;
     try {
@@ -2129,6 +2130,7 @@ function updateControls() {
 }
 
 function resetRunState() {
+  state.imageRetry = null;
   state.run = null;
   state.active = false;
   state.cancelling = false;
@@ -2350,7 +2352,7 @@ async function refreshPromptInbox(session = state.session, { adopt = false, foll
           : previous === null ? recent.find(item => item.run === inbox.active_run)
             : recent.find(item => item.kind === 'child-completion' && item.parent_run === previous);
         if (next) {
-          startDisplayingRun(next.run, next.input);
+          startDisplayingRun(next.run, next.input, inboxImageRetry(next));
           if (next.kind === 'child-completion') renderChildCompletion(next);
           return;
         }
@@ -2369,7 +2371,11 @@ async function refreshPromptInbox(session = state.session, { adopt = false, foll
   }
 }
 
-function startDisplayingRun(run, text) {
+function inboxImageRetry(item) {
+  return typeof item.image_prompt === 'string' ? { text: item.image_prompt, files: [] } : null;
+}
+
+function startDisplayingRun(run, text, imageRetry = null) {
   stopStream();
   resetRunState();
   if (typeof text === 'string') {
@@ -2377,6 +2383,7 @@ function startDisplayingRun(run, text) {
     appendUserMessage(text);
   }
   state.run = run;
+  state.imageRetry = imageRetry;
   state.active = true;
   updateSessionDisplay();
   setRunStatus('Starting…', 'busy');
@@ -2432,8 +2439,9 @@ async function sendMessage({ steer = false } = {}) {
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
-  const imageFile = files.find((file) => imageMime(file));
-  if (imageFile && steer) {
+  const imageFiles = files.filter((file) => imageMime(file));
+  const textFiles = files.filter((file) => !imageMime(file));
+  if (imageFiles.length && steer) {
     setAttachmentStatus('Use Send or Queue for images; Steer only accepts text.');
     return;
   }
@@ -2462,10 +2470,12 @@ async function sendMessage({ steer = false } = {}) {
     let upload;
     if (files.length) {
       if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
-      const payload = await readDraftAttachments(files.filter((file) => file !== imageFile));
+      const payload = await readDraftAttachments(textFiles);
       state.attachmentDraftId ||= crypto.randomUUID();
       upload = { id: state.attachmentDraftId, files: payload };
-      if (imageFile) upload.image = await readDraftImage(imageFile);
+      if (imageFiles.length) {
+        upload.images = await readDraftImages(imageFiles);
+      }
       options.body.attachment_id = upload.id;
     }
     const submit = async () => {
@@ -2507,7 +2517,9 @@ async function sendMessage({ steer = false } = {}) {
     if (dom.message.value === draft) dom.message.value = '';
     if (files.length) clearDraftAttachments();
     const display = files.length ? [text, `Attached: ${files.map((file) => file.name).join(', ')}`].filter(Boolean).join('\n\n') : text;
-    startDisplayingRun(reply.run, display);
+    startDisplayingRun(reply.run, display, imageFiles.length ? {
+      text: draft, files: textFiles,
+    } : null);
   } catch (error) {
     if (error instanceof ApiError) {
       addNotice('error', `Request failed: ${error.message}`, null);
@@ -2964,10 +2976,10 @@ function imagePreviewSource(source) {
 
 let imageLightboxReturnFocus = null;
 
-function enlargeImage(source) {
+function enlargeImage(source, returnFocus = source) {
   const preview = imagePreviewSource(source);
   if (!preview || !dom.imageLightbox || !dom.imageLightboxImage) return false;
-  imageLightboxReturnFocus = source?.focus ? source : null;
+  imageLightboxReturnFocus = returnFocus?.focus ? returnFocus : null;
   dom.imageLightboxImage.src = preview.src;
   dom.imageLightboxImage.alt = preview.alt;
   dom.imageLightbox.hidden = false;
@@ -4855,6 +4867,7 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   const outcome = selectedOutcome(detail.outcome);
   setRunStatus(outcome, outcomeTone(detail.outcome));
   appendRunSummary(detail, fromSnapshot);
+  state.imageRetry = null;
   renderHelperStatus();
   updateSessionDisplay();
   updateControls();
@@ -4910,6 +4923,27 @@ function appendRunSummary(detail, fromSnapshot) {
       errorBlock.append(node('pre', '', message));
     }
     card.append(errorBlock);
+  }
+  if ((state.imageRetry?.text.trim() || state.imageRetry?.files.length)
+      && detail.outcome === 'failed' && detail.error?.category === 'InvalidInput') {
+    const { text, files } = state.imageRetry;
+    const session = state.session;
+    const edit = node('button', '', 'Edit without image');
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      if (state.session !== session || state.active || state.submitting || state.inFlightUnknown) return;
+      if (dom.message.value || state.attachmentDraft?.length) {
+        setAttachmentStatus('Clear your current draft before restoring the failed message.');
+        return;
+      }
+      dom.message.value = text;
+      clearDraftAttachments();
+      if (files.length) addDraftAttachments(files);
+      setAttachmentStatus('Image removed. Review the draft before sending again.');
+      dom.message.focus();
+      updateControls();
+    });
+    actions.append(edit);
   }
   if (fromSnapshot) {
     card.append(node('div', 'run-detail', 'The terminal event was not received; the final state comes from the server snapshot.'));
@@ -6407,10 +6441,14 @@ dom.settings.addEventListener('close', () => {
 });
 
 dom.imageLightbox?.addEventListener('click', closeImageLightbox);
+window.addEventListener('resize', () => hideAttachmentTooltip());
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && dom.imageLightbox && !dom.imageLightbox.hidden) {
+  if (event.key !== 'Escape') return;
+  if (dom.imageLightbox && !dom.imageLightbox.hidden) {
     event.preventDefault();
     closeImageLightbox();
+  } else {
+    hideAttachmentTooltip();
   }
 });
 dom.conversation.addEventListener('click', (event) => {
@@ -6763,8 +6801,11 @@ const composerMenu = { generation: 0, timer: 0, token: null, directory: '', proj
 
 const MAX_ATTACHMENT_BYTES = 24 * 1024;
 const MAX_DRAFT_ATTACHMENTS = 4;
-const MAX_DRAFT_IMAGE_BYTES = 192 * 1024;
-let draftImageURL = null;
+const MAX_DRAFT_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_DRAFT_IMAGES = 4;
+const MAX_DRAFT_IMAGE_BATCH_BYTES = 20 * 1024 * 1024;
+const COMPRESSED_IMAGE_EDGE = 2048;
+let draftImageURLs = [];
 
 function imageMime(file) {
   if (file.type === 'image/png' || file.type === 'image/jpeg') return file.type;
@@ -6778,22 +6819,99 @@ function setAttachmentStatus(message) {
   dom.attachmentStatus.hidden = !message;
 }
 
+let attachmentTooltipOwner = null;
+
+function hideAttachmentTooltip(owner = attachmentTooltipOwner) {
+  if (attachmentTooltipOwner !== owner) return;
+  attachmentTooltipOwner = null;
+  dom.attachmentTooltip.hidden = true;
+}
+
+function attachmentFileSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function showAttachmentTooltip(owner, file, thumbnail, compress) {
+  if (!dom.imageLightbox.hidden) return;
+  const tooltip = dom.attachmentTooltip;
+  const dimensions = thumbnail?.naturalWidth ? `${thumbnail.naturalWidth} × ${thumbnail.naturalHeight} px` : '';
+  const metadata = [dimensions, attachmentFileSize(file.size), compress && 'JPEG on send'].filter(Boolean);
+  tooltip.replaceChildren(node('strong', '', file.name), node('span', '', metadata.join(' · ')));
+  tooltip.hidden = false;
+  attachmentTooltipOwner = owner;
+  const anchor = owner.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - tooltip.offsetWidth - margin));
+  const above = anchor.top - tooltip.offsetHeight - margin;
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${above >= margin ? above : Math.min(anchor.bottom + margin, window.innerHeight - tooltip.offsetHeight - margin)}px`;
+}
+
+function attachmentRemoveIcon() {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(namespace, 'svg');
+  icon.setAttribute('viewBox', '0 0 20 20');
+  const cross = document.createElementNS(namespace, 'path');
+  cross.setAttribute('d', 'M7 7l6 6m0-6-6 6');
+  cross.setAttribute('fill', 'none');
+  cross.setAttribute('stroke', 'currentColor');
+  cross.setAttribute('stroke-width', '1.5');
+  cross.setAttribute('stroke-linecap', 'round');
+  icon.append(cross);
+  return icon;
+}
+
 function renderDraftAttachments() {
   const files = state.attachmentDraft || [];
+  hideAttachmentTooltip();
   dom.attachmentDraft.replaceChildren();
-  if (draftImageURL) URL.revokeObjectURL(draftImageURL);
-  draftImageURL = null;
+  for (const url of draftImageURLs) URL.revokeObjectURL(url);
+  draftImageURLs = [];
   dom.attachmentDraft.hidden = !files.length;
   for (const [index, file] of files.entries()) {
-    const chip = node('span', 'attachment-chip');
-    if (imageMime(file)) {
-      const thumbnail = node('img', 'attachment-thumbnail');
-      thumbnail.alt = '';
-      draftImageURL = URL.createObjectURL(file);
-      thumbnail.src = draftImageURL;
-      chip.append(thumbnail);
+    const isImage = Boolean(imageMime(file));
+    const chip = node('span', isImage ? 'attachment-tile' : 'attachment-chip');
+    const compress = isImage && file.size > MAX_DRAFT_IMAGE_BYTES;
+    let thumbnail;
+    if (isImage) {
+      const preview = node('button', 'attachment-preview');
+      preview.type = 'button';
+      preview.setAttribute('aria-label', `Enlarge ${file.name}`);
+      preview.setAttribute('aria-describedby', 'attachment-tooltip');
+      thumbnail = node('img', 'attachment-thumbnail');
+      thumbnail.alt = file.name;
+      thumbnail.src = URL.createObjectURL(file);
+      draftImageURLs.push(thumbnail.src);
+      thumbnail.addEventListener('load', () => {
+        if (attachmentTooltipOwner === chip) showAttachmentTooltip(chip, file, thumbnail, compress);
+      });
+      preview.append(thumbnail);
+      preview.addEventListener('click', () => {
+        hideAttachmentTooltip(chip);
+        enlargeImage(thumbnail, preview);
+      });
+      chip.append(preview);
+      if (compress) {
+        const badge = node('small', 'attachment-image-badge', 'JPEG');
+        badge.setAttribute('aria-label', 'JPEG on send');
+        chip.append(badge);
+      }
+    } else {
+      chip.append(node('span', '', file.name), node('small', '', attachmentFileSize(file.size)));
     }
-    const remove = node('button', '', '×');
+    const showTooltip = () => showAttachmentTooltip(chip, file, thumbnail, compress);
+    chip.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') showTooltip(); });
+    chip.addEventListener('pointerleave', () => hideAttachmentTooltip(chip));
+    chip.addEventListener('focusin', showTooltip);
+    chip.addEventListener('focusout', event => {
+      if (!chip.contains(event.relatedTarget)) hideAttachmentTooltip(chip);
+    });
+    const remove = node('button', 'attachment-remove');
+    const icon = isImage ? attachmentRemoveIcon() : node('span', '', '×');
+    icon.setAttribute('aria-hidden', 'true');
+    remove.append(icon);
     remove.type = 'button';
     remove.setAttribute('aria-label', `Remove ${file.name}`);
     remove.addEventListener('click', () => {
@@ -6805,7 +6923,7 @@ function renderDraftAttachments() {
       updateControls();
       dom.message.focus();
     });
-    chip.append(node('span', '', file.name), node('small', '', `${Math.ceil(file.size / 1024)} KiB`), remove);
+    chip.append(remove);
     dom.attachmentDraft.append(chip);
   }
 }
@@ -6826,12 +6944,12 @@ function addDraftAttachments(files) {
   const textFiles = next.filter((file) => !imageMime(file));
   let bytes = textFiles.reduce((size, file) => size + file.size, 0);
   let textCount = textFiles.length;
-  let hasImage = textCount < next.length;
+  let imageCount = next.length - textCount;
   let message = '';
   for (const file of files) {
     if (imageMime(file)) {
-      if (hasImage || !file.size || file.size > MAX_DRAFT_IMAGE_BYTES) message = 'Attach one PNG or JPEG up to 192 KiB.';
-      else { hasImage = true; next.push(file); }
+      if (imageCount >= MAX_DRAFT_IMAGES || !file.size) message = 'Attach up to four non-empty PNG or JPEG images.';
+      else { imageCount += 1; next.push(file); }
       continue;
     }
     if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
@@ -6880,17 +6998,72 @@ async function readDraftAttachments(files) {
   return attached;
 }
 
-function readDraftImage(file) {
+function fitImage(width, height, edge) {
+  const scale = Math.min(1, edge / Math.max(width, height));
+  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+}
+
+async function compressDraftImage(file) {
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
+  try {
+    image.src = url;
+    await image.decode();
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('Empty image');
+    const context = canvas.getContext('2d', { alpha: false });
+    for (const [edge, quality] of [[COMPRESSED_IMAGE_EDGE, 0.85], [1536, 0.75], [1024, 0.65]]) {
+      const [width, height] = fitImage(image.naturalWidth, image.naturalHeight, edge);
+      canvas.width = width;
+      canvas.height = height;
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob?.type === 'image/jpeg' && blob.size && blob.size <= MAX_DRAFT_IMAGE_BYTES) return blob;
+    }
+  } catch {
+    // Leave the original file in the draft if the browser cannot decode it.
+  } finally {
+    canvas.width = canvas.height = 0;
+    URL.revokeObjectURL(url);
+  }
+  throw new ApiError(400, 'Could not compress this image to JPEG. Try a different image.');
+}
+
+async function readDraftImage(file) {
+  const compressed = file.size > MAX_DRAFT_IMAGE_BYTES;
+  const data = compressed ? await compressDraftImage(file) : file;
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const base64 = typeof reader.result === 'string' && reader.result.split(',')[1];
       if (!base64) { reject(new ApiError(400, 'The image could not be read.')); return; }
-      resolve({ mime: imageMime(file), base64 });
+      resolve({ mime: compressed ? 'image/jpeg' : imageMime(file), base64 });
     };
     reader.onerror = () => reject(new ApiError(400, 'The image could not be read.'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(data);
   });
+}
+
+async function readDraftImages(files) {
+  const images = [];
+  let bytes = 0;
+  try {
+    for (const file of files) {
+      if (file.size > MAX_DRAFT_IMAGE_BYTES) setAttachmentStatus(`Compressing ${file.name} to JPEG…`);
+      const image = await readDraftImage(file);
+      const padding = image.base64.endsWith('==') ? 2 : image.base64.endsWith('=') ? 1 : 0;
+      bytes += image.base64.length / 4 * 3 - padding;
+      if (bytes > MAX_DRAFT_IMAGE_BATCH_BYTES) {
+        throw new ApiError(400, 'Images must total no more than 20 MiB after compression. Remove an image and try again.');
+      }
+      images.push(image);
+    }
+    return images;
+  } finally {
+    setAttachmentStatus('');
+  }
 }
 
 function composerToken(text, start, end) {

@@ -160,12 +160,12 @@ impl ProviderRef {
 pub enum ModelContextItem {
     /// User text.
     UserText(TextContent),
-    /// User-supplied image and optional accompanying prompt.
+    /// User-supplied images and optional accompanying prompt.
     UserImage {
         /// The text typed alongside the image, if any.
         text: Option<TextContent>,
-        /// A bounded provider-ready PNG or JPEG.
-        image: ImageInput,
+        /// Bounded provider-ready PNG or JPEG attachments, in draft order.
+        images: Vec<ImageInput>,
     },
     /// Untrusted background result delivered by the host, not by the user
     /// or as a response to a provider tool call.
@@ -223,8 +223,19 @@ pub enum ModelContextItem {
     },
 }
 
+/// Maximum decoded size of one image attachment.
+pub const MAX_IMAGE_INPUT_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum size of one image in its provider wire encoding.
-pub const MAX_IMAGE_INPUT_BASE64: usize = 256 * 1024;
+pub const MAX_IMAGE_INPUT_BASE64: usize = MAX_IMAGE_INPUT_BYTES.div_ceil(3) * 4;
+/// Maximum number of images in a user prompt.
+pub const MAX_PROMPT_IMAGES: usize = 4;
+/// Combined decoded image budget for a user prompt.
+pub const MAX_PROMPT_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// Upper bound including independent base64 padding for each attachment.
+pub const MAX_PROMPT_IMAGE_BASE64: usize =
+    (MAX_PROMPT_IMAGE_BYTES.div_ceil(3) + MAX_PROMPT_IMAGES) * 4;
+/// Combined encoded image budget retained from one prompt after its run.
+pub const MAX_REPLAYABLE_IMAGE_BASE64: usize = 256 * 1024;
 
 /// Bounded PNG or JPEG bytes represented with standard base64.
 #[derive(Clone, PartialEq, Eq)]
@@ -264,6 +275,7 @@ impl ImageInput {
             || base64.len() > MAX_IMAGE_INPUT_BASE64
             || !base64.len().is_multiple_of(4)
             || base64.len() - data.len() > 2
+            || base64.len() / 4 * 3 - (base64.len() - data.len()) > MAX_IMAGE_INPUT_BYTES
             || !data
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
@@ -285,6 +297,24 @@ impl ImageInput {
     pub fn base64(&self) -> &str {
         &self.base64
     }
+
+    /// Size of the decoded image.
+    pub fn byte_len(&self) -> usize {
+        let padding = self.base64.len() - self.base64.trim_end_matches('=').len();
+        self.base64.len() / 4 * 3 - padding
+    }
+}
+
+/// Checks the count and combined size of a prompt's images.
+pub fn validate_images(images: &[ImageInput]) -> Result<(), AgentError> {
+    if images.len() > MAX_PROMPT_IMAGES
+        || images.iter().map(ImageInput::byte_len).sum::<usize>() > MAX_PROMPT_IMAGE_BYTES
+    {
+        return Err(port_limit_error(
+            "prompt exceeds image count or byte budget",
+        ));
+    }
+    Ok(())
 }
 
 /// Background result classification used by replay and presentation.
@@ -452,10 +482,19 @@ impl ModelContextItem {
 
     /// Builds an image-only or mixed text/image user prompt.
     pub fn user_image(text: String, image: ImageInput) -> Result<Self, AgentError> {
+        Self::user_images(text, vec![image])
+    }
+
+    /// Builds a multimodal user message with one or more validated images.
+    pub fn user_images(text: String, images: Vec<ImageInput>) -> Result<Self, AgentError> {
+        if images.is_empty() {
+            return Err(port_error("image prompt requires at least one image"));
+        }
+        validate_images(&images)?;
         let text = (!text.is_empty())
             .then(|| TextContent::new(text))
             .transpose()?;
-        Ok(Self::UserImage { text, image })
+        Ok(Self::UserImage { text, images })
     }
 
     /// Builds bounded assistant text for one item key.
@@ -565,10 +604,12 @@ impl ModelContextItem {
                     + reasoning.as_deref().map_or(0, str::len)
             }
             Self::UserText(text) => text.as_str().len(),
-            Self::UserImage { text, image } => {
+            Self::UserImage { text, images } => {
                 text.as_ref().map_or(0, |text| text.as_str().len())
-                    + image.base64().len()
-                    + image.mime().len()
+                    + images
+                        .iter()
+                        .map(|image| image.base64().len() + image.mime().len())
+                        .sum::<usize>()
             }
             Self::ChildCompletion(result) => {
                 // Reserve the fixed provider envelope that labels the payload
@@ -617,6 +658,21 @@ impl ModelContextItem {
                     + tool.name().len()
                     + outcome.content().len()
             }
+        }
+    }
+
+    /// Context budget cost, excluding transient image data that has its own
+    /// per-request wire bound.
+    pub fn context_budget_bytes(&self) -> usize {
+        match self {
+            Self::UserImage { images, .. } => {
+                let image_bytes = images
+                    .iter()
+                    .map(|image| image.base64().len())
+                    .sum::<usize>();
+                self.payload_bytes() - image_bytes + image_bytes.min(MAX_REPLAYABLE_IMAGE_BASE64)
+            }
+            _ => self.payload_bytes(),
         }
     }
 }
@@ -935,8 +991,21 @@ impl ModelRequest {
                 "model conversation exceeds retained context budget",
             ));
         }
+        let mut image_bytes = 0usize;
         for item in &conversation {
             validate_reasoning(item.reasoning())?;
+            if let ModelContextItem::UserImage { images, .. } = item {
+                if images.is_empty() {
+                    return Err(port_error("image prompt requires at least one image"));
+                }
+                validate_images(images)?;
+                image_bytes += images.iter().map(ImageInput::byte_len).sum::<usize>();
+            }
+        }
+        if image_bytes > MAX_PROMPT_IMAGE_BYTES + MAX_CONVERSATION_BYTES {
+            return Err(port_limit_error(
+                "model request exceeds combined image budget",
+            ));
         }
         let total = self
             .instructions
@@ -1290,7 +1359,7 @@ fn tool_definitions_bytes(tool_definitions: &[ToolSpec]) -> usize {
 
 fn conversation_payload_bytes(conversation: &[ModelContextItem]) -> usize {
     conversation.iter().fold(0usize, |total, item| {
-        total.saturating_add(item.payload_bytes())
+        total.saturating_add(item.context_budget_bytes())
     })
 }
 

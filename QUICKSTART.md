@@ -779,12 +779,16 @@ with Ctrl+V / Command+V when the browser exposes it as a clipboard file.
 Attachments stay in the draft until Send or Steer. The server accepts up to
 four UTF-8 text files (24 KiB total) and sends their contents as reference text
 to the selected model; they can also remain in saved conversation history.
-The composer accepts one PNG or JPEG up to 192 KiB and shows a draft preview.
+The composer accepts up to four PNG or JPEG images in the same message, with
+individual previews. You can mix them with text files. Images up to 10 MiB
+are sent unchanged; larger images are resized and converted to JPEG in the
+browser before upload. The combined image upload limit is 20 MiB.
 No model option is required: Nexus sends images in the selected protocol's
 native format. The service may ignore an image or reject a request if the
 model does not support it; Nexus does not silently resend without the image.
-Use Send or Queue for images; Steer still accepts text only. Larger images
-may exceed the session's waiting queue budget and must be sent when idle.
+Use Send or Queue for images; Steer still accepts text only. Up to 192 KiB of
+image data per message is retained for later turns. Remaining images are
+available in the current run only; saved history shows attachment markers.
 Ordinary text pastes are unchanged. Other binary documents are not supported.
 
 Real local tools remain an explicit startup choice; the web page cannot switch

@@ -302,14 +302,21 @@ fn staged_text_files_are_session_scoped_and_reach_the_model_only_on_submit() {
 }
 
 #[test]
-fn configured_models_receive_native_image_parts_without_an_opt_in() {
+fn configured_models_receive_multiple_ordered_native_image_parts_without_an_opt_in() {
     use nexus_config::ProtocolKind::*;
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
-    let attachment =
-        serde_json::json!({"id":"picture","files":[],"image":{"mime":"image/png","base64":PNG}})
-            .to_string();
+    const JPEG: &str = "/9j/AAAA/9k=";
+    let images = serde_json::json!([
+        {"mime":"image/png","base64":PNG},
+        {"mime":"image/jpeg","base64":JPEG}
+    ]);
+    let attachment = serde_json::json!({
+        "id":"picture","files":[{"name":"notes.txt","text":"reference note"}],"images":images
+    })
+    .to_string();
     let url = format!("data:image/png;base64,{PNG}");
-    for (protocol, key, text_type, image_part) in [
+    let jpeg_url = format!("data:image/jpeg;base64,{JPEG}");
+    for (protocol, key, text_type, png_part, jpeg_part) in [
         (
             ChatCompletions,
             "messages",
@@ -317,6 +324,7 @@ fn configured_models_receive_native_image_parts_without_an_opt_in() {
             serde_json::json!({
                 "type":"image_url","image_url":{"url":url}
             }),
+            serde_json::json!({"type":"image_url","image_url":{"url":jpeg_url}}),
         ),
         (
             OpenAiResponses,
@@ -325,6 +333,7 @@ fn configured_models_receive_native_image_parts_without_an_opt_in() {
             serde_json::json!({
                 "type":"input_image","image_url":url
             }),
+            serde_json::json!({"type":"input_image","image_url":jpeg_url}),
         ),
         (
             AnthropicMessages,
@@ -332,6 +341,9 @@ fn configured_models_receive_native_image_parts_without_an_opt_in() {
             "text",
             serde_json::json!({
                 "type":"image","source":{"type":"base64","media_type":"image/png","data":PNG}
+            }),
+            serde_json::json!({
+                "type":"image","source":{"type":"base64","media_type":"image/jpeg","data":JPEG}
             }),
         ),
     ] {
@@ -343,6 +355,11 @@ fn configured_models_receive_native_image_parts_without_an_opt_in() {
         let route = format!("/sessions/{session}/attachments");
         let wrong_mime = attachment.replace("image/png", "image/jpeg");
         assert_eq!(post(port, &route, &wrong_mime).0, 400);
+        let too_many = serde_json::json!({
+            "id":"many","files":[],"images":vec![&images[0]; 5]
+        })
+        .to_string();
+        assert_eq!(post(port, &route, &too_many).0, 400);
         assert_eq!(post(port, &route, &attachment).0, 201);
         assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
         let (status, started) = post(
@@ -357,14 +374,68 @@ fn configured_models_receive_native_image_parts_without_an_opt_in() {
         let raw = std::str::from_utf8(&raw).unwrap();
         let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
         let messages = body[key].as_array().unwrap();
-        assert_eq!(
-            messages.last().unwrap()["content"],
-            serde_json::json!([
-                {"type":text_type,"text":"What color is this?"},
-                image_part,
-            ])
-        );
+        let parts = messages.last().unwrap()["content"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], text_type);
+        let text = parts[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("What color is this?"));
+        assert!(text.contains("notes.txt") && text.contains("reference note"));
+        assert_eq!(&parts[1..], &[png_part, jpeg_part]);
     }
+}
+
+#[test]
+fn ten_mib_image_reaches_provider_without_reencoding_or_replaying() {
+    let encoded_len = nexus_core::provider::MAX_IMAGE_INPUT_BASE64;
+    let (base, mock) = crate::support::serve_mock_with_body_limit(encoded_len + 1024 * 1024);
+    let port = spawn_server(configured(&base, "HOME"));
+    let (_, bound) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    let session = bound["session"].as_str().unwrap();
+    let route = format!("/sessions/{session}/attachments");
+    let runs = format!("/sessions/{session}/runs");
+    // A wire fixture with a JPEG signature; neither Nexus nor the mock decodes pixels.
+    let prefix = format!("/9j/{}", "A".repeat(encoded_len - 6));
+    let attachment = |encoded: &str| {
+        serde_json::json!({
+            "id":"picture","files":[],"image":{"mime":"image/jpeg","base64":encoded}
+        })
+        .to_string()
+    };
+    assert_eq!(
+        post(port, &route, &attachment(&format!("{prefix}A="))).0,
+        400
+    );
+    let exact = format!("{prefix}==");
+    assert_eq!(post(port, &route, &attachment(&exact)).0, 201);
+    let (status, started) = post(
+        port,
+        &runs,
+        r#"{"input":"See image","attachment_id":"picture"}"#,
+    );
+    assert_eq!(status, 201, "{started}");
+    let events = events_until_terminal(port, session, started["run"].as_str().unwrap());
+    assert_eq!(events.last().unwrap()["detail"]["outcome"], "completed");
+    {
+        let raw = mock.request.lock().unwrap();
+        let (_, body) = std::str::from_utf8(&raw)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        let url =
+            body["messages"].as_array().unwrap().last().unwrap()["content"][1]["image_url"]["url"]
+                .as_str()
+                .unwrap();
+        assert!(url.strip_prefix("data:image/jpeg;base64,") == Some(exact.as_str()));
+    }
+    mock.request.lock().unwrap().clear();
+    let (status, started) = post(port, &runs, r#"{"input":"Follow up without a file"}"#);
+    assert_eq!(status, 201, "{started}");
+    let events = events_until_terminal(port, session, started["run"].as_str().unwrap());
+    assert_eq!(events.last().unwrap()["detail"]["outcome"], "completed");
+    let raw = mock.request.lock().unwrap();
+    let raw = std::str::from_utf8(&raw).unwrap();
+    assert!(!raw.contains("data:image/"));
+    assert!(raw.contains("Image attachment: image/jpeg; bytes not retained"));
 }
 
 #[test]

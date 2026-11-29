@@ -503,23 +503,30 @@ real `File` objects. Nothing is transferred before Send or Steer. The
 authenticated `POST /sessions/{id}/attachments` takes
 `{"id":"<client batch id>","files":[{"name":"notes.txt","text":"…"}]}`. It
 accepts at most four UTF-8 text files and 24 KiB of file text per batch. An
-optional `image: {"mime":"image/png","base64":"…"}` carries a PNG or JPEG up
-to 192 KiB for a configured model. Only the attachment route has a larger HTTP body
+optional `images: [{"mime":"image/png","base64":"…"}]` carries up to four
+PNGs or JPEGs for a configured model, at most 10 MiB per image and 20 MiB
+combined. The browser sends images up to 10 MiB unchanged and converts larger
+images to JPEG with a longest edge at most 2048 pixels before upload. The
+server also accepts the previous single-image `image` field. Only the
+attachment route has a larger HTTP body
 allowance for the bounded wire encoding. Repeating a batch ID with identical
 files is safe; using it for different files is rejected. Draft batches are
 session-local, expire after ten minutes, and are not saved as files.
 
 An optional `attachment_id` on `POST /sessions/{id}/runs` resolves the staged
-files into labeled reference text before admission. Text and image wire bytes
-count against the inbox and model context budgets. Images use a native image
-part in provider requests and can be saved with the conversation; history
-currently displays an attachment marker instead of returning the image bytes.
+files into labeled reference text before admission. The inbox bounds total
+queued image bytes separately from queued text. Images use native provider
+parts. Up to 192 KiB of image data per prompt can be retained for later turns.
+Additional attachments have a separate, bounded image wire budget for the
+current run. Their text and attachment markers are retained, but those image
+bytes are not archived or replayed.
+History never returns image bytes.
 Chat Completions, OpenAI Responses, and Anthropic Messages encode images
 without a per-model opt-in. The upstream service may reject or ignore an image;
 Nexus does not retry by removing the attachment. Image prompts use Send or
 Queue, not Steer. Binary documents are not supported.
-Older builds that predate this image record cannot read a store after it
-contains saved image messages.
+Single-image records remain readable by builds that support single images.
+Older builds cannot read a store containing newer multi-image records.
 
 ## Known limits
 

@@ -279,20 +279,23 @@ enum InboxInput {
 }
 
 impl InboxInput {
-    fn bytes(&self) -> usize {
-        // Account for image bytes as well as user text before inbox admission.
-        // Receipt accounting remains separate.
+    fn text_bytes(&self) -> usize {
         match self {
-            Self::User(command) => {
-                command.input.len()
-                    + command
-                        .image
-                        .as_ref()
-                        .map_or(0, |image| image.base64().len())
-            }
+            Self::User(command) => command.input.len(),
             Self::Child(result) => {
                 result.text().len() + result.job().as_str().len() + result.parent().as_str().len()
             }
+        }
+    }
+
+    fn image_bytes(&self) -> usize {
+        match self {
+            Self::User(command) => command
+                .images
+                .iter()
+                .map(|image| image.base64().len())
+                .sum(),
+            Self::Child(_) => 0,
         }
     }
 
@@ -300,9 +303,12 @@ impl InboxInput {
         match self {
             Self::User(command) => {
                 let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
-                if command.image.is_some() {
-                    value["input"] =
-                        Value::String(format!("{}\n[Image attachment]", command.input));
+                if !command.images.is_empty() {
+                    value["input"] = Value::String(format!(
+                        "{}\n[Image attachments: {}]",
+                        command.input,
+                        command.images.len()
+                    ));
                 }
                 value
             }
@@ -342,7 +348,7 @@ impl PromptReceiptState {
     fn bytes(&self) -> usize {
         match self {
             Self::Removed => 0,
-            Self::Started { input, .. } => input.bytes(),
+            Self::Started { input, .. } => input.text_bytes() + input.image_bytes(),
             Self::Steered { command, .. } => command.input.len() + command.profile.len(),
         }
     }
@@ -374,7 +380,7 @@ impl PromptInbox {
         let same_input = |previous: &SubmitCommand| {
             previous.input == command.input
                 && previous.profile == command.profile
-                && previous.image == command.image
+                && previous.images == command.images
         };
         if let Some(entry) = self.waiting.iter().find(|entry| &entry.id == id) {
             return Some(
@@ -438,23 +444,30 @@ impl PromptInbox {
     }
 
     fn has_room(&self, input_bytes: usize) -> bool {
-        let bytes: usize = self.waiting.iter().map(|entry| entry.input.bytes()).sum();
+        let bytes: usize = self
+            .waiting
+            .iter()
+            .map(|entry| entry.input.text_bytes())
+            .sum();
         self.waiting.len() < MAX_WAITING_PROMPTS && bytes + input_bytes <= MAX_WAITING_PROMPT_BYTES
     }
 
     fn push(&mut self, id: RequestId, command: SubmitCommand) -> Response {
-        if command.image.as_ref().is_some_and(|image| {
-            image.base64().len() + command.input.len() > MAX_WAITING_PROMPT_BYTES
-        }) {
+        let input = InboxInput::User(command);
+        let pending_images: usize = self
+            .waiting
+            .iter()
+            .map(|entry| entry.input.image_bytes())
+            .sum();
+        if pending_images + input.image_bytes() > nexus_core::provider::MAX_PROMPT_IMAGE_BASE64 {
             return json_response(
                 409,
                 &json::error_body(
-                    "this image is too large to queue; send it after the current run finishes",
+                    "the inbox's image budget is full; wait for a queued image to start",
                 ),
             );
         }
-        let input = InboxInput::User(command);
-        if !self.has_room(input.bytes()) {
+        if !self.has_room(input.text_bytes()) {
             return json_response(409, &json::error_body("session inbox is full"));
         }
         let reply = Self::queued(&id);
@@ -493,6 +506,11 @@ impl PromptInbox {
                 PromptReceiptState::Started { input, run, .. } => {
                     let mut item = input.json(&entry.id);
                     item["run"] = serde_json::json!(run.as_str());
+                    if let InboxInput::User(command) = input
+                        && !command.images.is_empty()
+                    {
+                        item["image_prompt"] = serde_json::json!(command.input);
+                    }
                     Some(item)
                 }
                 PromptReceiptState::Removed | PromptReceiptState::Steered { .. } => None,
@@ -3001,7 +3019,7 @@ impl Server {
                 Err(response) => return Some(response),
             };
         let input = body_str(body, "input").unwrap_or("");
-        let (input, image) = if let Some(id) = body.get("attachment_id") {
+        let (input, images) = if let Some(id) = body.get("attachment_id") {
             match session
                 .attachments
                 .lock()
@@ -3014,7 +3032,7 @@ impl Server {
                 }
             }
         } else {
-            (input.to_owned(), None)
+            (input.to_owned(), Vec::new())
         };
         let profile = body_str(body, "profile").unwrap_or(WEB_PROFILE);
         let steer_run = if body_str(body, "delivery") == Some("steer") {
@@ -3047,7 +3065,7 @@ impl Server {
                 ));
             }
         };
-        if image.is_some() && steer_run.is_some() {
+        if !images.is_empty() && steer_run.is_some() {
             return Some(json_response(
                 409,
                 &json::error_body("send or queue images; steering supports text only"),
@@ -3057,7 +3075,7 @@ impl Server {
             request: session.request_id(),
             session: session.session.clone(),
             input,
-            image,
+            images,
             profile: profile.to_owned(),
             read_only: false,
         };
@@ -3334,7 +3352,7 @@ impl Server {
                 child = child.with_usage(usage);
             }
             let input = InboxInput::Child(child);
-            if !inbox.has_room(input.bytes()) {
+            if !inbox.has_room(input.text_bytes()) {
                 return false;
             }
             inbox.waiting.push_back(PendingPrompt {

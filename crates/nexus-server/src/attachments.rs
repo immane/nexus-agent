@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use nexus_core::provider::ImageInput;
+use nexus_core::provider::{ImageInput, MAX_PROMPT_IMAGES, validate_images};
 use serde_json::Value;
 
 const MAX_FILES: usize = 4;
@@ -18,7 +18,7 @@ pub(crate) struct DraftAttachments(VecDeque<Batch>);
 struct Batch {
     id: String,
     files: Value,
-    image: Option<ImageInput>,
+    images: Vec<ImageInput>,
     expires: Instant,
     accepted: bool,
 }
@@ -30,20 +30,31 @@ impl DraftAttachments {
             .as_str()
             .filter(|id| valid_id(id))
             .ok_or(invalid)?;
-        let image = if let Some(image) = body.get("image") {
-            Some(
+        let invalid_images = (400, "attachments require up to four images, 20 MiB total");
+        let raw_images = match (body.get("images"), body.get("image")) {
+            (Some(_), Some(_)) => return Err(invalid_images),
+            (Some(images), None) => images
+                .as_array()
+                .filter(|images| images.len() <= MAX_PROMPT_IMAGES)
+                .ok_or(invalid_images)?
+                .as_slice(),
+            (None, Some(image)) => std::slice::from_ref(image),
+            (None, None) => &[],
+        };
+        let images = raw_images
+            .iter()
+            .map(|image| {
                 ImageInput::new(
                     image["mime"].as_str().unwrap_or(""),
                     image["base64"].as_str().unwrap_or(""),
                 )
-                .map_err(|_| (400, "image must be a PNG or JPEG at most 192 KiB"))?,
-            )
-        } else {
-            None
-        };
+                .map_err(|_| (400, "each image must be a PNG or JPEG at most 10 MiB"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        validate_images(&images).map_err(|_| invalid_images)?;
         let files = body["files"]
             .as_array()
-            .filter(|files| files.len() <= MAX_FILES && (!files.is_empty() || image.is_some()))
+            .filter(|files| files.len() <= MAX_FILES && (!files.is_empty() || !images.is_empty()))
             .ok_or(invalid)?;
         let mut bytes = 0;
         let mut validated = Vec::new();
@@ -70,16 +81,16 @@ impl DraftAttachments {
         let files = Value::Array(validated);
         self.expire();
         if let Some(previous) = self.0.iter().find(|batch| batch.id == id) {
-            return if previous.files == files && previous.image == image {
+            return if previous.files == files && previous.images == images {
                 Ok(())
             } else {
                 Err((409, "attachment id already refers to different files"))
             };
         }
-        if image.is_some() {
+        if !images.is_empty() {
             // An earlier staged image can no longer be referenced by a new
             // prompt, but any already accepted prompt owns its own snapshot.
-            self.0.retain(|batch| batch.image.is_none());
+            self.0.retain(|batch| batch.images.is_empty());
         }
         if self.0.len() >= MAX_BATCHES {
             let index = self
@@ -92,7 +103,7 @@ impl DraftAttachments {
         self.0.push_back(Batch {
             id: id.to_owned(),
             files,
-            image,
+            images,
             expires: Instant::now() + EXPIRY,
             accepted: false,
         });
@@ -103,7 +114,7 @@ impl DraftAttachments {
         &mut self,
         id: &Value,
         prompt: &str,
-    ) -> Result<(String, Option<ImageInput>), (u16, &'static str)> {
+    ) -> Result<(String, Vec<ImageInput>), (u16, &'static str)> {
         let id = id
             .as_str()
             .filter(|id| valid_id(id))
@@ -122,7 +133,7 @@ impl DraftAttachments {
                 batch.files
             )
         };
-        Ok((input, batch.image.clone()))
+        Ok((input, batch.images.clone()))
     }
 
     pub(crate) fn accept(&mut self, id: &str) {

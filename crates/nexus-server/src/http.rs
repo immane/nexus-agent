@@ -170,7 +170,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, HttpError> {
             .and_then(|tail| tail.strip_suffix("/attachments"))
             .is_some_and(|session| !session.is_empty() && !session.contains('/'));
     let max_body_bytes = if image_upload {
-        nexus_core::provider::MAX_IMAGE_INPUT_BASE64 + MAX_BODY_BYTES
+        nexus_core::provider::MAX_PROMPT_IMAGE_BASE64 + MAX_BODY_BYTES
     } else {
         MAX_BODY_BYTES
     };

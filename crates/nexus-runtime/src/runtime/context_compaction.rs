@@ -85,6 +85,7 @@ impl BudgetPayloadBytes {
         bytes
     }
 
+    #[cfg(test)]
     fn total(&self) -> usize {
         [
             self.instructions,
@@ -137,7 +138,7 @@ pub(super) fn diagnose_budget(
         "nexus-runtime: context budget run={} turn={} stage={stage} purpose={purpose:?} window_tokens={window:?} configured_max_output_tokens={:?} planning_output_reserve_tokens={reserve:?} request_max_output_tokens={:?} raw_estimated_input_tokens={raw} estimated_input_tokens={} estimate_scale_millis={} framing_tokens={} payload_bytes={payload:?} measurement=heuristic_not_provider_usage",
         request.run().as_str(), request.turn().as_str(), active.context_management.max_output_tokens,
         request.max_output_tokens(), estimator.estimate(request), estimator.scale_millis(),
-        raw.saturating_sub(payload.total().div_ceil(3) as u64),
+        ((request.conversation().len() + 2) * 32 + request.tool_definitions().len() * 64),
     ));
 }
 
