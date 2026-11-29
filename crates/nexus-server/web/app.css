@@ -2012,6 +2012,57 @@ pre {
   font-size: 11px;
 }
 
+.composer-shell {
+  position: relative;
+  width: min(100%, var(--content-width, 860px));
+  margin: 0 auto;
+}
+
+.composer-palette {
+  position: absolute;
+  z-index: 3;
+  inset-inline: 0;
+  bottom: calc(100% + 4px);
+  max-height: min(25rem, 48vh);
+  max-height: min(25rem, 48dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+  font-size: 0.86rem;
+}
+
+.composer-palette-heading {
+  padding: 7px 10px;
+  color: var(--muted);
+}
+
+.composer-palette-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.composer-palette-option:hover,
+.composer-palette-option[aria-selected="true"] {
+  background: var(--raised);
+}
+
+.composer-palette-hint {
+  color: var(--muted);
+  text-align: end;
+  font-size: 0.78rem;
+}
+
 .composer {
   position: relative;
   width: min(100%, var(--content-width, 860px));

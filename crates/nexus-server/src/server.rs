@@ -1978,6 +1978,42 @@ impl Server {
             Route::RemoveProvider { provider } => Some(self.remove_provider(provider)),
             Route::UpsertModel => Some(self.upsert_model(body)),
             Route::Projects => Some(json_response(200, &self.projects_body())),
+            Route::BrowseProject { project } => {
+                let root = match &self.tools_mode {
+                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
+                        if project == DEFAULT_PROJECT_ID =>
+                    {
+                        self.default_image_root.clone()
+                    }
+                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. } => self
+                        .projects
+                        .lock()
+                        .expect("projects lockable")
+                        .find(project)
+                        .map(|entry| entry.path.clone()),
+                    _ => None,
+                };
+                let directory = body_str(body, "directory").unwrap_or("");
+                let query = body_str(body, "query").unwrap_or("");
+                let entries = root
+                    .as_deref()
+                    .and_then(ProjectImageReader::bind)
+                    .and_then(|reader| reader.browse(directory, query));
+                Some(match entries {
+                    Some(entries) => {
+                        let items: Vec<_> = entries
+                            .into_iter()
+                            .map(|(name, directory)| {
+                                serde_json::json!({"name": name, "directory": directory})
+                            })
+                            .collect();
+                        json_response(200, &body_json(serde_json::json!({"items": items})))
+                    }
+                    None => {
+                        json_response(404, &json::error_body("project directory is unavailable"))
+                    }
+                })
+            }
             Route::AddProject => Some(self.add_project(body)),
             Route::PickProjectFolder => {
                 Some(self.pick_project_folder(crate::project_picker::pick_folder))
@@ -3898,6 +3934,8 @@ enum Route<'a> {
     UpsertModel,
     /// `GET /projects`: startup workspace plus operator projects.
     Projects,
+    /// `POST /projects/{id}/files`: list relative names in an admitted project.
+    BrowseProject { project: &'a str },
     /// `POST /projects`: add one validated project root.
     AddProject,
     /// `POST /projects/pick-folder`: native chooser on the server desktop.
@@ -3975,6 +4013,9 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("POST", ["", "config", "models"]) => Route::UpsertModel,
         ("GET", ["", "projects"]) => Route::Projects,
+        ("POST", ["", "projects", project, "files"]) if !project.is_empty() => {
+            Route::BrowseProject { project }
+        }
         ("POST", ["", "projects"]) => Route::AddProject,
         ("POST", ["", "projects", "pick-folder"]) => Route::PickProjectFolder,
         ("DELETE", ["", "projects", project]) if !project.is_empty() => {

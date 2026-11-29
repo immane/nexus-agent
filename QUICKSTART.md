@@ -768,6 +768,12 @@ the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
 If no provider is configured, the model menu offers the test-only demo script.
 
+Start a message with `/` to open composer commands. In a local project, type
+`@` to browse its files and folders. Use the arrow keys to select a suggestion,
+Enter to confirm, Tab to enter a selected folder, and Escape to close the menu.
+Selecting a file inserts its project-relative path; it does not read the file
+or attach its contents.
+
 Real local tools remain an explicit startup choice; the web page cannot switch
 the server out of fake mode. Use, for example:
 

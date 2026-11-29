@@ -2094,7 +2094,7 @@ function updateControls() {
       ? 'Resolve the previous submission first…'
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
-        : 'Message or describe a task · /btw asks a side question';
+        : 'Message or run a task · / commands · @ project files';
   const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading;
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -6716,9 +6716,186 @@ dom.modelForm.addEventListener('submit', async (event) => {
   }
 });
 
-dom.message.addEventListener('input', updateControls);
+/* Composer palette */
+const composerPalette = document.querySelector('#composer-palette');
+const composerMenu = { generation: 0, timer: 0, token: null, directory: '', project: '', rows: [], selected: 0 };
+
+function composerToken(text, start, end) {
+  if (start !== end) return null;
+  const prefix = text.slice(0, start);
+  const command = /^\s*\/([\w-]*)$/.exec(prefix);
+  if (command && !text.slice(end).trim()) {
+    return { kind: '/', start: prefix.lastIndexOf('/'), end, query: command[1] };
+  }
+  const reference = /(?:^|\s)@([^\s@]*)$/.exec(prefix);
+  if (!reference || (text[end] && !/\s/.test(text[end]))) return null;
+  const path = reference[1];
+  const slash = path.lastIndexOf('/');
+  return { kind: '@', start: start - path.length - 1, end,
+    directory: slash < 0 ? '' : path.slice(0, slash), query: path.slice(slash + 1) };
+}
+
+function closeComposerMenu() {
+  composerMenu.generation += 1;
+  clearTimeout(composerMenu.timer);
+  Object.assign(composerMenu, { token: null, directory: '', project: '', rows: [], selected: 0 });
+  composerPalette.hidden = true;
+  dom.message.removeAttribute('aria-activedescendant');
+}
+
+function selectComposerOption(index) {
+  const count = composerMenu.rows.length;
+  if (!count) return;
+  composerMenu.selected = (index + count) % count;
+  for (const [i, option] of [...composerPalette.querySelectorAll('[role="option"]')].entries()) {
+    option.setAttribute('aria-selected', String(i === composerMenu.selected));
+    if (i === composerMenu.selected) {
+      dom.message.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    }
+  }
+}
+
+function showComposerOptions(label, rows, empty) {
+  composerMenu.rows = rows;
+  composerPalette.replaceChildren(node('div', 'composer-palette-heading', label));
+  for (const [i, row] of rows.entries()) {
+    const option = node('div', 'composer-palette-option');
+    option.id = `composer-option-${i}`;
+    option.setAttribute('role', 'option');
+    option.append(node('span', '', row.label));
+    if (row.hint) option.append(node('span', 'composer-palette-hint', row.hint));
+    option.addEventListener('click', () => acceptComposerOption(i));
+    composerPalette.append(option);
+  }
+  composerPalette.hidden = false;
+  dom.message.removeAttribute('aria-activedescendant');
+  if (rows.length) selectComposerOption(0);
+  else composerPalette.append(node('div', 'composer-palette-heading', empty));
+}
+
+function refreshComposerMenu({ immediate = false } = {}) {
+  const field = dom.message;
+  const token = composerToken(field.value, field.selectionStart, field.selectionEnd);
+  if (!token || field.disabled) {
+    closeComposerMenu();
+    return;
+  }
+  clearTimeout(composerMenu.timer);
+  const generation = ++composerMenu.generation;
+  const previous = composerMenu.token;
+  composerMenu.token = token;
+  if (token.kind === '/') {
+    composerMenu.directory = '';
+    const commands = [
+      ['new', 'New session', 'Start a new conversation', () => dom.newSession.click(), !dom.newSession.disabled],
+      ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
+      ['settings', 'Settings', 'Open Nexus settings', () => dom.openSettings.click(), true],
+      ['btw', 'Side question', 'Ask separately without changing this conversation', null, true],
+    ];
+    const rows = commands.filter(([name, label, , , enabled]) => enabled &&
+      `${name} ${label}`.toLowerCase().includes(token.query.toLowerCase()))
+      .map(([name, label, hint, action]) => ({ label: `/${name} · ${label}`, hint, action, name }));
+    showComposerOptions('Commands', rows, 'No matching commands');
+    return;
+  }
+  const project = state.session ? state.sessionProjectId : state.projectSelection?.id;
+  if (composerMenu.project !== project || previous?.start !== token.start || previous?.kind !== '@') {
+    composerMenu.directory = '';
+  }
+  composerMenu.project = project;
+  const directory = token.directory || composerMenu.directory;
+  const label = directory ? `Files & folders · ${directory}/` : 'Files & folders';
+  if (!state.projects?.enabled || !project) {
+    showComposerOptions(label, [], 'Choose a local project to browse its files.');
+    return;
+  }
+  const up = directory ? [{ label: '../', hint: 'Parent folder', directory: true,
+    path: directory.split('/').slice(0, -1).join('/') }] : [];
+  const load = async () => {
+    try {
+      const result = await api(`/projects/${encodeURIComponent(project)}/files`, {
+        method: 'POST', body: { directory, query: token.query },
+      });
+      if (generation !== composerMenu.generation) return;
+      const currentProject = state.session ? state.sessionProjectId : state.projectSelection?.id;
+      if (currentProject !== project) { closeComposerMenu(); return; }
+      const entries = result.items.map(({ name, directory: folder }) => ({
+        label: folder ? `${name}/` : name,
+        hint: folder ? 'Browse folder · Tab ›' : '',
+        directory: folder,
+        path: directory ? `${directory}/${name}` : name,
+      }));
+      showComposerOptions(label, [...entries, ...up], 'No matching files or folders');
+    } catch {
+      if (generation === composerMenu.generation) showComposerOptions(label, up, 'Could not browse this directory.');
+    }
+  };
+  showComposerOptions(label, up, 'Looking up files…');
+  if (immediate) void load();
+  else composerMenu.timer = setTimeout(load, 100);
+}
+
+function acceptComposerOption(index) {
+  const token = composerMenu.token;
+  const row = composerMenu.rows[index];
+  if (!token || !row) return;
+  const field = dom.message;
+  if (field.selectionStart !== token.end || field.selectionEnd !== token.end) {
+    closeComposerMenu();
+    return;
+  }
+  if (token.kind === '@' && row.directory) {
+    composerMenu.directory = row.path;
+    field.setRangeText('@', token.start, token.end, 'end');
+    refreshComposerMenu({ immediate: true });
+    return;
+  }
+  const reference = token.kind === '@'
+    ? `@${/[\s"\\@]/.test(row.path) ? JSON.stringify(row.path) : row.path} `
+    : row.action ? '' : `/${row.name} `;
+  field.setRangeText(reference, token.start, token.end, 'end');
+  closeComposerMenu();
+  updateControls();
+  row.action?.();
+}
+
+composerPalette.addEventListener('mousedown', (event) => {
+  if (event.target.closest('[role="option"]')) event.preventDefault();
+});
+dom.message.addEventListener('blur', closeComposerMenu);
+dom.message.addEventListener('click', () => refreshComposerMenu());
+dom.message.addEventListener('compositionstart', closeComposerMenu);
+dom.message.addEventListener('compositionend', () => refreshComposerMenu());
+dom.message.addEventListener('input', (event) => {
+  updateControls();
+  if (!event.isComposing) refreshComposerMenu();
+});
 dom.message.addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (!composerPalette.hidden) {
+    const row = composerMenu.rows[composerMenu.selected];
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) closeComposerMenu();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      selectComposerOption(composerMenu.selected + (event.key === 'ArrowDown' ? 1 : -1));
+      return;
+    }
+    if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)
+      || (event.key === 'Tab' && !event.shiftKey && row?.directory)) {
+      event.preventDefault();
+      if (event.key === 'Escape') closeComposerMenu();
+      else acceptComposerOption(composerMenu.selected);
+      return;
+    }
+    if (event.key === 'Backspace' && composerMenu.directory && !composerMenu.token.query) {
+      event.preventDefault();
+      composerMenu.directory = composerMenu.directory.split('/').slice(0, -1).join('/');
+      refreshComposerMenu({ immediate: true });
+      return;
+    }
+  }
+  if (event.key !== 'Enter' || event.shiftKey) return;
   event.preventDefault();
   dom.composer.requestSubmit();
 });

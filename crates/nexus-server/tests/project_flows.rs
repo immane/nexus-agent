@@ -132,6 +132,41 @@ fn fake_server() -> Server {
 }
 
 #[test]
+fn project_browse_lists_only_visible_relative_names() {
+    let root = temp_root("file-browse");
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.rs"), b"private content").unwrap();
+    std::fs::write(root.join(".env"), b"secret").unwrap();
+    std::os::unix::fs::symlink(&root, root.join("linked")).unwrap();
+    let port = spawn(development_server(&root, None));
+
+    let (status, body) = post(port, "/projects/default/files", "{}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["items"],
+        serde_json::json!([{"name":"src","directory":true}])
+    );
+    let (status, body) = post(
+        port,
+        "/projects/default/files",
+        r#"{"directory":"src","query":"MAIN"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["items"],
+        serde_json::json!([{"name":"main.rs","directory":false}])
+    );
+    for directory in ["..", "/", "linked", ".git", "src/../src"] {
+        let body = serde_json::json!({"directory": directory}).to_string();
+        assert_eq!(post(port, "/projects/default/files", &body).0, 404);
+    }
+    let request = format!(
+        "POST /projects/default/files HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncontent-length: 2\r\n\r\n{{}}"
+    );
+    assert_eq!(round_trip(port, &request).0, 401);
+}
+
+#[test]
 fn project_image_previews_require_authentication_and_stay_inside_the_session_project() {
     let root = temp_root("image-preview");
     let project = root.join("project");

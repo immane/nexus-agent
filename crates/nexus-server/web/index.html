@@ -62,9 +62,11 @@
     <section class="composer-region" aria-label="Message composer">
       <button class="jump-latest" id="jump-latest" type="button" hidden>Jump to latest ↓</button>
       <div class="prompt-inbox" id="prompt-inbox" aria-label="Queued prompts" hidden></div>
+      <div class="composer-shell">
+        <div class="composer-palette" id="composer-palette" role="listbox" aria-label="Composer suggestions" hidden></div>
       <form class="composer" id="composer">
         <label class="sr-only" for="message">Message</label>
-        <textarea id="message" rows="1" disabled placeholder="Connect to start a task…"></textarea>
+        <textarea id="message" rows="1" disabled aria-controls="composer-palette" aria-autocomplete="list" placeholder="Connect to start a task…"></textarea>
         <div class="composer-footer">
           <div class="composer-context">
             <span class="composer-project">
@@ -89,6 +91,7 @@
           </div>
         </div>
       </form>
+      </div>
       <div class="popover-panel context-panel" id="context-panel" popover role="dialog" aria-label="Context usage">
         <div class="popover-head"><span><strong id="context-panel-percent">0%</strong> of model window used</span><span id="context-panel-total"></span></div>
         <div class="context-bar" aria-hidden="true"><span id="context-bar-fill"></span><i id="context-bar-trigger"></i></div>
