@@ -105,6 +105,12 @@ fn post(port: u16, path: &str, body: &str) -> (u16, Value) {
 
 /// Starts the server with real jailed reads rooted at `root`.
 fn spawn_real_tools(root: &std::path::Path) -> u16 {
+    spawn_tools(nexus_server::ToolsMode::RealFiles {
+        root: root.to_owned(),
+    })
+}
+
+fn spawn_tools(mode: nexus_server::ToolsMode) -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port binds");
     let port = listener.local_addr().expect("port known").port();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -113,11 +119,7 @@ fn spawn_real_tools(root: &std::path::Path) -> u16 {
         .build()
         .expect("test executor builds");
     let mut server = nexus_server::Server::new(runtime.handle().clone());
-    server
-        .set_tools_mode(nexus_server::ToolsMode::RealFiles {
-            root: root.to_owned(),
-        })
-        .expect("temp root binds");
+    server.set_tools_mode(mode).expect("temp root binds");
     server
         .set_auth_token(&"a".repeat(64))
         .expect("test token valid");
@@ -174,6 +176,50 @@ fn tool_outcomes(port: u16, session: &str, run: &str, wanted: usize) -> Vec<Valu
             }
         }
     }
+}
+
+#[test]
+fn read_only_submission_denies_writes_and_is_part_of_submission_identity() {
+    let port = spawn_tools(nexus_server::ToolsMode::Fakes);
+    let (status, result) = post(port, "/sessions", "{}");
+    assert_eq!(status, 201);
+    let session = result["session"].as_str().unwrap();
+    let runs = format!("/sessions/{session}/runs");
+    assert_eq!(
+        post(port, &runs, r#"{"input":"test","mode":"unexpected"}"#).0,
+        400
+    );
+    let (status, result) = post(
+        port,
+        &runs,
+        r#"{"input":"test","mode":"read_only","delivery":"queue","submission_id":"mode-test"}"#,
+    );
+    assert_eq!(status, 201, "{result}");
+    let run = result["run"].as_str().unwrap();
+    assert_eq!(
+        post(
+            port,
+            &runs,
+            r#"{"input":"test","mode":"auto","delivery":"queue","submission_id":"mode-test"}"#,
+        )
+        .0,
+        409
+    );
+    let steer = serde_json::json!({"input":"test","mode":"auto","delivery":"steer","submission_id":"steer-mode","run":run});
+    assert_eq!(post(port, &runs, &steer.to_string()).0, 409);
+    let outcomes = tool_outcomes(port, session, run, 2);
+    assert!(
+        outcomes
+            .iter()
+            .any(|result| result["status"] == "Succeeded")
+    );
+    assert!(outcomes.iter().any(|result| {
+        result["status"] == "Denied"
+            && result["effect"] == "NotStarted"
+            && result["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("read-only"))
+    }));
 }
 
 #[test]

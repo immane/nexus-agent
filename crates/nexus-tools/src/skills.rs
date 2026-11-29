@@ -30,6 +30,11 @@ pub struct SkillId {
 }
 
 impl SkillId {
+    /// Whether the ID belongs to the local user catalog.
+    pub fn is_user(&self) -> bool {
+        !self.project
+    }
+
     /// Parse `user:name` or `project:name`; paths are never accepted.
     pub fn parse(id: &str) -> io::Result<Self> {
         let (source, name) = id

@@ -1720,6 +1720,7 @@ struct Frontend {
     /// the batch, where runtimes can be built. At most one push per Enter
     /// keypress, drained every tick, so the queue stays tiny.
     pending_session_cmds: Vec<SessionArgs>,
+    draft_skill: Option<nexus_tools::skills::SkillId>,
     storage_busy: bool,
     /// Stable tool-card identity; committed on release, never on a drag.
     pointer_press: Option<usize>,
@@ -1755,6 +1756,7 @@ impl Frontend {
             live: None,
             execution: ExecutionMode::Local,
             pending_session_cmds: Vec::new(),
+            draft_skill: None,
             storage_busy: false,
             pointer_press: None,
             g_pending: false,
@@ -2978,6 +2980,23 @@ fn handle_slash(front: &mut Frontend, command: SlashCommand) -> bool {
             false
         }
         SlashCommand::Skills(id) => {
+            if id.as_deref() == Some("clear") {
+                front.draft_skill = None;
+                front.state.notice("Skill removed from the next task.");
+                return false;
+            }
+            if let Some(id) = id.as_deref().and_then(|value| value.strip_prefix("use ")) {
+                match nexus_tools::skills::SkillId::parse(id.trim()) {
+                    Ok(id) if id.is_user() => {
+                        front.state.notice(&format!(
+                            "Skill {id} selected for the next task. Use :skills clear to remove it."
+                        ));
+                        front.draft_skill = Some(id);
+                    }
+                    _ => front.state.notice("Usage: :skills use user:<name>"),
+                }
+                return false;
+            }
             let path = front
                 .user_config
                 .lock()
@@ -3816,10 +3835,35 @@ async fn handle_key_with_runtime(
             ) {
                 Ok(command) => {
                     let draft = front.state.composer().to_owned();
+                    let skill = if let Some(id) = &front.draft_skill {
+                        let path = front
+                            .user_config
+                            .lock()
+                            .expect("user configuration lockable")
+                            .path
+                            .clone();
+                        let catalog =
+                            nexus_tools::skills::SkillCatalog::for_user_config(path.as_deref());
+                        match catalog.load(id) {
+                            Ok(body) => Some((id.to_string(), body)),
+                            Err(_) => {
+                                front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
+                                return false;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     front.clear_finalized_pending_selection(runtime).await;
                     let owns_pending_selection = front.prepare_run_selection();
-                    let response = runtime.handle(command).await.0;
+                    let response = match (command, skill) {
+                        (nexus_core::Command::Submit(command), Some((id, body))) => {
+                            runtime.submit_with_skill(command, &id, &body).await
+                        }
+                        (command, _) => runtime.handle(command).await.0,
+                    };
                     if settle_submit(front, &draft, &response, owns_pending_selection) {
+                        front.draft_skill = None;
                         let stashed = front.state.composer_take();
                         debug_assert_eq!(stashed, draft);
                     }

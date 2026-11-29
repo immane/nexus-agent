@@ -2113,6 +2113,16 @@ pre {
   color: var(--muted);
 }
 
+.skill-draft {
+  margin: 0 12px 6px;
+  font-size: 0.82rem;
+}
+
+.skill-draft button {
+  margin-inline-start: 6px;
+  padding: 0 5px;
+}
+
 .attachment-chip small {
   flex: none;
 }
@@ -2382,6 +2392,40 @@ textarea::placeholder {
 
 .helper-chip {
   color: var(--accent);
+}
+
+button.mode-chip {
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+button.mode-chip:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+button.mode-chip:not(:disabled):hover {
+  background: var(--raised);
+}
+
+.popover-panel.tools-mode-menu {
+  width: min(190px, calc(100vw - 16px));
+  padding: 4px;
+}
+
+.tools-mode-menu button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  border-color: transparent;
+  background: transparent;
+}
+
+.tools-mode-menu button:hover,
+.tools-mode-menu button[aria-pressed="true"] {
+  background: var(--panel);
 }
 
 .helper-chip::before {

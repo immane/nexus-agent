@@ -69,6 +69,10 @@
         <input id="attachment-picker" type="file" multiple hidden>
         <div id="attachment-draft" class="attachment-draft" aria-label="Draft attachments" hidden></div>
         <textarea id="message" rows="1" disabled aria-controls="composer-palette" aria-autocomplete="list" placeholder="Connect to start a task…"></textarea>
+        <div id="skill-draft" class="skill-draft" hidden>
+          <span id="skill-draft-name"></span>
+          <button id="remove-skill" type="button" aria-label="Remove selected skill">×</button>
+        </div>
         <p id="attachment-status" class="attachment-status" role="status" hidden></p>
         <div class="composer-footer">
           <div class="composer-context">
@@ -78,7 +82,7 @@
               <select id="project" disabled aria-label="Project"></select>
               <span class="model-label" id="project-label" hidden></span>
             </span>
-            <span class="mode-chip" id="tools-mode" hidden></span>
+            <button class="mode-chip" id="tools-mode" type="button" popovertarget="tools-mode-menu" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <span class="composer-activity" id="composer-activity" aria-hidden="true" hidden><i></i><i></i><i></i></span>
             <span class="status" id="run-status" role="status" aria-live="polite">Not connected</span>
             <span class="helper-chip" id="helper-status" hidden></span>
@@ -95,6 +99,10 @@
           </div>
         </div>
       </form>
+      </div>
+      <div class="popover-panel tools-mode-menu" id="tools-mode-menu" popover role="dialog" aria-label="Mode for next task">
+        <button id="tools-mode-auto" type="button" aria-pressed="true">Auto in project</button>
+        <button id="tools-mode-read-only" type="button" aria-pressed="false">Read only</button>
       </div>
       <div class="popover-panel context-panel" id="context-panel" popover role="dialog" aria-label="Context usage">
         <div class="popover-head"><span><strong id="context-panel-percent">0%</strong> of model window used</span><span id="context-panel-total"></span></div>
@@ -153,12 +161,13 @@
       <form method="dialog"><button class="icon-button" type="submit" aria-label="Close skills">✕</button></form>
     </header>
     <div class="skills-body">
-      <p class="muted">Local user skills. Previewing a skill does not send it to the model.</p>
+      <p class="muted">Local user skills. A selected skill is sent only with your next task.</p>
       <p id="skills-status" role="status"></p>
       <ul id="skills-list" class="skills-list"></ul>
       <section id="skill-preview" aria-labelledby="skill-preview-title" hidden>
         <h3 id="skill-preview-title"></h3>
         <pre id="skill-preview-text"></pre>
+        <button id="use-skill" type="button">Use for next task</button>
       </section>
     </div>
   </dialog>

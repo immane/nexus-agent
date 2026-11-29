@@ -408,11 +408,18 @@ otherwise it applies to the next new session.
 ## Composer
 
 The composer keeps text entry on top and controls in one row below: the
-project selector (narrow screens only), the tool-mode chip (`Auto in project`
-for development, `Ask first` for strict, `Demo tools`, or `Container`), run
-status, and the helper count on the left; the context meter, model menu,
-Steer (while running), a round stop button, and a round send/queue button on
-the right. The native model `<select>` is kept hidden as the data source.
+project selector (narrow screens only), the tool-mode chip, run status, and the
+helper count on the left; the context meter, model menu, Steer (while running),
+a round stop button, and a round send/queue button on the right. The native
+model `<select>` is kept hidden as the data source.
+
+In development mode the tool-mode chip is a menu with **Auto in project** and
+**Read only**. Read only sends `mode: "read_only"` with the new submission; the
+server's existing runtime check denies mutations, commands, and approval-gated
+tools for that run. Switching the chip affects new submissions only: active
+runs and queued prompts keep the mode recorded when they were submitted, and
+Steer rejects mode changes. Strict, fake, and container wiring keeps its
+static `Ask first`, `Demo tools`, or `Container` label.
 
 The **context meter** shows the latest task request's
 `estimated_input_tokens / context_window_tokens` as a ring and percentage. Its

@@ -139,6 +139,7 @@ impl SlashCommand {
          :m <id>, :model <id>, :model set <id> — select an exact configured model\n\
          :usage — show observed input/output tokens\n\
          :skills [user:<name>] — list local Skills or preview one\n\
+         :skills use user:<name> | :skills clear — select or remove the next task’s Skill\n\
          Ctrl+S, :s, :session — choose a live or saved session\n\
          :session [show|new|list|import|delete <id>|restore <id>|switch <target>|help] — manage sessions\n\
          :q, :quit — leave the TUI\n\
