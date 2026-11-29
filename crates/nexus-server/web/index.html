@@ -62,11 +62,17 @@
     <section class="composer-region" aria-label="Message composer">
       <button class="jump-latest" id="jump-latest" type="button" hidden>Jump to latest ↓</button>
       <div class="prompt-inbox" id="prompt-inbox" aria-label="Queued prompts" hidden></div>
+      <div class="composer-shell">
+        <div class="composer-palette" id="composer-palette" role="listbox" aria-label="Composer suggestions" hidden></div>
       <form class="composer" id="composer">
         <label class="sr-only" for="message">Message</label>
-        <textarea id="message" rows="1" disabled placeholder="Connect to start a task…"></textarea>
+        <input id="attachment-picker" type="file" multiple hidden>
+        <div id="attachment-draft" class="attachment-draft" aria-label="Draft attachments" hidden></div>
+        <textarea id="message" rows="1" disabled aria-controls="composer-palette" aria-autocomplete="list" placeholder="Connect to start a task…"></textarea>
+        <p id="attachment-status" class="attachment-status" role="status" hidden></p>
         <div class="composer-footer">
           <div class="composer-context">
+            <button class="round-button attach-button" id="attach-file" type="button" title="Attach files" aria-label="Attach files" disabled>+</button>
             <span class="composer-project">
               <label class="sr-only" for="project">Project</label>
               <select id="project" disabled aria-label="Project"></select>
@@ -89,6 +95,7 @@
           </div>
         </div>
       </form>
+      </div>
       <div class="popover-panel context-panel" id="context-panel" popover role="dialog" aria-label="Context usage">
         <div class="popover-head"><span><strong id="context-panel-percent">0%</strong> of model window used</span><span id="context-panel-total"></span></div>
         <div class="context-bar" aria-hidden="true"><span id="context-bar-fill"></span><i id="context-bar-trigger"></i></div>
@@ -140,6 +147,7 @@
       </div>
     </footer>
   </dialog>
+  <div id="attachment-tooltip" class="attachment-tooltip" role="tooltip" hidden></div>
   <div id="image-lightbox" class="image-lightbox" hidden tabindex="-1">
     <img id="image-lightbox-image" alt="">
   </div>
@@ -420,7 +428,7 @@
            <details class="editor-advanced" id="model-advanced"><summary>Advanced · token limits and thinking</summary>
           <div class="form-grid">
             <div><label for="model-context-window">Context window <span class="muted">(optional)</span></label><input id="model-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
-            <div><label for="model-max-output">Max output tokens <span class="muted">(optional)</span></label><input id="model-max-output" type="number" min="1" step="1" autocomplete="off" placeholder="8192"></div>
+             <div><label for="model-max-output">Max output tokens <span class="muted">(optional)</span></label><input id="model-max-output" type="number" min="1" step="1" autocomplete="off" placeholder="8192"></div>
           </div>
           <label for="model-task-thinking">Task thinking <span class="muted">(optional override)</span></label>
           <select id="model-task-thinking" aria-describedby="model-thinking-hint">

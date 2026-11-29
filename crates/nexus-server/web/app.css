@@ -2012,6 +2012,57 @@ pre {
   font-size: 11px;
 }
 
+.composer-shell {
+  position: relative;
+  width: min(100%, var(--content-width, 860px));
+  margin: 0 auto;
+}
+
+.composer-palette {
+  position: absolute;
+  z-index: 3;
+  inset-inline: 0;
+  bottom: calc(100% + 4px);
+  max-height: min(25rem, 48vh);
+  max-height: min(25rem, 48dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+  font-size: 0.86rem;
+}
+
+.composer-palette-heading {
+  padding: 7px 10px;
+  color: var(--muted);
+}
+
+.composer-palette-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.composer-palette-option:hover,
+.composer-palette-option[aria-selected="true"] {
+  background: var(--raised);
+}
+
+.composer-palette-hint {
+  color: var(--muted);
+  text-align: end;
+  font-size: 0.78rem;
+}
+
 .composer {
   position: relative;
   width: min(100%, var(--content-width, 860px));
@@ -2024,6 +2075,162 @@ pre {
 
 .composer:focus-within {
   border-color: var(--accent);
+}
+
+.attachment-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 0;
+}
+
+.attachment-draft:not([hidden]) + textarea {
+  min-height: 54px;
+  padding-top: 8px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 0.8rem;
+}
+
+.attachment-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip small,
+.attachment-status {
+  color: var(--muted);
+}
+
+.attachment-chip small {
+  flex: none;
+}
+
+.attachment-tile {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+.attachment-tile .attachment-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.attachment-tile .attachment-preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.attachment-thumbnail {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.attachment-tile .attachment-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.attachment-tile .attachment-remove svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  color: #222;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 35%);
+}
+
+.attachment-tile .attachment-remove:hover svg {
+  background: #eee;
+}
+
+.attachment-tile .attachment-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.attachment-image-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 74%);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.attachment-chip button {
+  padding: 0 4px;
+}
+
+.attachment-tooltip {
+  position: fixed;
+  z-index: 20;
+  max-width: min(22rem, calc(100vw - 16px));
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 24%);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.attachment-tooltip > * {
+  display: block;
+}
+
+.attachment-tooltip > span {
+  color: var(--muted);
+}
+
+.attachment-status {
+  margin: 0 12px 8px;
+  font-size: 0.8rem;
 }
 
 .composer[data-activity="running"]::after {

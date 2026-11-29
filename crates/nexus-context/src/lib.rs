@@ -130,8 +130,17 @@ pub fn is_context_notice(item: &ModelContextItem) -> bool {
 /// publish this estimate as provider-reported usage.
 #[must_use]
 pub fn estimated_input_tokens(request: &ModelRequest) -> u64 {
+    // Providers tokenize decoded images, not their base64 transport. Use a
+    // provisional allowance per image until provider usage can calibrate it.
+    const IMAGE_TOKENS: u64 = 4_096;
+    let mut image_tokens = 0u64;
     let conversation_bytes = request.conversation().iter().fold(0usize, |total, item| {
-        total.saturating_add(item.payload_bytes())
+        if let ModelContextItem::UserImage { text, images } = item {
+            image_tokens = image_tokens.saturating_add(IMAGE_TOKENS * images.len() as u64);
+            total.saturating_add(text.as_ref().map_or(0, |text| text.as_str().len()))
+        } else {
+            total.saturating_add(item.payload_bytes())
+        }
     });
     let tool_bytes = request
         .tool_definitions()
@@ -154,7 +163,9 @@ pub fn estimated_input_tokens(request: &ModelRequest) -> u64 {
         .saturating_add(2)
         .saturating_mul(32)
         .saturating_add(request.tool_definitions().len().saturating_mul(64));
-    (bytes.div_ceil(3) as u64).saturating_add(framing as u64)
+    (bytes.div_ceil(3) as u64)
+        .saturating_add(framing as u64)
+        .saturating_add(image_tokens)
 }
 
 /// Run/model-local calibration from per-invocation provider usage. It is not a

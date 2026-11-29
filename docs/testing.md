@@ -269,6 +269,36 @@ Control-Command-F, Command-M, Command-W and Command-Q. Closing the window
 should leave the service and status-bar menu running; **Open Nexus** should
 restore the application menus when reopening the window.
 
+With a local mock provider and an isolated session store, select a small UTF-8
+file with **+** and paste another with Command-V if WebKit exposes it as a
+clipboard file. If a Finder copy exposes no file, use the picker; plain text
+paste must still work. Check that removing a file does not upload it. Confirm
+that Send and Steer deliver the file text only when the prompt is delivered,
+that a queued file appears in the follow-up rather than the active request, and
+that saved history retains the accepted text. Try a non-UTF-8 file and confirm
+the error leaves the draft editable. Synthetic browser paste events exercise
+the Web handler but do not verify Finder's native clipboard behavior.
+
+In the packaged macOS app, copy a small area with Control-Shift-Command-4
+and paste it into the composer with Command-V. Check that a thumbnail appears.
+In Finder, copy a small UTF-8 file and paste it into the composer; check that
+it appears by name and that the file path was not inserted as text. Then use
+**+** to select a PNG or JPEG under 10 MiB in the system file picker. Confirm
+that cancelling the picker leaves the draft unchanged, and that Send delivers
+the selected image as native image content to the local mock.
+Repeat with a PNG over 10 MiB: the mock should receive a smaller JPEG, and
+the original file should remain unchanged. Verify a later turn does not resend
+image bytes if the uploaded attachment was over 192 KiB.
+Select several images and text files at once. Remove one image from the draft
+and check that the remaining images reach the mock as ordered native parts in
+one user message, with the text files included as reference text.
+
+For image recovery, have the local mock reject an image request with HTTP 400.
+**Edit without image** should restore the original text without submitting it.
+An existing unsent draft must not be overwritten. After restarting the server
+and restoring that session, confirm the transcript still records the attachment
+while the next model request does not include the unacknowledged image.
+
 ## Measuring slowness
 
 Separate compilation, test discovery, and test execution. A nextest test summary

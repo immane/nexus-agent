@@ -102,6 +102,11 @@ const dom = {
   composer: document.querySelector('#composer'),
   promptInbox: document.querySelector('#prompt-inbox'),
   steerRun: document.querySelector('#steer-run'),
+  attachFile: document.querySelector('#attach-file'),
+  attachmentPicker: document.querySelector('#attachment-picker'),
+  attachmentDraft: document.querySelector('#attachment-draft'),
+  attachmentStatus: document.querySelector('#attachment-status'),
+  attachmentTooltip: document.querySelector('#attachment-tooltip'),
   sideQuestion: document.querySelector('#side-question'),
   sideQuestionAnswer: document.querySelector('#side-question-answer'),
   sideQuestionUsage: document.querySelector('#side-question-usage'),
@@ -1801,7 +1806,7 @@ async function loadSessionHistory(id) {
   dom.welcome.hidden = !dom.conversation.hidden;
   state.pinned = true;
   scrollToBottomSoon();
-  if (active) startDisplayingRun(active.run, active.input);
+  if (active) startDisplayingRun(active.run, active.input, inboxImageRetry(active));
   more.addEventListener('click', async () => {
     more.disabled = true;
     try {
@@ -1970,6 +1975,7 @@ function renderHistoryItems(items) {
 async function openSavedSession(id) {
   if (!state.connected || !id || state.active || state.submitting || state.connecting || state.historyLoading) return;
   if (state.session === id) return;
+  if (state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
@@ -2008,6 +2014,7 @@ async function openSavedSession(id) {
     stopStream();
     resetRunState();
     state.session = reply?.session || id;
+    if (state.attachmentDraft?.length) clearDraftAttachments();
     state.sessionProvider = body.provider || null;
     state.sessionModel = body.model || null;
     state.sessionProjectId = project?.id || null;
@@ -2058,8 +2065,12 @@ function updateControls() {
   dom.newSession.disabled = !canNewSession;
   dom.newSessionMobile.disabled = !canNewSession;
   dom.message.disabled = !connected || blocked || state.historyLoading;
+  if (dom.attachFile) {
+    dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
+  }
   dom.send.disabled = !connected || state.submitting || state.connecting || state.historyLoading
-    || blocked || (!state.session && !state.selection) || !dom.message.value.trim();
+    || blocked || (!state.session && !state.selection)
+    || (!dom.message.value.trim() && !state.attachmentDraft?.length);
   const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
   dom.send.setAttribute('aria-label', sendLabel);
   dom.send.title = state.active ? 'Queue for after the current run' : sendLabel;
@@ -2094,7 +2105,7 @@ function updateControls() {
       ? 'Resolve the previous submission first…'
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
-        : 'Message or describe a task · /btw asks a side question';
+        : 'Message or run a task · / commands · @ project files';
   const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading;
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -2119,6 +2130,7 @@ function updateControls() {
 }
 
 function resetRunState() {
+  state.imageRetry = null;
   state.run = null;
   state.active = false;
   state.cancelling = false;
@@ -2166,8 +2178,11 @@ function startNewSession({ force = false } = {}) {
     );
     return;
   }
-  if (!force && dom.conversation.childElementCount > 0) {
-    if (!window.confirm('Start a new session? The current session remains available in saved history.')) return;
+  if (!force && (dom.conversation.childElementCount > 0 || state.attachmentDraft?.length)) {
+    const question = state.attachmentDraft?.length
+      ? 'Start a new session and discard unsent attachments?'
+      : 'Start a new session? The current session remains available in saved history.';
+    if (!window.confirm(question)) return;
   }
   flushText();
   stopStream();
@@ -2195,6 +2210,7 @@ function startNewSession({ force = false } = {}) {
   state.pinned = true;
   updateJumpLatest();
   dom.message.value = '';
+  if (state.attachmentDraft?.length) clearDraftAttachments();
   updateSessionDisplay();
   renderSidebarTree();
   updateControls();
@@ -2336,7 +2352,7 @@ async function refreshPromptInbox(session = state.session, { adopt = false, foll
           : previous === null ? recent.find(item => item.run === inbox.active_run)
             : recent.find(item => item.kind === 'child-completion' && item.parent_run === previous);
         if (next) {
-          startDisplayingRun(next.run, next.input);
+          startDisplayingRun(next.run, next.input, inboxImageRetry(next));
           if (next.kind === 'child-completion') renderChildCompletion(next);
           return;
         }
@@ -2355,7 +2371,11 @@ async function refreshPromptInbox(session = state.session, { adopt = false, foll
   }
 }
 
-function startDisplayingRun(run, text) {
+function inboxImageRetry(item) {
+  return typeof item.image_prompt === 'string' ? { text: item.image_prompt, files: [] } : null;
+}
+
+function startDisplayingRun(run, text, imageRetry = null) {
   stopStream();
   resetRunState();
   if (typeof text === 'string') {
@@ -2363,6 +2383,7 @@ function startDisplayingRun(run, text) {
     appendUserMessage(text);
   }
   state.run = run;
+  state.imageRetry = imageRetry;
   state.active = true;
   updateSessionDisplay();
   setRunStatus('Starting…', 'busy');
@@ -2415,9 +2436,20 @@ async function askSideQuestion(draft, question) {
 async function sendMessage({ steer = false } = {}) {
   const draft = dom.message.value;
   const text = draft.trim();
-  if (!text || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
+  const files = state.attachmentDraft || [];
+  if ((!text && !files.length) || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  const imageFiles = files.filter((file) => imageMime(file));
+  const textFiles = files.filter((file) => !imageMime(file));
+  if (imageFiles.length && steer) {
+    setAttachmentStatus('Use Send or Queue for images; Steer only accepts text.');
+    return;
+  }
   if (/^\/btw(?:\s|$)/.test(text)) {
+    if (files.length) {
+      setAttachmentStatus('Side questions do not accept attachments. Remove them or send a regular message.');
+      return;
+    }
     await askSideQuestion(draft, text.slice(4).trim());
     return;
   }
@@ -2435,11 +2467,28 @@ async function sendMessage({ steer = false } = {}) {
       body: { input: text, delivery: steer ? 'steer' : 'queue', submission_id: crypto.randomUUID(),
         ...(steer ? { run: state.run } : {}) },
     };
+    let upload;
+    if (files.length) {
+      if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
+      const payload = await readDraftAttachments(textFiles);
+      state.attachmentDraftId ||= crypto.randomUUID();
+      upload = { id: state.attachmentDraftId, files: payload };
+      if (imageFiles.length) {
+        upload.images = await readDraftImages(imageFiles);
+      }
+      options.body.attachment_id = upload.id;
+    }
+    const submit = async () => {
+      if (upload) {
+        await api(`/sessions/${encodeURIComponent(state.session)}/attachments`, { method: 'POST', body: upload });
+      }
+      submittingRun = true;
+      return api(path, options);
+    };
     if (!state.active) setRunStatus('Starting run…', 'busy');
-    submittingRun = true;
     let reply;
     try {
-      reply = await api(path, options);
+      reply = await submit();
     } catch (error) {
       if (steer || state.active || !(error instanceof ApiError)
           || error.status !== 404 || error.message !== 'unknown session') throw error;
@@ -2453,11 +2502,11 @@ async function sendMessage({ steer = false } = {}) {
         throw new ApiError(0, 'Could not restore the session. Check the server connection and try again.');
       }
       setRunStatus('Starting run…', 'busy');
-      submittingRun = true;
-      reply = await api(path, options);
+      reply = await submit();
     }
     if (reply?.reply === 'queued' || reply?.reply === 'steering') {
       if (dom.message.value === draft) dom.message.value = '';
+      if (files.length) clearDraftAttachments();
       await refreshPromptInbox(state.session, { adopt: !state.active });
       return;
     }
@@ -2466,7 +2515,11 @@ async function sendMessage({ steer = false } = {}) {
     }
 
     if (dom.message.value === draft) dom.message.value = '';
-    startDisplayingRun(reply.run, text);
+    if (files.length) clearDraftAttachments();
+    const display = files.length ? [text, `Attached: ${files.map((file) => file.name).join(', ')}`].filter(Boolean).join('\n\n') : text;
+    startDisplayingRun(reply.run, display, imageFiles.length ? {
+      text: draft, files: textFiles,
+    } : null);
   } catch (error) {
     if (error instanceof ApiError) {
       addNotice('error', `Request failed: ${error.message}`, null);
@@ -2482,8 +2535,8 @@ async function sendMessage({ steer = false } = {}) {
       );
       setRunStatus('Submission outcome unknown', 'error');
     } else {
-      addNotice('error', 'Could not create a session. Check the server connection.', null);
-      setRunStatus('Session creation failed', 'error');
+      addNotice('error', files.length ? 'Could not stage attachments. The draft is still available.' : 'Could not create a session. Check the server connection.', null);
+      setRunStatus(files.length ? 'Attachment staging failed' : 'Session creation failed', 'error');
     }
   } finally {
     state.submitting = false;
@@ -2923,10 +2976,10 @@ function imagePreviewSource(source) {
 
 let imageLightboxReturnFocus = null;
 
-function enlargeImage(source) {
+function enlargeImage(source, returnFocus = source) {
   const preview = imagePreviewSource(source);
   if (!preview || !dom.imageLightbox || !dom.imageLightboxImage) return false;
-  imageLightboxReturnFocus = source?.focus ? source : null;
+  imageLightboxReturnFocus = returnFocus?.focus ? returnFocus : null;
   dom.imageLightboxImage.src = preview.src;
   dom.imageLightboxImage.alt = preview.alt;
   dom.imageLightbox.hidden = false;
@@ -4814,6 +4867,7 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   const outcome = selectedOutcome(detail.outcome);
   setRunStatus(outcome, outcomeTone(detail.outcome));
   appendRunSummary(detail, fromSnapshot);
+  state.imageRetry = null;
   renderHelperStatus();
   updateSessionDisplay();
   updateControls();
@@ -4869,6 +4923,27 @@ function appendRunSummary(detail, fromSnapshot) {
       errorBlock.append(node('pre', '', message));
     }
     card.append(errorBlock);
+  }
+  if ((state.imageRetry?.text.trim() || state.imageRetry?.files.length)
+      && detail.outcome === 'failed' && detail.error?.category === 'InvalidInput') {
+    const { text, files } = state.imageRetry;
+    const session = state.session;
+    const edit = node('button', '', 'Edit without image');
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      if (state.session !== session || state.active || state.submitting || state.inFlightUnknown) return;
+      if (dom.message.value || state.attachmentDraft?.length) {
+        setAttachmentStatus('Clear your current draft before restoring the failed message.');
+        return;
+      }
+      dom.message.value = text;
+      clearDraftAttachments();
+      if (files.length) addDraftAttachments(files);
+      setAttachmentStatus('Image removed. Review the draft before sending again.');
+      dom.message.focus();
+      updateControls();
+    });
+    actions.append(edit);
   }
   if (fromSnapshot) {
     card.append(node('div', 'run-detail', 'The terminal event was not received; the final state comes from the server snapshot.'));
@@ -6366,10 +6441,14 @@ dom.settings.addEventListener('close', () => {
 });
 
 dom.imageLightbox?.addEventListener('click', closeImageLightbox);
+window.addEventListener('resize', () => hideAttachmentTooltip());
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && dom.imageLightbox && !dom.imageLightbox.hidden) {
+  if (event.key !== 'Escape') return;
+  if (dom.imageLightbox && !dom.imageLightbox.hidden) {
     event.preventDefault();
     closeImageLightbox();
+  } else {
+    hideAttachmentTooltip();
   }
 });
 dom.conversation.addEventListener('click', (event) => {
@@ -6716,9 +6795,473 @@ dom.modelForm.addEventListener('submit', async (event) => {
   }
 });
 
-dom.message.addEventListener('input', updateControls);
+/* Composer palette */
+const composerPalette = document.querySelector('#composer-palette');
+const composerMenu = { generation: 0, timer: 0, token: null, directory: '', project: '', rows: [], selected: 0 };
+
+const MAX_ATTACHMENT_BYTES = 24 * 1024;
+const MAX_DRAFT_ATTACHMENTS = 4;
+const MAX_DRAFT_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_DRAFT_IMAGES = 4;
+const MAX_DRAFT_IMAGE_BATCH_BYTES = 20 * 1024 * 1024;
+const COMPRESSED_IMAGE_EDGE = 2048;
+let draftImageURLs = [];
+
+function imageMime(file) {
+  if (file.type === 'image/png' || file.type === 'image/jpeg') return file.type;
+  if (/\.png$/i.test(file.name)) return 'image/png';
+  if (/\.jpe?g$/i.test(file.name)) return 'image/jpeg';
+  return '';
+}
+
+function setAttachmentStatus(message) {
+  dom.attachmentStatus.textContent = message;
+  dom.attachmentStatus.hidden = !message;
+}
+
+let attachmentTooltipOwner = null;
+
+function hideAttachmentTooltip(owner = attachmentTooltipOwner) {
+  if (attachmentTooltipOwner !== owner) return;
+  attachmentTooltipOwner = null;
+  dom.attachmentTooltip.hidden = true;
+}
+
+function attachmentFileSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function showAttachmentTooltip(owner, file, thumbnail, compress) {
+  if (!dom.imageLightbox.hidden) return;
+  const tooltip = dom.attachmentTooltip;
+  const dimensions = thumbnail?.naturalWidth ? `${thumbnail.naturalWidth} × ${thumbnail.naturalHeight} px` : '';
+  const metadata = [dimensions, attachmentFileSize(file.size), compress && 'JPEG on send'].filter(Boolean);
+  tooltip.replaceChildren(node('strong', '', file.name), node('span', '', metadata.join(' · ')));
+  tooltip.hidden = false;
+  attachmentTooltipOwner = owner;
+  const anchor = owner.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - tooltip.offsetWidth - margin));
+  const above = anchor.top - tooltip.offsetHeight - margin;
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${above >= margin ? above : Math.min(anchor.bottom + margin, window.innerHeight - tooltip.offsetHeight - margin)}px`;
+}
+
+function attachmentRemoveIcon() {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(namespace, 'svg');
+  icon.setAttribute('viewBox', '0 0 20 20');
+  const cross = document.createElementNS(namespace, 'path');
+  cross.setAttribute('d', 'M7 7l6 6m0-6-6 6');
+  cross.setAttribute('fill', 'none');
+  cross.setAttribute('stroke', 'currentColor');
+  cross.setAttribute('stroke-width', '1.5');
+  cross.setAttribute('stroke-linecap', 'round');
+  icon.append(cross);
+  return icon;
+}
+
+function renderDraftAttachments() {
+  const files = state.attachmentDraft || [];
+  hideAttachmentTooltip();
+  dom.attachmentDraft.replaceChildren();
+  for (const url of draftImageURLs) URL.revokeObjectURL(url);
+  draftImageURLs = [];
+  dom.attachmentDraft.hidden = !files.length;
+  for (const [index, file] of files.entries()) {
+    const isImage = Boolean(imageMime(file));
+    const chip = node('span', isImage ? 'attachment-tile' : 'attachment-chip');
+    const compress = isImage && file.size > MAX_DRAFT_IMAGE_BYTES;
+    let thumbnail;
+    if (isImage) {
+      const preview = node('button', 'attachment-preview');
+      preview.type = 'button';
+      preview.setAttribute('aria-label', `Enlarge ${file.name}`);
+      preview.setAttribute('aria-describedby', 'attachment-tooltip');
+      thumbnail = node('img', 'attachment-thumbnail');
+      thumbnail.alt = file.name;
+      thumbnail.src = URL.createObjectURL(file);
+      draftImageURLs.push(thumbnail.src);
+      thumbnail.addEventListener('load', () => {
+        if (attachmentTooltipOwner === chip) showAttachmentTooltip(chip, file, thumbnail, compress);
+      });
+      preview.append(thumbnail);
+      preview.addEventListener('click', () => {
+        hideAttachmentTooltip(chip);
+        enlargeImage(thumbnail, preview);
+      });
+      chip.append(preview);
+      if (compress) {
+        const badge = node('small', 'attachment-image-badge', 'JPEG');
+        badge.setAttribute('aria-label', 'JPEG on send');
+        chip.append(badge);
+      }
+    } else {
+      chip.append(node('span', '', file.name), node('small', '', attachmentFileSize(file.size)));
+    }
+    const showTooltip = () => showAttachmentTooltip(chip, file, thumbnail, compress);
+    chip.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') showTooltip(); });
+    chip.addEventListener('pointerleave', () => hideAttachmentTooltip(chip));
+    chip.addEventListener('focusin', showTooltip);
+    chip.addEventListener('focusout', event => {
+      if (!chip.contains(event.relatedTarget)) hideAttachmentTooltip(chip);
+    });
+    const remove = node('button', 'attachment-remove');
+    const icon = isImage ? attachmentRemoveIcon() : node('span', '', '×');
+    icon.setAttribute('aria-hidden', 'true');
+    remove.append(icon);
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${file.name}`);
+    remove.addEventListener('click', () => {
+      if (state.submitting || state.inFlightUnknown) return;
+      state.attachmentDraft = files.filter((_, i) => i !== index);
+      state.attachmentDraftId = null;
+      setAttachmentStatus('');
+      renderDraftAttachments();
+      updateControls();
+      dom.message.focus();
+    });
+    chip.append(remove);
+    dom.attachmentDraft.append(chip);
+  }
+}
+
+function clearDraftAttachments() {
+  state.attachmentDraft = [];
+  state.attachmentDraftId = null;
+  setAttachmentStatus('');
+  renderDraftAttachments();
+}
+
+function addDraftAttachments(files) {
+  if (dom.attachFile.disabled) {
+    setAttachmentStatus('Select a configured model before attaching files.');
+    return;
+  }
+  const next = [...(state.attachmentDraft || [])];
+  const textFiles = next.filter((file) => !imageMime(file));
+  let bytes = textFiles.reduce((size, file) => size + file.size, 0);
+  let textCount = textFiles.length;
+  let imageCount = next.length - textCount;
+  let message = '';
+  for (const file of files) {
+    if (imageMime(file)) {
+      if (imageCount >= MAX_DRAFT_IMAGES || !file.size) message = 'Attach up to four non-empty PNG or JPEG images.';
+      else { imageCount += 1; next.push(file); }
+      continue;
+    }
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
+      message = 'Only PNG and JPEG images are supported.';
+      continue;
+    }
+    if (!file.size || textCount >= MAX_DRAFT_ATTACHMENTS || bytes + file.size > MAX_ATTACHMENT_BYTES) {
+      message = 'Attach up to four non-empty text files, 24 KiB total.';
+      continue;
+    }
+    bytes += file.size;
+    textCount += 1;
+    next.push(file);
+  }
+  if (next.length !== (state.attachmentDraft?.length || 0)) {
+    state.attachmentDraft = next;
+    state.attachmentDraftId = null;
+  }
+  setAttachmentStatus(message);
+  renderDraftAttachments();
+  updateControls();
+}
+
+function pastedFiles(clipboard) {
+  const files = [...(clipboard?.files || [])];
+  if (files.length) return files;
+  return [...(clipboard?.items || [])].filter((item) => item.kind === 'file')
+    .map((item) => item.getAsFile()).filter(Boolean);
+}
+
+async function readDraftAttachments(files) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const attached = [];
+  for (const file of files) {
+    let text;
+    try {
+      text = decoder.decode(await file.arrayBuffer());
+    } catch {
+      throw new ApiError(400, `${file.name} could not be read as UTF-8 text.`);
+    }
+    if (!text || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) {
+      throw new ApiError(400, `${file.name} is not a supported plain-text file.`);
+    }
+    attached.push({ name: file.name, text });
+  }
+  return attached;
+}
+
+function fitImage(width, height, edge) {
+  const scale = Math.min(1, edge / Math.max(width, height));
+  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+}
+
+async function compressDraftImage(file) {
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
+  try {
+    image.src = url;
+    await image.decode();
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('Empty image');
+    const context = canvas.getContext('2d', { alpha: false });
+    for (const [edge, quality] of [[COMPRESSED_IMAGE_EDGE, 0.85], [1536, 0.75], [1024, 0.65]]) {
+      const [width, height] = fitImage(image.naturalWidth, image.naturalHeight, edge);
+      canvas.width = width;
+      canvas.height = height;
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob?.type === 'image/jpeg' && blob.size && blob.size <= MAX_DRAFT_IMAGE_BYTES) return blob;
+    }
+  } catch {
+    // Leave the original file in the draft if the browser cannot decode it.
+  } finally {
+    canvas.width = canvas.height = 0;
+    URL.revokeObjectURL(url);
+  }
+  throw new ApiError(400, 'Could not compress this image to JPEG. Try a different image.');
+}
+
+async function readDraftImage(file) {
+  const compressed = file.size > MAX_DRAFT_IMAGE_BYTES;
+  const data = compressed ? await compressDraftImage(file) : file;
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const base64 = typeof reader.result === 'string' && reader.result.split(',')[1];
+      if (!base64) { reject(new ApiError(400, 'The image could not be read.')); return; }
+      resolve({ mime: compressed ? 'image/jpeg' : imageMime(file), base64 });
+    };
+    reader.onerror = () => reject(new ApiError(400, 'The image could not be read.'));
+    reader.readAsDataURL(data);
+  });
+}
+
+async function readDraftImages(files) {
+  const images = [];
+  let bytes = 0;
+  try {
+    for (const file of files) {
+      if (file.size > MAX_DRAFT_IMAGE_BYTES) setAttachmentStatus(`Compressing ${file.name} to JPEG…`);
+      const image = await readDraftImage(file);
+      const padding = image.base64.endsWith('==') ? 2 : image.base64.endsWith('=') ? 1 : 0;
+      bytes += image.base64.length / 4 * 3 - padding;
+      if (bytes > MAX_DRAFT_IMAGE_BATCH_BYTES) {
+        throw new ApiError(400, 'Images must total no more than 20 MiB after compression. Remove an image and try again.');
+      }
+      images.push(image);
+    }
+    return images;
+  } finally {
+    setAttachmentStatus('');
+  }
+}
+
+function composerToken(text, start, end) {
+  if (start !== end) return null;
+  const prefix = text.slice(0, start);
+  const command = /^\s*\/([\w-]*)$/.exec(prefix);
+  if (command && !text.slice(end).trim()) {
+    return { kind: '/', start: prefix.lastIndexOf('/'), end, query: command[1] };
+  }
+  const reference = /(?:^|\s)@([^\s@]*)$/.exec(prefix);
+  if (!reference || (text[end] && !/\s/.test(text[end]))) return null;
+  const path = reference[1];
+  const slash = path.lastIndexOf('/');
+  return { kind: '@', start: start - path.length - 1, end,
+    directory: slash < 0 ? '' : path.slice(0, slash), query: path.slice(slash + 1) };
+}
+
+function closeComposerMenu() {
+  composerMenu.generation += 1;
+  clearTimeout(composerMenu.timer);
+  Object.assign(composerMenu, { token: null, directory: '', project: '', rows: [], selected: 0 });
+  composerPalette.hidden = true;
+  dom.message.removeAttribute('aria-activedescendant');
+}
+
+function selectComposerOption(index) {
+  const count = composerMenu.rows.length;
+  if (!count) return;
+  composerMenu.selected = (index + count) % count;
+  for (const [i, option] of [...composerPalette.querySelectorAll('[role="option"]')].entries()) {
+    option.setAttribute('aria-selected', String(i === composerMenu.selected));
+    if (i === composerMenu.selected) {
+      dom.message.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    }
+  }
+}
+
+function showComposerOptions(label, rows, empty) {
+  composerMenu.rows = rows;
+  composerPalette.replaceChildren();
+  let group = rows[0]?.group ? '' : label;
+  if (group) composerPalette.append(node('div', 'composer-palette-heading', group));
+  for (const [i, row] of rows.entries()) {
+    if (row.group && group !== row.group) {
+      group = row.group;
+      composerPalette.append(node('div', 'composer-palette-heading', group));
+    }
+    const option = node('div', 'composer-palette-option');
+    option.id = `composer-option-${i}`;
+    option.setAttribute('role', 'option');
+    option.append(node('span', '', row.label));
+    if (row.hint) option.append(node('span', 'composer-palette-hint', row.hint));
+    option.addEventListener('click', () => acceptComposerOption(i));
+    composerPalette.append(option);
+  }
+  composerPalette.hidden = false;
+  dom.message.removeAttribute('aria-activedescendant');
+  if (rows.length) selectComposerOption(0);
+  else composerPalette.append(node('div', 'composer-palette-heading', empty));
+}
+
+function refreshComposerMenu({ immediate = false } = {}) {
+  const field = dom.message;
+  const token = composerToken(field.value, field.selectionStart, field.selectionEnd);
+  if (!token || field.disabled) {
+    closeComposerMenu();
+    return;
+  }
+  clearTimeout(composerMenu.timer);
+  const generation = ++composerMenu.generation;
+  const previous = composerMenu.token;
+  composerMenu.token = token;
+  if (token.kind === '/') {
+    composerMenu.directory = '';
+    const commands = [
+      ['attach', 'File', 'Attach a text file or supported image', () => dom.attachFile.click(), !dom.attachFile.disabled],
+      ['new', 'New session', 'Start a new conversation', () => dom.newSession.click(), !dom.newSession.disabled],
+      ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
+      ['settings', 'Settings', 'Open Nexus settings', () => dom.openSettings.click(), true],
+      ['btw', 'Side question', 'Ask separately without changing this conversation', null, true],
+    ];
+    const rows = commands.filter(([name, label, , , enabled]) => enabled &&
+      `${name} ${label}`.toLowerCase().includes(token.query.toLowerCase()))
+      .map(([name, label, hint, action]) => ({
+        label: `/${name} · ${label}`, hint, action, name, group: name === 'attach' ? 'Add' : 'Commands',
+      }));
+    showComposerOptions('Commands', rows, 'No matching commands');
+    return;
+  }
+  const project = state.session ? state.sessionProjectId : state.projectSelection?.id;
+  if (composerMenu.project !== project || previous?.start !== token.start || previous?.kind !== '@') {
+    composerMenu.directory = '';
+  }
+  composerMenu.project = project;
+  const directory = token.directory || composerMenu.directory;
+  const label = directory ? `Files & folders · ${directory}/` : 'Files & folders';
+  if (!state.projects?.enabled || !project) {
+    showComposerOptions(label, [], 'Choose a local project to browse its files.');
+    return;
+  }
+  const up = directory ? [{ label: '../', hint: 'Parent folder', directory: true,
+    path: directory.split('/').slice(0, -1).join('/') }] : [];
+  const load = async () => {
+    try {
+      const result = await api(`/projects/${encodeURIComponent(project)}/files`, {
+        method: 'POST', body: { directory, query: token.query },
+      });
+      if (generation !== composerMenu.generation) return;
+      const currentProject = state.session ? state.sessionProjectId : state.projectSelection?.id;
+      if (currentProject !== project) { closeComposerMenu(); return; }
+      const entries = result.items.map(({ name, directory: folder }) => ({
+        label: folder ? `${name}/` : name,
+        hint: folder ? 'Browse folder · Tab ›' : '',
+        directory: folder,
+        path: directory ? `${directory}/${name}` : name,
+      }));
+      showComposerOptions(label, [...entries, ...up], 'No matching files or folders');
+    } catch {
+      if (generation === composerMenu.generation) showComposerOptions(label, up, 'Could not browse this directory.');
+    }
+  };
+  showComposerOptions(label, up, 'Looking up files…');
+  if (immediate) void load();
+  else composerMenu.timer = setTimeout(load, 100);
+}
+
+function acceptComposerOption(index) {
+  const token = composerMenu.token;
+  const row = composerMenu.rows[index];
+  if (!token || !row) return;
+  const field = dom.message;
+  if (field.selectionStart !== token.end || field.selectionEnd !== token.end) {
+    closeComposerMenu();
+    return;
+  }
+  if (token.kind === '@' && row.directory) {
+    composerMenu.directory = row.path;
+    field.setRangeText('@', token.start, token.end, 'end');
+    refreshComposerMenu({ immediate: true });
+    return;
+  }
+  const reference = token.kind === '@'
+    ? `@${/[\s"\\@]/.test(row.path) ? JSON.stringify(row.path) : row.path} `
+    : row.action ? '' : `/${row.name} `;
+  field.setRangeText(reference, token.start, token.end, 'end');
+  closeComposerMenu();
+  updateControls();
+  row.action?.();
+}
+
+composerPalette.addEventListener('mousedown', (event) => {
+  if (event.target.closest('[role="option"]')) event.preventDefault();
+});
+dom.attachFile.addEventListener('click', () => dom.attachmentPicker.click());
+dom.attachmentPicker.addEventListener('change', () => {
+  addDraftAttachments(dom.attachmentPicker.files);
+  dom.attachmentPicker.value = '';
+});
+dom.message.addEventListener('paste', (event) => {
+  const files = pastedFiles(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  addDraftAttachments(files);
+});
+dom.message.addEventListener('blur', closeComposerMenu);
+dom.message.addEventListener('click', () => refreshComposerMenu());
+dom.message.addEventListener('compositionstart', closeComposerMenu);
+dom.message.addEventListener('compositionend', () => refreshComposerMenu());
+dom.message.addEventListener('input', (event) => {
+  updateControls();
+  if (!event.isComposing) refreshComposerMenu();
+});
 dom.message.addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (!composerPalette.hidden) {
+    const row = composerMenu.rows[composerMenu.selected];
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) closeComposerMenu();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      selectComposerOption(composerMenu.selected + (event.key === 'ArrowDown' ? 1 : -1));
+      return;
+    }
+    if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)
+      || (event.key === 'Tab' && !event.shiftKey && row?.directory)) {
+      event.preventDefault();
+      if (event.key === 'Escape') closeComposerMenu();
+      else acceptComposerOption(composerMenu.selected);
+      return;
+    }
+    if (event.key === 'Backspace' && composerMenu.directory && !composerMenu.token.query) {
+      event.preventDefault();
+      composerMenu.directory = composerMenu.directory.split('/').slice(0, -1).join('/');
+      refreshComposerMenu({ immediate: true });
+      return;
+    }
+  }
+  if (event.key !== 'Enter' || event.shiftKey) return;
   event.preventDefault();
   dom.composer.requestSubmit();
 });

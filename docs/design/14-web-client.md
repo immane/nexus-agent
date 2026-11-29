@@ -496,6 +496,38 @@ A network failure after a submit request may mean the server accepted a run; the
 UI says the outcome is unknown and does not silently submit again. Starting a
 new session never claims to cancel work that may still be executing.
 
+### Composer attachments
+
+The composer can stage files from the file picker or a clipboard that exposes
+real `File` objects. Nothing is transferred before Send or Steer. The
+authenticated `POST /sessions/{id}/attachments` takes
+`{"id":"<client batch id>","files":[{"name":"notes.txt","text":"…"}]}`. It
+accepts at most four UTF-8 text files and 24 KiB of file text per batch. An
+optional `images: [{"mime":"image/png","base64":"…"}]` carries up to four
+PNGs or JPEGs for a configured model, at most 10 MiB per image and 20 MiB
+combined. The browser sends images up to 10 MiB unchanged and converts larger
+images to JPEG with a longest edge at most 2048 pixels before upload. The
+server also accepts the previous single-image `image` field. Only the
+attachment route has a larger HTTP body
+allowance for the bounded wire encoding. Repeating a batch ID with identical
+files is safe; using it for different files is rejected. Draft batches are
+session-local, expire after ten minutes, and are not saved as files.
+
+An optional `attachment_id` on `POST /sessions/{id}/runs` resolves the staged
+files into labeled reference text before admission. The inbox bounds total
+queued image bytes separately from queued text. Images use native provider
+parts. Up to 192 KiB of image data per prompt can be retained for later turns.
+Additional attachments have a separate, bounded image wire budget for the
+current run. Their text and attachment markers are retained, but those image
+bytes are not archived or replayed.
+History never returns image bytes.
+Chat Completions, OpenAI Responses, and Anthropic Messages encode images
+without a per-model opt-in. The upstream service may reject or ignore an image;
+Nexus does not retry by removing the attachment. Image prompts use Send or
+Queue, not Steer. Binary documents are not supported.
+Single-image records remain readable by builds that support single images.
+Older builds cannot read a store containing newer multi-image records.
+
 ## Known limits
 
 - Saved history is available only when the server starts with
@@ -507,7 +539,7 @@ new session never claims to cancel work that may still be executing.
 - Retained event queues are bounded; saturated or evicted content is reported
   as incomplete, never reconstructed.
 - Projects require local real tools. Container-mode per-project roots are not
-  implemented, and the client does not browse a project's files.
+  implemented. Local `@` completion browses relative names, not file contents.
 - A project cannot be removed while a retained session still references it;
   sessions may remain for the idle-cleanup window after a run finishes.
 - Stored project roots are revalidated at startup; a missing directory prevents

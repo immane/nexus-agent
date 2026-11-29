@@ -245,6 +245,7 @@ pub struct Session {
     last_activity: Mutex<Instant>,
     last_run: Mutex<Option<RunId>>,
     inbox: Mutex<PromptInbox>,
+    attachments: Mutex<crate::attachments::DraftAttachments>,
 }
 
 const MAX_WAITING_PROMPTS: usize = 16;
@@ -278,9 +279,7 @@ enum InboxInput {
 }
 
 impl InboxInput {
-    fn bytes(&self) -> usize {
-        // Waiting-room capacity bounds the queued text, matching the original
-        // user-only accounting. Receipt accounting remains separate.
+    fn text_bytes(&self) -> usize {
         match self {
             Self::User(command) => command.input.len(),
             Self::Child(result) => {
@@ -289,9 +288,30 @@ impl InboxInput {
         }
     }
 
+    fn image_bytes(&self) -> usize {
+        match self {
+            Self::User(command) => command
+                .images
+                .iter()
+                .map(|image| image.base64().len())
+                .sum(),
+            Self::Child(_) => 0,
+        }
+    }
+
     fn json(&self, id: &RequestId) -> Value {
         match self {
-            Self::User(command) => serde_json::json!({"id": id.as_str(), "input": command.input}),
+            Self::User(command) => {
+                let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
+                if !command.images.is_empty() {
+                    value["input"] = Value::String(format!(
+                        "{}\n[Image attachments: {}]",
+                        command.input,
+                        command.images.len()
+                    ));
+                }
+                value
+            }
             // The bounded result text lets the Web client show what an
             // adopted follow-up run is about; it is the same untrusted text
             // saved history already returns.
@@ -328,7 +348,7 @@ impl PromptReceiptState {
     fn bytes(&self) -> usize {
         match self {
             Self::Removed => 0,
-            Self::Started { input, .. } => input.bytes(),
+            Self::Started { input, .. } => input.text_bytes() + input.image_bytes(),
             Self::Steered { command, .. } => command.input.len() + command.profile.len(),
         }
     }
@@ -358,7 +378,9 @@ impl PromptInbox {
         target: Option<&RunId>,
     ) -> Option<Response> {
         let same_input = |previous: &SubmitCommand| {
-            previous.input == command.input && previous.profile == command.profile
+            previous.input == command.input
+                && previous.profile == command.profile
+                && previous.images == command.images
         };
         if let Some(entry) = self.waiting.iter().find(|entry| &entry.id == id) {
             return Some(
@@ -422,13 +444,30 @@ impl PromptInbox {
     }
 
     fn has_room(&self, input_bytes: usize) -> bool {
-        let bytes: usize = self.waiting.iter().map(|entry| entry.input.bytes()).sum();
+        let bytes: usize = self
+            .waiting
+            .iter()
+            .map(|entry| entry.input.text_bytes())
+            .sum();
         self.waiting.len() < MAX_WAITING_PROMPTS && bytes + input_bytes <= MAX_WAITING_PROMPT_BYTES
     }
 
     fn push(&mut self, id: RequestId, command: SubmitCommand) -> Response {
         let input = InboxInput::User(command);
-        if !self.has_room(input.bytes()) {
+        let pending_images: usize = self
+            .waiting
+            .iter()
+            .map(|entry| entry.input.image_bytes())
+            .sum();
+        if pending_images + input.image_bytes() > nexus_core::provider::MAX_PROMPT_IMAGE_BASE64 {
+            return json_response(
+                409,
+                &json::error_body(
+                    "the inbox's image budget is full; wait for a queued image to start",
+                ),
+            );
+        }
+        if !self.has_room(input.text_bytes()) {
             return json_response(409, &json::error_body("session inbox is full"));
         }
         let reply = Self::queued(&id);
@@ -467,6 +506,11 @@ impl PromptInbox {
                 PromptReceiptState::Started { input, run, .. } => {
                     let mut item = input.json(&entry.id);
                     item["run"] = serde_json::json!(run.as_str());
+                    if let InboxInput::User(command) = input
+                        && !command.images.is_empty()
+                    {
+                        item["image_prompt"] = serde_json::json!(command.input);
+                    }
                     Some(item)
                 }
                 PromptReceiptState::Removed | PromptReceiptState::Steered { .. } => None,
@@ -1348,6 +1392,7 @@ impl Server {
             last_activity: Mutex::new(Instant::now()),
             last_run: Mutex::new(None),
             inbox: Mutex::new(PromptInbox::default()),
+            attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         if sessions.contains_key(&token) {
@@ -1881,9 +1926,40 @@ impl Server {
                 Some(response)
             }),
             Route::DeleteSaved { session } => Some(self.delete_saved_session(session)),
-            Route::SubmitRun { session } => {
-                self.with_session(session, |entry| self.submit_run(&entry, body))
-            }
+            Route::StageAttachments { session } => self.with_session(session, |entry| {
+                if entry.provider.is_none() {
+                    return Some(json_response(
+                        409,
+                        &json::error_body("attachments need a configured model"),
+                    ));
+                }
+                let result = entry
+                    .attachments
+                    .lock()
+                    .expect("attachments lockable")
+                    .stage(body);
+                Some(match result {
+                    Ok(()) => {
+                        json_response(201, &body_json(serde_json::json!({"reply": "staged"})))
+                    }
+                    Err((status, message)) => json_response(status, &json::error_body(message)),
+                })
+            }),
+            Route::SubmitRun { session } => self.with_session(session, |entry| {
+                let response = self.submit_run(&entry, body);
+                if response
+                    .as_ref()
+                    .is_some_and(|reply| matches!(reply.status, 201 | 202))
+                    && let Some(id) = body_str(body, "attachment_id")
+                {
+                    entry
+                        .attachments
+                        .lock()
+                        .expect("attachments lockable")
+                        .accept(id);
+                }
+                response
+            }),
             Route::SideQuestion { session } => self.with_session(session, |entry| {
                 if entry.provider.is_none() {
                     return Some(json_response(
@@ -1978,6 +2054,42 @@ impl Server {
             Route::RemoveProvider { provider } => Some(self.remove_provider(provider)),
             Route::UpsertModel => Some(self.upsert_model(body)),
             Route::Projects => Some(json_response(200, &self.projects_body())),
+            Route::BrowseProject { project } => {
+                let root = match &self.tools_mode {
+                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
+                        if project == DEFAULT_PROJECT_ID =>
+                    {
+                        self.default_image_root.clone()
+                    }
+                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. } => self
+                        .projects
+                        .lock()
+                        .expect("projects lockable")
+                        .find(project)
+                        .map(|entry| entry.path.clone()),
+                    _ => None,
+                };
+                let directory = body_str(body, "directory").unwrap_or("");
+                let query = body_str(body, "query").unwrap_or("");
+                let entries = root
+                    .as_deref()
+                    .and_then(ProjectImageReader::bind)
+                    .and_then(|reader| reader.browse(directory, query));
+                Some(match entries {
+                    Some(entries) => {
+                        let items: Vec<_> = entries
+                            .into_iter()
+                            .map(|(name, directory)| {
+                                serde_json::json!({"name": name, "directory": directory})
+                            })
+                            .collect();
+                        json_response(200, &body_json(serde_json::json!({"items": items})))
+                    }
+                    None => {
+                        json_response(404, &json::error_body("project directory is unavailable"))
+                    }
+                })
+            }
             Route::AddProject => Some(self.add_project(body)),
             Route::PickProjectFolder => {
                 Some(self.pick_project_folder(crate::project_picker::pick_folder))
@@ -2038,6 +2150,12 @@ impl Server {
                     records.into_iter().find_map(|record| match record.item() {
                         nexus_core::ModelContextItem::UserText(text) => {
                             Some(session_title(text.as_str()))
+                        }
+                        nexus_core::ModelContextItem::UserImage { text, .. } => {
+                            Some(text.as_ref().map_or_else(
+                                || "Image attachment".to_owned(),
+                                |text| session_title(text.as_str()),
+                            ))
                         }
                         _ => None,
                     })
@@ -2901,6 +3019,21 @@ impl Server {
                 Err(response) => return Some(response),
             };
         let input = body_str(body, "input").unwrap_or("");
+        let (input, images) = if let Some(id) = body.get("attachment_id") {
+            match session
+                .attachments
+                .lock()
+                .expect("attachments lockable")
+                .input(id, input)
+            {
+                Ok(input) => input,
+                Err((status, message)) => {
+                    return Some(json_response(status, &json::error_body(message)));
+                }
+            }
+        } else {
+            (input.to_owned(), Vec::new())
+        };
         let profile = body_str(body, "profile").unwrap_or(WEB_PROFILE);
         let steer_run = if body_str(body, "delivery") == Some("steer") {
             let Some(run) = body_str(body, "run").and_then(|id| RunId::new(id).ok()) else {
@@ -2932,20 +3065,26 @@ impl Server {
                 ));
             }
         };
-        let command = match SubmitCommand::new(
-            session.request_id(),
-            session.session.clone(),
+        if !images.is_empty() && steer_run.is_some() {
+            return Some(json_response(
+                409,
+                &json::error_body("send or queue images; steering supports text only"),
+            ));
+        }
+        let command = SubmitCommand {
+            request: session.request_id(),
+            session: session.session.clone(),
             input,
-            profile,
-        ) {
-            Ok(command) => command,
-            Err(_) => {
-                return Some(json_response(
-                    400,
-                    &json::error_body("submit input is invalid"),
-                ));
-            }
+            images,
+            profile: profile.to_owned(),
+            read_only: false,
         };
+        if command.validate().is_err() {
+            return Some(json_response(
+                400,
+                &json::error_body("submit input is invalid"),
+            ));
+        }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
         if let Some(id) = &queue_id
@@ -3213,7 +3352,7 @@ impl Server {
                 child = child.with_usage(usage);
             }
             let input = InboxInput::Child(child);
-            if !inbox.has_room(input.bytes()) {
+            if !inbox.has_room(input.text_bytes()) {
                 return false;
             }
             inbox.waiting.push_back(PendingPrompt {
@@ -3862,6 +4001,8 @@ enum Route<'a> {
     DeleteSaved { session: &'a str },
     /// `POST /sessions/{sid}/runs`.
     SubmitRun { session: &'a str },
+    /// `POST /sessions/{sid}/attachments`: stage a bounded batch of text files.
+    StageAttachments { session: &'a str },
     /// `POST /sessions/{sid}/side-question`.
     SideQuestion { session: &'a str },
     /// `GET /sessions/{sid}/inbox`.
@@ -3898,6 +4039,8 @@ enum Route<'a> {
     UpsertModel,
     /// `GET /projects`: startup workspace plus operator projects.
     Projects,
+    /// `POST /projects/{id}/files`: list relative names in an admitted project.
+    BrowseProject { project: &'a str },
     /// `POST /projects`: add one validated project root.
     AddProject,
     /// `POST /projects/pick-folder`: native chooser on the server desktop.
@@ -3929,6 +4072,9 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
             Route::DeleteSaved { session }
         }
         ("POST", ["", "sessions", session, "runs"]) => Route::SubmitRun { session },
+        ("POST", ["", "sessions", session, "attachments"]) if !session.is_empty() => {
+            Route::StageAttachments { session }
+        }
         ("POST", ["", "sessions", session, "side-question"]) if !session.is_empty() => {
             Route::SideQuestion { session }
         }
@@ -3975,6 +4121,9 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("POST", ["", "config", "models"]) => Route::UpsertModel,
         ("GET", ["", "projects"]) => Route::Projects,
+        ("POST", ["", "projects", project, "files"]) if !project.is_empty() => {
+            Route::BrowseProject { project }
+        }
         ("POST", ["", "projects"]) => Route::AddProject,
         ("POST", ["", "projects", "pick-folder"]) => Route::PickProjectFolder,
         ("DELETE", ["", "projects", project]) if !project.is_empty() => {

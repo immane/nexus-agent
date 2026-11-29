@@ -768,6 +768,29 @@ the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
 If no provider is configured, the model menu offers the test-only demo script.
 
+Start a message with `/` to open composer commands. In a local project, type
+`@` to browse its files and folders. Use the arrow keys to select a suggestion,
+Enter to confirm, Tab to enter a selected folder, and Escape to close the menu.
+Selecting a file inserts its project-relative path; it does not read the file
+or attach its contents.
+
+With a configured model selected, click **+**, use `/attach`, or paste a file
+with Ctrl+V / Command+V when the browser exposes it as a clipboard file.
+Attachments stay in the draft until Send or Steer. The server accepts up to
+four UTF-8 text files (24 KiB total) and sends their contents as reference text
+to the selected model; they can also remain in saved conversation history.
+The composer accepts up to four PNG or JPEG images in the same message, with
+individual previews. You can mix them with text files. Images up to 10 MiB
+are sent unchanged; larger images are resized and converted to JPEG in the
+browser before upload. The combined image upload limit is 20 MiB.
+No model option is required: Nexus sends images in the selected protocol's
+native format. The service may ignore an image or reject a request if the
+model does not support it; Nexus does not silently resend without the image.
+Use Send or Queue for images; Steer still accepts text only. Up to 192 KiB of
+image data per message is retained for later turns. Remaining images are
+available in the current run only; saved history shows attachment markers.
+Ordinary text pastes are unchanged. Other binary documents are not supported.
+
 Real local tools remain an explicit startup choice; the web page cannot switch
 the server out of fake mode. Use, for example:
 

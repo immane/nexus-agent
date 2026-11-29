@@ -25,6 +25,10 @@ pub struct Mock {
 /// Starts the mock on an ephemeral loopback port and returns its base URL
 /// (`http://127.0.0.1:<port>/v1`) with the recording handle.
 pub fn serve_mock() -> (String, Mock) {
+    serve_mock_with_body_limit(1_048_576)
+}
+
+pub fn serve_mock_with_body_limit(body_limit: usize) -> (String, Mock) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback binds");
     let port = listener.local_addr().expect("port known").port();
     let mock = Mock {
@@ -59,7 +63,7 @@ pub fn serve_mock() -> (String, Mock) {
                 .filter_map(|value| value.trim().parse().ok())
                 .next()
                 .unwrap_or(0);
-            let mut rest = vec![0u8; length.min(1_048_576)];
+            let mut rest = vec![0u8; length.min(body_limit)];
             let _ = stream.read_exact(&mut rest);
             captured
                 .request
