@@ -397,7 +397,11 @@ fn request_for(
     .with_instructions(if summary {
         ModelInstructions::new(SUMMARY_PROMPT, "").map_err(Terminal::failed)?
     } else {
-        shared.instructions.clone()
+        active
+            .run_instructions
+            .as_ref()
+            .unwrap_or(&shared.instructions)
+            .clone()
     })
     .map_err(Terminal::failed)?
     .with_context_note(note)

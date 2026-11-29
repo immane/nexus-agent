@@ -274,14 +274,14 @@ struct PendingPrompt {
 
 #[derive(Clone)]
 enum InboxInput {
-    User(SubmitCommand),
+    User(SubmitCommand, Option<nexus_tools::skills::SkillId>),
     Child(nexus_core::provider::ChildCompletion),
 }
 
 impl InboxInput {
     fn text_bytes(&self) -> usize {
         match self {
-            Self::User(command) => command.input.len(),
+            Self::User(command, _) => command.input.len(),
             Self::Child(result) => {
                 result.text().len() + result.job().as_str().len() + result.parent().as_str().len()
             }
@@ -290,7 +290,7 @@ impl InboxInput {
 
     fn image_bytes(&self) -> usize {
         match self {
-            Self::User(command) => command
+            Self::User(command, _) => command
                 .images
                 .iter()
                 .map(|image| image.base64().len())
@@ -301,8 +301,14 @@ impl InboxInput {
 
     fn json(&self, id: &RequestId) -> Value {
         match self {
-            Self::User(command) => {
+            Self::User(command, skill) => {
                 let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
+                if command.read_only {
+                    value["mode"] = serde_json::json!("read_only");
+                }
+                if let Some(skill) = skill {
+                    value["skill_id"] = serde_json::json!(skill.to_string());
+                }
                 if !command.images.is_empty() {
                     value["input"] = Value::String(format!(
                         "{}\n[Image attachments: {}]",
@@ -375,16 +381,18 @@ impl PromptInbox {
         &self,
         id: &RequestId,
         command: &SubmitCommand,
+        skill: Option<&nexus_tools::skills::SkillId>,
         target: Option<&RunId>,
     ) -> Option<Response> {
         let same_input = |previous: &SubmitCommand| {
             previous.input == command.input
                 && previous.profile == command.profile
                 && previous.images == command.images
+                && previous.read_only == command.read_only
         };
         if let Some(entry) = self.waiting.iter().find(|entry| &entry.id == id) {
             return Some(
-                if matches!(&entry.input, InboxInput::User(previous) if same_input(previous))
+                if matches!(&entry.input, InboxInput::User(previous, prior_skill) if same_input(previous) && prior_skill.as_ref() == skill)
                     && entry.steer_run.as_ref() == target
                 {
                     if entry.steering.is_some() {
@@ -402,18 +410,25 @@ impl PromptInbox {
             .find(|entry| &entry.id == id)
             .map(|entry| match &entry.state {
                 PromptReceiptState::Started {
-                    input: InboxInput::User(previous),
+                    input: InboxInput::User(previous, prior_skill),
                     run,
                     steer_run,
                     ..
-                } if same_input(previous) && steer_run.as_ref() == target => json_response(
-                    201,
-                    &body_json(serde_json::json!({ "reply": "accepted", "run": run.as_str() })),
-                ),
+                } if same_input(previous)
+                    && steer_run.as_ref() == target
+                    && prior_skill.as_ref() == skill =>
+                {
+                    json_response(
+                        201,
+                        &body_json(serde_json::json!({ "reply": "accepted", "run": run.as_str() })),
+                    )
+                }
                 PromptReceiptState::Steered {
                     command: previous,
                     target: run,
-                } if same_input(previous) && Some(run) == target => Self::steering(id),
+                } if skill.is_none() && same_input(previous) && Some(run) == target => {
+                    Self::steering(id)
+                }
                 PromptReceiptState::Removed => json_response(
                     409,
                     &json::error_body("submission was removed; use a new id"),
@@ -452,8 +467,7 @@ impl PromptInbox {
         self.waiting.len() < MAX_WAITING_PROMPTS && bytes + input_bytes <= MAX_WAITING_PROMPT_BYTES
     }
 
-    fn push(&mut self, id: RequestId, command: SubmitCommand) -> Response {
-        let input = InboxInput::User(command);
+    fn push(&mut self, id: RequestId, input: InboxInput) -> Response {
         let pending_images: usize = self
             .waiting
             .iter()
@@ -506,7 +520,7 @@ impl PromptInbox {
                 PromptReceiptState::Started { input, run, .. } => {
                     let mut item = input.json(&entry.id);
                     item["run"] = serde_json::json!(run.as_str());
-                    if let InboxInput::User(command) = input
+                    if let InboxInput::User(command, _) = input
                         && !command.images.is_empty()
                     {
                         item["image_prompt"] = serde_json::json!(command.input);
@@ -578,7 +592,7 @@ impl PromptInbox {
                     entry.id,
                     PromptReceiptState::Steered {
                         command: match entry.input {
-                            InboxInput::User(command) => command,
+                            InboxInput::User(command, _) => command,
                             InboxInput::Child(_) => unreachable!(
                                 "child queue entries do not use user steering receipts"
                             ),
@@ -3117,13 +3131,48 @@ impl Server {
                 &json::error_body("send or queue images; steering supports text only"),
             ));
         }
+        let read_only = match body.get("mode") {
+            None => false,
+            Some(_) if steer_run.is_some() => {
+                return Some(json_response(
+                    409,
+                    &json::error_body("steering cannot change the active run mode"),
+                ));
+            }
+            Some(value) => match value.as_str() {
+                Some("auto") => false,
+                Some("read_only") => true,
+                _ => return Some(json_response(400, &json::error_body("invalid run mode"))),
+            },
+        };
+        let skill = if let Some(value) = body.get("skill_id") {
+            let Some(skill) = value
+                .as_str()
+                .and_then(|id| nexus_tools::skills::SkillId::parse(id).ok())
+                .filter(nexus_tools::skills::SkillId::is_user)
+            else {
+                return Some(json_response(
+                    400,
+                    &json::error_body("invalid local user skill ID"),
+                ));
+            };
+            if self.auth_token.is_none() || session.provider.is_none() || steer_run.is_some() {
+                return Some(json_response(
+                    409,
+                    &json::error_body("skills require a configured model and Send or Queue"),
+                ));
+            }
+            Some(skill)
+        } else {
+            None
+        };
         let command = SubmitCommand {
             request: session.request_id(),
             session: session.session.clone(),
             input,
             images,
             profile: profile.to_owned(),
-            read_only: false,
+            read_only,
         };
         if command.validate().is_err() {
             return Some(json_response(
@@ -3134,7 +3183,7 @@ impl Server {
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
         if let Some(id) = &queue_id
-            && let Some(reply) = inbox.repeat(id, &command, steer_run.as_ref())
+            && let Some(reply) = inbox.repeat(id, &command, skill.as_ref(), steer_run.as_ref())
         {
             return Some(reply);
         }
@@ -3160,7 +3209,7 @@ impl Server {
             let response = PromptInbox::steering(&id);
             inbox.waiting.push_back(PendingPrompt {
                 id,
-                input: InboxInput::User(command),
+                input: InboxInput::User(command, None),
                 steer_run: Some(run),
                 steering: Some(receipt),
                 expires: None,
@@ -3173,7 +3222,7 @@ impl Server {
         {
             return Some(match queue_id {
                 Some(id) => {
-                    let response = inbox.push(id, command);
+                    let response = inbox.push(id, InboxInput::User(command, skill));
                     if response.status == 202 {
                         self.watch_inbox_run(session, &mut inbox);
                     }
@@ -3190,7 +3239,7 @@ impl Server {
         Some(self.launch_run(
             session,
             model,
-            InboxInput::User(command),
+            InboxInput::User(command, skill),
             &mut inbox,
             queue_id,
             true,
@@ -3439,7 +3488,9 @@ impl Server {
             session.inbox_changed.notify_waiters();
             self.watch_inbox_run(session, inbox);
         } else {
-            inbox.paused = Some("Could not start the next queued prompt.");
+            inbox
+                .paused
+                .get_or_insert("Could not start the next queued prompt.");
         }
     }
 
@@ -3489,9 +3540,42 @@ impl Server {
             return json_response(503, &json::error_body("usage association capacity is full"));
         }
         let original = queue_id.as_ref().map(|_| input.clone());
+        let skill_body = match &input {
+            InboxInput::User(_, Some(skill)) => {
+                match nexus_tools::skills::SkillCatalog::for_user_config(
+                    self.config_path.as_deref(),
+                )
+                .load(skill)
+                {
+                    Ok(body) => Some(body),
+                    Err(_) => {
+                        if !queue_if_busy {
+                            inbox.paused = Some(
+                                "Selected Skill is unavailable. Restore it and resume, or remove the queued prompt.",
+                            );
+                        }
+                        return json_response(
+                            422,
+                            &json::error_body(
+                                "selected skill is no longer available or could not be read",
+                            ),
+                        );
+                    }
+                }
+            }
+            _ => None,
+        };
         let reply = self.handle.block_on(async {
             match input {
-                InboxInput::User(command) => runtime.submit(command).await,
+                InboxInput::User(command, skill) => match (skill, skill_body) {
+                    (Some(skill), Some(body)) => {
+                        runtime
+                            .submit_with_skill(command, &skill.to_string(), &body)
+                            .await
+                    }
+                    (None, None) => runtime.submit(command).await,
+                    _ => unreachable!("skill body is resolved before admission"),
+                },
                 InboxInput::Child(child) => {
                     runtime
                         .submit_child_completion(
@@ -3505,9 +3589,9 @@ impl Server {
         });
         if queue_if_busy
             && reply.reply() == CommandReply::Busy
-            && let (Some(id), Some(InboxInput::User(command))) = (&queue_id, &original)
+            && let (Some(id), Some(input @ InboxInput::User(_, _))) = (&queue_id, &original)
         {
-            let response = inbox.push(id.clone(), command.clone());
+            let response = inbox.push(id.clone(), input.clone());
             drop(run_models);
             drop(runtime);
             if response.status == 202 {
@@ -6143,7 +6227,7 @@ mod tests {
                 inbox
                     .push(
                         RequestId::new(format!("req-{id}")).unwrap(),
-                        command("a".into())
+                        InboxInput::User(command("a".into()), None)
                     )
                     .status,
                 202
@@ -6151,7 +6235,10 @@ mod tests {
         }
         assert_eq!(
             inbox
-                .push(RequestId::new("overflow").unwrap(), command("a".into()))
+                .push(
+                    RequestId::new("overflow").unwrap(),
+                    InboxInput::User(command("a".into()), None)
+                )
                 .status,
             409
         );
@@ -6161,7 +6248,7 @@ mod tests {
                 inbox
                     .push(
                         RequestId::new(id).unwrap(),
-                        command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2))
+                        InboxInput::User(command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2)), None)
                     )
                     .status,
                 202
@@ -6169,7 +6256,10 @@ mod tests {
         }
         assert_eq!(
             inbox
-                .push(RequestId::new("overflow").unwrap(), command("a".into()))
+                .push(
+                    RequestId::new("overflow").unwrap(),
+                    InboxInput::User(command("a".into()), None)
+                )
                 .status,
             409
         );

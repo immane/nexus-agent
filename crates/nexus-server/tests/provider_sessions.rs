@@ -98,6 +98,10 @@ fn configured_protocol(
 
 /// Starts the API server with the given document (in memory only).
 fn spawn_server(config: nexus_config::UserConfig) -> u16 {
+    spawn_server_at(config, None)
+}
+
+fn spawn_server_at(config: nexus_config::UserConfig, path: Option<std::path::PathBuf>) -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port binds");
     let port = listener.local_addr().expect("port known").port();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -106,7 +110,7 @@ fn spawn_server(config: nexus_config::UserConfig) -> u16 {
         .build()
         .expect("test executor builds");
     let mut server = nexus_server::Server::new(runtime.handle().clone());
-    server.set_config(config, None);
+    server.set_config(config, path);
     server
         .set_auth_token(&"a".repeat(64))
         .expect("test token valid");
@@ -123,6 +127,63 @@ fn spawn_server(config: nexus_config::UserConfig) -> u16 {
 
 fn create_session(port: u16, body: &str) -> (u16, Value) {
     post(port, "/sessions", body)
+}
+
+#[test]
+fn selected_skill_reaches_only_its_run_and_missing_skill_is_refused() {
+    let (base, mock) = serve_mock();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("nexus-skill-run-{}-{nonce}", std::process::id()));
+    let skill = directory.join("skills/review");
+    std::fs::create_dir_all(&skill).unwrap();
+    let file = skill.join("SKILL.md");
+    std::fs::write(
+        &file,
+        "---\nname: review\ndescription: Review changes\n---\nPRIVATE_SKILL_MARKER",
+    )
+    .unwrap();
+    let port = spawn_server_at(
+        configured(&base, "HOME"),
+        Some(directory.join("config.json")),
+    );
+    let (_, bound) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    let session = bound["session"].as_str().unwrap();
+    let runs = format!("/sessions/{session}/runs");
+    let with_skill = r#"{"input":"Review these changes","skill_id":"user:review"}"#;
+    let (status, result) = post(port, &runs, with_skill);
+    assert_eq!(status, 201, "{result}");
+    events_until_terminal(port, session, result["run"].as_str().unwrap());
+    {
+        let mut buffer = mock.request.lock().unwrap();
+        let request = std::str::from_utf8(&buffer).unwrap();
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("PRIVATE_SKILL_MARKER")
+        );
+        assert_eq!(messages.last().unwrap()["content"], "Review these changes");
+        buffer.clear();
+    }
+    let (status, result) = post(port, &runs, r#"{"input":"Follow up without a skill"}"#);
+    assert_eq!(status, 201, "{result}");
+    events_until_terminal(port, session, result["run"].as_str().unwrap());
+    assert!(
+        !std::str::from_utf8(&mock.request.lock().unwrap())
+            .unwrap()
+            .contains("PRIVATE_SKILL_MARKER")
+    );
+    std::fs::remove_file(file).unwrap();
+    let (status, result) = post(port, &runs, with_skill);
+    assert_eq!(status, 422, "{result}");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// Reads SSE frames until the terminal event, returning every data event.

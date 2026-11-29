@@ -702,6 +702,10 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
         "List or preview local Skills",
     ));
     lines.push(help_row(
+        ":skills use user:<name> · :skills clear",
+        "Select or remove a Skill for the next task",
+    ));
+    lines.push(help_row(
         "Ctrl+S · :s · :session",
         "Choose a live or saved session",
     ));

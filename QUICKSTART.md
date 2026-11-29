@@ -794,8 +794,18 @@ Ordinary text pastes are unchanged. Other binary documents are not supported.
 Use `/skills` to browse and preview local user Skills in the authenticated Web
 client or macOS app. In the TUI, use `:skills` to list them and
 `:skills user:<name>` to preview one. Place each `SKILL.md` in `skills/<name>/` next to the Nexus
-configuration file. Preview is read-only and does not send a Skill to the model.
-Project Skills and model activation are not available in this browser yet.
+configuration file. Previewing alone does not send a Skill to the model.
+Choose **Use for next task** in the Web preview, or use `:skills use user:<name>`
+in the TUI (`:skills clear` to remove it). The selected body is read when the
+task starts and is supplied to that run only, not saved or automatically
+replayed as conversation history. Web Skills use Send or Queue, not Steer.
+Automatic selection and project Skills are not enabled.
+
+Use the tool-mode badge beside the run status to select **Read only** for
+planning without edits or commands. **Auto in project** uses the server's
+existing development permissions; strict and container setups keep their own
+default labels and rules. Changing the badge affects new submissions only,
+not active or already queued runs.
 
 Real local tools remain an explicit startup choice; the web page cannot switch
 the server out of fake mode. Use, for example:

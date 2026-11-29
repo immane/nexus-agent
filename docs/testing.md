@@ -32,6 +32,13 @@ authenticated Web client, or enter `:skills` then `:skills user:<name>` in the
 TUI command line. Close the preview with Escape and confirm the draft and
 transcript are unchanged. Previewing a Skill must not start a run.
 
+With real tools in development mode, switch the Web tool-mode chip from
+**Auto in project** to **Read only**, submit a task that proposes a write, and
+confirm the write is denied while normal reads continue. Switch back to Auto
+for the next task. Check that an active run and its queued prompt keep the mode
+recorded at submission, and that Steer rejects a mode change. Strict, fake, and
+container configurations keep their existing static labels.
+
 Cancellation/storage regressions in `nexus-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
 the same session without replay, and blocked writers that remain protected even

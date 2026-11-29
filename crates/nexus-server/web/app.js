@@ -113,6 +113,10 @@ const dom = {
   skillPreview: document.querySelector('#skill-preview'),
   skillPreviewTitle: document.querySelector('#skill-preview-title'),
   skillPreviewText: document.querySelector('#skill-preview-text'),
+  skillDraft: document.querySelector('#skill-draft'),
+  skillDraftName: document.querySelector('#skill-draft-name'),
+  removeSkill: document.querySelector('#remove-skill'),
+  useSkill: document.querySelector('#use-skill'),
   sideQuestion: document.querySelector('#side-question'),
   sideQuestionAnswer: document.querySelector('#side-question-answer'),
   sideQuestionUsage: document.querySelector('#side-question-usage'),
@@ -128,6 +132,9 @@ const dom = {
   jumpLatest: document.querySelector('#jump-latest'),
   runStatus: document.querySelector('#run-status'),
   toolsMode: document.querySelector('#tools-mode'),
+  toolsModeMenu: document.querySelector('#tools-mode-menu'),
+  toolsModeAuto: document.querySelector('#tools-mode-auto'),
+  toolsModeReadOnly: document.querySelector('#tools-mode-read-only'),
   appBackdrop: document.querySelector('#app-backdrop'),
   backgroundPreview: document.querySelector('#background-preview'),
   backgroundFile: document.querySelector('#background-file'),
@@ -2082,7 +2089,7 @@ function updateControls() {
   dom.send.title = state.active ? 'Queue for after the current run' : sendLabel;
   if (dom.steerRun) {
     dom.steerRun.hidden = !state.active;
-    dom.steerRun.disabled = dom.send.disabled || !state.run || state.cancelRequested;
+    dom.steerRun.disabled = dom.send.disabled || !state.run || state.cancelRequested || Boolean(state.skillDraft);
   }
   const projectEnabled = Boolean(state.projects?.enabled);
   if (dom.previewProjectImport) {
@@ -2308,7 +2315,8 @@ function renderPromptInbox(inbox) {
     const row = node('div', 'prompt-inbox-row');
     const label = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
       : item.delivery === 'steer' ? `Steer: ${item.input}` : item.input;
-    row.append(node('span', '', label));
+    const details = [item.mode === 'read_only' ? 'Read only' : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
+    row.append(node('span', '', [label, ...details].join(' · ')));
     const actions = node('span');
     if (index === 0 && inbox.paused) {
       const resume = node('button', '', 'Resume');
@@ -2451,6 +2459,11 @@ async function sendMessage({ steer = false } = {}) {
     return;
   }
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  const skill = state.skillDraft;
+  if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection || state.selection.demo)) {
+    setAttachmentStatus('Use Send or Queue with a configured model to use a skill.');
+    return;
+  }
   const imageFiles = files.filter((file) => imageMime(file));
   const textFiles = files.filter((file) => !imageMime(file));
   if (imageFiles.length && steer) {
@@ -2477,6 +2490,8 @@ async function sendMessage({ steer = false } = {}) {
     const options = {
       method: 'POST',
       body: { input: text, delivery: steer ? 'steer' : 'queue', submission_id: crypto.randomUUID(),
+        ...(!steer && state.readOnlyNextTask ? { mode: 'read_only' } : {}),
+        ...(skill ? { skill_id: skill.id } : {}),
         ...(steer ? { run: state.run } : {}) },
     };
     let upload;
@@ -2518,6 +2533,7 @@ async function sendMessage({ steer = false } = {}) {
     }
     if (reply?.reply === 'queued' || reply?.reply === 'steering') {
       if (dom.message.value === draft) dom.message.value = '';
+      if (skill && state.skillDraft === skill) selectDraftSkill(null);
       if (files.length) clearDraftAttachments();
       await refreshPromptInbox(state.session, { adopt: !state.active });
       return;
@@ -2527,6 +2543,7 @@ async function sendMessage({ steer = false } = {}) {
     }
 
     if (dom.message.value === draft) dom.message.value = '';
+    if (skill && state.skillDraft === skill) selectDraftSkill(null);
     if (files.length) clearDraftAttachments();
     const display = files.length ? [text, `Attached: ${files.map((file) => file.name).join(', ')}`].filter(Boolean).join('\n\n') : text;
     startDisplayingRun(reply.run, display, imageFiles.length ? {
@@ -5898,9 +5915,27 @@ function updateToolsModeChip() {
   };
   const entry = labels[mode];
   dom.toolsMode.hidden = !entry;
+  const canChoose = mode === 'development';
+  if (!canChoose) state.readOnlyNextTask = false;
+  dom.toolsMode.disabled = !canChoose;
+  if (!canChoose) hidePopoverIfOpen(dom.toolsModeMenu);
   if (!entry) return;
-  dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(entry[0]));
-  dom.toolsMode.title = entry[1];
+  const readOnly = canChoose && Boolean(state.readOnlyNextTask);
+  dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(readOnly ? 'Read only' : entry[0]));
+  if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
+  dom.toolsMode.title = readOnly ? 'Read and search only. Edits and commands are blocked for the next task.' : entry[1];
+  dom.toolsModeAuto.textContent = entry[0];
+  dom.toolsModeAuto.title = entry[1];
+  dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
+  dom.toolsModeReadOnly.setAttribute('aria-pressed', String(readOnly));
+}
+
+function chooseToolsMode(readOnly) {
+  if (dom.toolsMode.disabled) return;
+  state.readOnlyNextTask = readOnly;
+  updateToolsModeChip();
+  hidePopoverIfOpen(dom.toolsModeMenu);
+  dom.toolsMode.focus();
 }
 
 function renderHelperStatus() {
@@ -6398,6 +6433,12 @@ dom.modelMenu.addEventListener('toggle', (event) => {
 dom.contextPanel.addEventListener('toggle', (event) => {
   dom.contextMeter.setAttribute('aria-expanded', String(event.newState === 'open'));
   if (event.newState === 'open') positionPopover(dom.contextPanel, dom.contextMeter);
+});
+dom.toolsModeAuto.addEventListener('click', () => chooseToolsMode(false));
+dom.toolsModeReadOnly.addEventListener('click', () => chooseToolsMode(true));
+dom.toolsModeMenu.addEventListener('toggle', (event) => {
+  dom.toolsMode.setAttribute('aria-expanded', String(event.newState === 'open'));
+  if (event.newState === 'open') positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');
 });
 dom.menuModel.addEventListener('click', () => showMenuView(dom.menuModels));
 dom.menuEffort.addEventListener('click', () => showMenuView(dom.menuEfforts));
@@ -7139,6 +7180,25 @@ function showComposerOptions(label, rows, empty) {
 }
 
 let skillRequest = null;
+let previewedSkill = null;
+
+function selectDraftSkill(skill) {
+  state.skillDraft = skill;
+  dom.skillDraft.hidden = !skill;
+  dom.skillDraftName.textContent = skill ? `Skill: ${skill.name}` : '';
+  setAttachmentStatus('');
+  updateControls();
+}
+
+dom.removeSkill.addEventListener('click', () => {
+  if (!state.submitting && !state.inFlightUnknown) selectDraftSkill(null);
+});
+
+dom.useSkill.addEventListener('click', () => {
+  if (!previewedSkill || state.submitting || state.inFlightUnknown) return;
+  selectDraftSkill(previewedSkill);
+  dom.skillsDialog.close();
+});
 
 function cancelSkillRequest() {
   skillRequest?.abort();
@@ -7182,6 +7242,7 @@ async function previewSkill(item) {
     if (skillRequest !== request || !dom.skillsDialog.open) return;
     dom.skillPreviewTitle.textContent = item.name;
     dom.skillPreviewText.textContent = result.text;
+    previewedSkill = item;
     dom.skillPreview.hidden = false;
     dom.skillsStatus.textContent = 'Skill preview loaded.';
     dom.skillPreview.scrollIntoView({ block: 'nearest' });
@@ -7192,6 +7253,7 @@ async function previewSkill(item) {
 
 dom.skillsDialog.addEventListener('close', () => {
   cancelSkillRequest();
+  previewedSkill = null;
   dom.skillPreviewText.textContent = '';
 });
 

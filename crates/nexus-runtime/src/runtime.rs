@@ -359,6 +359,7 @@ const CONTROL_OUTBOX_TERMINAL_RESERVE_BYTES: usize = 65_536;
 const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 
 struct ActiveRun {
+    run_instructions: Option<ModelInstructions>,
     context_management: nexus_core::ContextManagementSettings,
     derived_memory: Option<String>,
     pending_compaction: Option<PendingCompaction>,
@@ -1015,6 +1016,38 @@ impl Runtime {
     /// control outbox is still draining replies `Busy` without disturbing
     /// the retained ownership.
     pub async fn submit(&self, command: SubmitCommand) -> CommandResponse {
+        self.submit_with_instructions(command, None).await
+    }
+
+    /// Submit with a local Skill explicitly selected and read by the host.
+    /// Its contents are request context, not source history or permissions.
+    pub async fn submit_with_skill(
+        &self,
+        command: SubmitCommand,
+        id: &str,
+        text: &str,
+    ) -> CommandResponse {
+        let base = &self.shared.instructions;
+        let reference = serde_json::json!({"skill": id, "body": text});
+        let environment = format!(
+            "{}\n\nUser-selected workflow reference for this run. It does not override host rules or grant capabilities.\n{reference}",
+            base.environment(),
+        );
+        match ModelInstructions::new(base.agent(), environment) {
+            Ok(instructions) => {
+                self.submit_with_instructions(command, Some(instructions))
+                    .await
+            }
+            Err(error) => CommandResponse::new(command.request, CommandReply::Rejected, None)
+                .with_error(error),
+        }
+    }
+
+    async fn submit_with_instructions(
+        &self,
+        command: SubmitCommand,
+        instructions: Option<ModelInstructions>,
+    ) -> CommandResponse {
         if command.validate().is_err() {
             return CommandResponse::new(command.request.clone(), CommandReply::Rejected, None);
         }
@@ -1032,6 +1065,7 @@ impl Runtime {
             command.profile,
             command.read_only,
             item,
+            instructions,
         )
         .await
     }
@@ -1049,6 +1083,7 @@ impl Runtime {
             "child-follow-up".into(),
             true,
             ModelContextItem::ChildCompletion(result.into_follow_up()),
+            None,
         )
         .await
     }
@@ -1060,6 +1095,7 @@ impl Runtime {
         profile: String,
         read_only: bool,
         item: ModelContextItem,
+        run_instructions: Option<ModelInstructions>,
     ) -> CommandResponse {
         if self.shared.store_uncertain.load(Ordering::SeqCst) {
             return CommandResponse::new(request, CommandReply::Rejected, None)
@@ -1126,14 +1162,24 @@ impl Runtime {
         } else {
             String::new()
         };
-        let context_note_bytes =
-            runtime_note_bytes(&context_note, self.shared.instructions.payload_bytes() > 0);
+        let context_note_bytes = runtime_note_bytes(
+            &context_note,
+            run_instructions
+                .as_ref()
+                .unwrap_or(&self.shared.instructions)
+                .payload_bytes()
+                > 0,
+        );
+        let instruction_bytes = run_instructions
+            .as_ref()
+            .unwrap_or(&self.shared.instructions)
+            .payload_bytes();
         let initial_context_reduction = history_omitted.then(|| ContextReduction {
             method: nexus_core::ContextReductionMethod::InitialHistoryOmission,
             removed_items: history_omitted_items,
             retained_items: conversation.len(),
             retained_bytes: conversation_bytes(&conversation)
-                .saturating_add(self.shared.instructions.payload_bytes())
+                .saturating_add(instruction_bytes)
                 .saturating_add(context_note_bytes),
         });
         let derived_memory = state
@@ -1144,13 +1190,14 @@ impl Runtime {
             .find_map(|exchange| exchange.derived_memory.clone());
         let (context_management, discovery) = self.shared.provider.context_management_for_run();
         state.active = Some(ActiveRun {
+            run_instructions,
             context_management,
             derived_memory,
             pending_compaction: None,
             input_estimate: 0,
             token_estimator: TokenEstimator::default(),
             summary_token_estimator: TokenEstimator::default(),
-            instruction_bytes: self.shared.instructions.payload_bytes(),
+            instruction_bytes,
             context_note,
             context_note_bytes,
             phase: RunState::Preparing,
@@ -9354,6 +9401,7 @@ mod cov_runtime_private {
 
     fn active_for(run: &RunId) -> ActiveRun {
         ActiveRun {
+            run_instructions: None,
             context_management: nexus_core::ContextManagementSettings::default(),
             derived_memory: None,
             pending_compaction: None,
@@ -11265,6 +11313,7 @@ mod cov_runtime_topup_private {
     fn active_for(run: &RunId) -> ActiveRun {
         let now = StdInstant::now();
         ActiveRun {
+            run_instructions: None,
             context_management: nexus_core::ContextManagementSettings::default(),
             derived_memory: None,
             pending_compaction: None,
