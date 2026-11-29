@@ -280,10 +280,16 @@ enum InboxInput {
 
 impl InboxInput {
     fn bytes(&self) -> usize {
-        // Waiting-room capacity bounds the queued text, matching the original
-        // user-only accounting. Receipt accounting remains separate.
+        // Account for image bytes as well as user text before inbox admission.
+        // Receipt accounting remains separate.
         match self {
-            Self::User(command) => command.input.len(),
+            Self::User(command) => {
+                command.input.len()
+                    + command
+                        .image
+                        .as_ref()
+                        .map_or(0, |image| image.base64().len())
+            }
             Self::Child(result) => {
                 result.text().len() + result.job().as_str().len() + result.parent().as_str().len()
             }
@@ -292,7 +298,14 @@ impl InboxInput {
 
     fn json(&self, id: &RequestId) -> Value {
         match self {
-            Self::User(command) => serde_json::json!({"id": id.as_str(), "input": command.input}),
+            Self::User(command) => {
+                let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
+                if command.image.is_some() {
+                    value["input"] =
+                        Value::String(format!("{}\n[Image attachment]", command.input));
+                }
+                value
+            }
             // The bounded result text lets the Web client show what an
             // adopted follow-up run is about; it is the same untrusted text
             // saved history already returns.
@@ -359,7 +372,9 @@ impl PromptInbox {
         target: Option<&RunId>,
     ) -> Option<Response> {
         let same_input = |previous: &SubmitCommand| {
-            previous.input == command.input && previous.profile == command.profile
+            previous.input == command.input
+                && previous.profile == command.profile
+                && previous.image == command.image
         };
         if let Some(entry) = self.waiting.iter().find(|entry| &entry.id == id) {
             return Some(
@@ -428,6 +443,16 @@ impl PromptInbox {
     }
 
     fn push(&mut self, id: RequestId, command: SubmitCommand) -> Response {
+        if command.image.as_ref().is_some_and(|image| {
+            image.base64().len() + command.input.len() > MAX_WAITING_PROMPT_BYTES
+        }) {
+            return json_response(
+                409,
+                &json::error_body(
+                    "this image is too large to queue; send it after the current run finishes",
+                ),
+            );
+        }
         let input = InboxInput::User(command);
         if !self.has_room(input.bytes()) {
             return json_response(409, &json::error_body("session inbox is full"));
@@ -2108,6 +2133,12 @@ impl Server {
                         nexus_core::ModelContextItem::UserText(text) => {
                             Some(session_title(text.as_str()))
                         }
+                        nexus_core::ModelContextItem::UserImage { text, .. } => {
+                            Some(text.as_ref().map_or_else(
+                                || "Image attachment".to_owned(),
+                                |text| session_title(text.as_str()),
+                            ))
+                        }
                         _ => None,
                     })
                 })
@@ -2970,24 +3001,20 @@ impl Server {
                 Err(response) => return Some(response),
             };
         let input = body_str(body, "input").unwrap_or("");
-        let attached;
-        let input = if let Some(id) = body.get("attachment_id") {
+        let (input, image) = if let Some(id) = body.get("attachment_id") {
             match session
                 .attachments
                 .lock()
                 .expect("attachments lockable")
                 .input(id, input)
             {
-                Ok(input) => {
-                    attached = input;
-                    attached.as_str()
-                }
+                Ok(input) => input,
                 Err((status, message)) => {
                     return Some(json_response(status, &json::error_body(message)));
                 }
             }
         } else {
-            input
+            (input.to_owned(), None)
         };
         let profile = body_str(body, "profile").unwrap_or(WEB_PROFILE);
         let steer_run = if body_str(body, "delivery") == Some("steer") {
@@ -3020,20 +3047,26 @@ impl Server {
                 ));
             }
         };
-        let command = match SubmitCommand::new(
-            session.request_id(),
-            session.session.clone(),
+        if image.is_some() && steer_run.is_some() {
+            return Some(json_response(
+                409,
+                &json::error_body("send or queue images; steering supports text only"),
+            ));
+        }
+        let command = SubmitCommand {
+            request: session.request_id(),
+            session: session.session.clone(),
             input,
-            profile,
-        ) {
-            Ok(command) => command,
-            Err(_) => {
-                return Some(json_response(
-                    400,
-                    &json::error_body("submit input is invalid"),
-                ));
-            }
+            image,
+            profile: profile.to_owned(),
+            read_only: false,
         };
+        if command.validate().is_err() {
+            return Some(json_response(
+                400,
+                &json::error_body("submit input is invalid"),
+            ));
+        }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
         if let Some(id) = &queue_id

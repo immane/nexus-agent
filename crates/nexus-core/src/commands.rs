@@ -36,6 +36,8 @@ pub struct SubmitCommand {
     pub session: SessionId,
     /// Submitted input text.
     pub input: String,
+    /// Optional user-supplied image; text-only frontends leave it unset.
+    pub image: Option<crate::provider::ImageInput>,
     /// Selected execution profile name.
     pub profile: String,
     /// True when the run must deny confirmation-required tools without
@@ -57,6 +59,7 @@ impl SubmitCommand {
             request,
             session,
             input: input.into(),
+            image: None,
             profile: profile.into(),
             read_only: false,
         };
@@ -77,7 +80,7 @@ impl SubmitCommand {
     /// changed after construction. Diagnostics are static and never
     /// interpolate the rejected content.
     pub fn validate(&self) -> Result<(), AgentError> {
-        if self.input.is_empty() || self.input.len() > MAX_INPUT_BYTES {
+        if (self.input.is_empty() && self.image.is_none()) || self.input.len() > MAX_INPUT_BYTES {
             return Err(command_error("submit input is invalid"));
         }
         if self.profile.is_empty() || self.profile.len() > MAX_SUMMARY_BYTES {

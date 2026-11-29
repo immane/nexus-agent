@@ -302,6 +302,72 @@ fn staged_text_files_are_session_scoped_and_reach_the_model_only_on_submit() {
 }
 
 #[test]
+fn configured_models_receive_native_image_parts_without_an_opt_in() {
+    use nexus_config::ProtocolKind::*;
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
+    let attachment =
+        serde_json::json!({"id":"picture","files":[],"image":{"mime":"image/png","base64":PNG}})
+            .to_string();
+    let url = format!("data:image/png;base64,{PNG}");
+    for (protocol, key, text_type, image_part) in [
+        (
+            ChatCompletions,
+            "messages",
+            "text",
+            serde_json::json!({
+                "type":"image_url","image_url":{"url":url}
+            }),
+        ),
+        (
+            OpenAiResponses,
+            "input",
+            "input_text",
+            serde_json::json!({
+                "type":"input_image","image_url":url
+            }),
+        ),
+        (
+            AnthropicMessages,
+            "messages",
+            "text",
+            serde_json::json!({
+                "type":"image","source":{"type":"base64","media_type":"image/png","data":PNG}
+            }),
+        ),
+    ] {
+        let (base, mock) = serve_mock();
+        let port = spawn_server(configured_protocol(&base, "HOME", protocol));
+        let (status, bound) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+        assert_eq!(status, 201, "{bound}");
+        let session = bound["session"].as_str().unwrap();
+        let route = format!("/sessions/{session}/attachments");
+        let wrong_mime = attachment.replace("image/png", "image/jpeg");
+        assert_eq!(post(port, &route, &wrong_mime).0, 400);
+        assert_eq!(post(port, &route, &attachment).0, 201);
+        assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+        let (status, started) = post(
+            port,
+            &format!("/sessions/{session}/runs"),
+            r#"{"input":"What color is this?","attachment_id":"picture","delivery":"queue","submission_id":"image-1"}"#,
+        );
+        assert_eq!(status, 201, "{started}");
+        let events = events_until_terminal(port, session, started["run"].as_str().unwrap());
+        assert_eq!(events.last().unwrap()["detail"]["outcome"], "completed");
+        let raw = mock.request.lock().unwrap();
+        let raw = std::str::from_utf8(&raw).unwrap();
+        let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let messages = body[key].as_array().unwrap();
+        assert_eq!(
+            messages.last().unwrap()["content"],
+            serde_json::json!([
+                {"type":text_type,"text":"What color is this?"},
+                image_part,
+            ])
+        );
+    }
+}
+
+#[test]
 fn bound_sessions_route_all_configured_protocols_to_their_native_endpoint() {
     for (protocol, path, auth) in [
         (

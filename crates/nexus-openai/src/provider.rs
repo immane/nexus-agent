@@ -942,6 +942,9 @@ fn protocol_request_body(
                     ModelContextItem::UserText(text) => {
                         input.push(json!({"role":"user","content":text.as_str()}));
                     }
+                    ModelContextItem::UserImage { text, image } => {
+                        input.push(image_message(protocol, text.as_ref(), image));
+                    }
                     ModelContextItem::AssistantText { text, .. } => {
                         input.push(json!({"role":"assistant","content":text.as_str()}));
                     }
@@ -1016,6 +1019,9 @@ fn protocol_request_body(
                     ModelContextItem::ChildCompletion(_) => return Err(unsupported_child_context()),
                     ModelContextItem::UserText(text) => {
                         json!({"role":"user","content":[{"type":"text","text":text.as_str()}]})
+                    }
+                    ModelContextItem::UserImage { text, image } => {
+                        image_message(protocol, text.as_ref(), image)
                     }
                     ModelContextItem::AssistantText { text, .. } => {
                         json!({"role":"assistant","content":[{"type":"text","text":text.as_str()}]})
@@ -3098,6 +3104,7 @@ fn validate_conversation(conversation: &[ModelContextItem]) -> Result<(), Provid
     for item in conversation {
         match item {
             ModelContextItem::UserText(_)
+            | ModelContextItem::UserImage { .. }
             | ModelContextItem::ToolResult { .. }
             | ModelContextItem::ChildCompletion(_) => trace = None,
             _ => {
@@ -3158,7 +3165,9 @@ fn validate_conversation(conversation: &[ModelContextItem]) -> Result<(), Provid
                 }
                 responding = !pending.is_empty();
             }
-            ModelContextItem::UserText(_) | ModelContextItem::ChildCompletion(_) => {
+            ModelContextItem::UserText(_)
+            | ModelContextItem::UserImage { .. }
+            | ModelContextItem::ChildCompletion(_) => {
                 if !pending.is_empty() {
                     return Err(invalid());
                 }
@@ -3226,6 +3235,40 @@ fn merge_assistant(rendered: Vec<Value>) -> Option<Value> {
     Some(Value::Object(merged))
 }
 
+fn image_message(
+    protocol: ProtocolKind,
+    text: Option<&nexus_core::content::TextContent>,
+    image: &nexus_core::provider::ImageInput,
+) -> Value {
+    let data_url = || format!("data:{};base64,{}", image.mime(), image.base64());
+    let (text_kind, image_part) = match protocol {
+        ProtocolKind::ChatCompletions => (
+            "text",
+            json!({
+                "type":"image_url", "image_url":{"url":data_url()}
+            }),
+        ),
+        ProtocolKind::OpenAiResponses => (
+            "input_text",
+            json!({
+                "type":"input_image", "image_url":data_url()
+            }),
+        ),
+        ProtocolKind::AnthropicMessages => (
+            "text",
+            json!({
+                "type":"image", "source":{"type":"base64","media_type":image.mime(),"data":image.base64()}
+            }),
+        ),
+    };
+    let mut parts = Vec::with_capacity(2);
+    if let Some(text) = text {
+        parts.push(json!({"type":text_kind,"text":text.as_str()}));
+    }
+    parts.push(image_part);
+    json!({"role":"user","content":parts})
+}
+
 /// Encodes one conversation item as a Chat Completions message. Provider
 /// round-trip refs ride the tool-call ids; text item keys stay local.
 /// Turn-level grouping happens in [`conversation_messages`]; this renders
@@ -3270,6 +3313,9 @@ fn message_json(item: &ModelContextItem) -> Value {
         }
         ModelContextItem::UserText(text) => {
             json!({ "role": "user", "content": text.as_str() })
+        }
+        ModelContextItem::UserImage { text, image } => {
+            image_message(ProtocolKind::ChatCompletions, text.as_ref(), image)
         }
         ModelContextItem::AssistantText {
             text, reasoning, ..

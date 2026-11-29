@@ -2111,6 +2111,13 @@ pre {
   flex: none;
 }
 
+.attachment-thumbnail {
+  width: 36px;
+  height: 36px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
 .attachment-chip button {
   padding: 0 4px;
 }

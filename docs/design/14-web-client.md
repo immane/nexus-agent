@@ -496,21 +496,30 @@ A network failure after a submit request may mean the server accepted a run; the
 UI says the outcome is unknown and does not silently submit again. Starting a
 new session never claims to cancel work that may still be executing.
 
-### Text file attachments
+### Composer attachments
 
 The composer can stage files from the file picker or a clipboard that exposes
 real `File` objects. Nothing is transferred before Send or Steer. The
 authenticated `POST /sessions/{id}/attachments` takes
 `{"id":"<client batch id>","files":[{"name":"notes.txt","text":"…"}]}`. It
-accepts at most four UTF-8 text files and 24 KiB of file text per batch; the
-normal HTTP request limit still applies. Repeating a batch ID with identical
+accepts at most four UTF-8 text files and 24 KiB of file text per batch. An
+optional `image: {"mime":"image/png","base64":"…"}` carries a PNG or JPEG up
+to 192 KiB for a configured model. Only the attachment route has a larger HTTP body
+allowance for the bounded wire encoding. Repeating a batch ID with identical
 files is safe; using it for different files is rejected. Draft batches are
 session-local, expire after ten minutes, and are not saved as files.
 
 An optional `attachment_id` on `POST /sessions/{id}/runs` resolves the staged
-files into labeled reference text before admission. That text counts against the
-ordinary input and inbox limits and follows the accepted message into model
-requests and saved history. Image and binary inputs are not supported.
+files into labeled reference text before admission. Text and image wire bytes
+count against the inbox and model context budgets. Images use a native image
+part in provider requests and can be saved with the conversation; history
+currently displays an attachment marker instead of returning the image bytes.
+Chat Completions, OpenAI Responses, and Anthropic Messages encode images
+without a per-model opt-in. The upstream service may reject or ignore an image;
+Nexus does not retry by removing the attachment. Image prompts use Send or
+Queue, not Steer. Binary documents are not supported.
+Older builds that predate this image record cannot read a store after it
+contains saved image messages.
 
 ## Known limits
 

@@ -75,6 +75,7 @@ fn submit(input: &str, profile: &str) -> SubmitCommand {
         request: request(),
         session: session(),
         input: input.to_owned(),
+        image: None,
         profile: profile.to_owned(),
         read_only: false,
     }

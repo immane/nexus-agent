@@ -269,6 +269,16 @@ Control-Command-F, Command-M, Command-W and Command-Q. Closing the window
 should leave the service and status-bar menu running; **Open Nexus** should
 restore the application menus when reopening the window.
 
+With a local mock provider and an isolated session store, select a small UTF-8
+file with **+** and paste another with Command-V if WebKit exposes it as a
+clipboard file. If a Finder copy exposes no file, use the picker; plain text
+paste must still work. Check that removing a file does not upload it. Confirm
+that Send and Steer deliver the file text only when the prompt is delivered,
+that a queued file appears in the follow-up rather than the active request, and
+that saved history retains the accepted text. Try a non-UTF-8 file and confirm
+the error leaves the draft editable. Synthetic browser paste events exercise
+the Web handler but do not verify Finder's native clipboard behavior.
+
 ## Measuring slowness
 
 Separate compilation, test discovery, and test execution. A nextest test summary

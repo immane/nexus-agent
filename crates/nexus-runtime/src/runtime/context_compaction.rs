@@ -50,6 +50,7 @@ impl BudgetPayloadBytes {
             bytes.reasoning = bytes.reasoning.saturating_add(reasoning);
             let (category, content) = match item {
                 ModelContextItem::UserText(text) => (&mut bytes.user_text, text.as_str().len()),
+                ModelContextItem::UserImage { .. } => (&mut bytes.user_text, item.payload_bytes()),
                 ModelContextItem::ChildCompletion(result) => {
                     (&mut bytes.retained_evidence, result.text().len())
                 }
@@ -209,6 +210,9 @@ fn summary_request(
 ) -> Result<Option<ModelRequest>, Terminal> {
     let task = match active.conversation.get(active.history_len) {
         Some(ModelContextItem::UserText(task)) => task.as_str(),
+        Some(ModelContextItem::UserImage { text, .. }) => {
+            text.as_ref().map_or("", |text| text.as_str())
+        }
         _ => "(current task unavailable)",
     };
     let mut task_end = task.len().min(4096);

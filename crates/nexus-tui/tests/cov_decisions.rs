@@ -540,6 +540,7 @@ fn submit_binds_the_exact_validated_input() {
             request: request("req-1"),
             session: session("sess-1"),
             input: "do it".to_owned(),
+            image: None,
             profile: "m0-test".to_owned(),
             read_only: false,
         })

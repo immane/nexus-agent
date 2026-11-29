@@ -1018,7 +1018,11 @@ impl Runtime {
         if command.validate().is_err() {
             return CommandResponse::new(command.request.clone(), CommandReply::Rejected, None);
         }
-        let Ok(item) = ModelContextItem::user_text(command.input) else {
+        let item = match command.image {
+            Some(image) => ModelContextItem::user_image(command.input, image),
+            None => ModelContextItem::user_text(command.input),
+        };
+        let Ok(item) = item else {
             return CommandResponse::new(command.request, CommandReply::Rejected, None);
         };
         self.submit_source(

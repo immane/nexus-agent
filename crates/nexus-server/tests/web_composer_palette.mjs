@@ -34,6 +34,14 @@ test('clipboard detection falls back to file items without intercepting plain te
   assert.equal(vm.runInContext(`pastedFiles({ files: [], items: [{ kind: 'file', getAsFile: () => ({ name: 'notes.txt' }) }] })[0].name`, context), 'notes.txt');
 });
 
+test('the composer recognizes PNG and JPEG without using model metadata', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('function imageMime('), source.indexOf('function setAttachmentStatus(')), context);
+  assert.equal(vm.runInContext(`imageMime({ name: 'Clipboard', type: 'image/png' })`, context), 'image/png');
+  assert.equal(vm.runInContext(`imageMime({ name: 'photo.JPG', type: '' })`, context), 'image/jpeg');
+  assert.equal(vm.runInContext(`imageMime({ name: 'drawing.svg', type: 'image/svg+xml' })`, context), '');
+});
+
 test('attachment reads preserve UTF-8 and reject binary data without sending it', async () => {
   const context = vm.createContext({ TextDecoder, Uint8Array, ApiError: Error });
   vm.runInContext(source.slice(source.indexOf('async function readDraftAttachments('), source.indexOf('function composerToken(')), context);

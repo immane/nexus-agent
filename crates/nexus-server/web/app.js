@@ -2432,6 +2432,11 @@ async function sendMessage({ steer = false } = {}) {
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  const imageFile = files.find((file) => imageMime(file));
+  if (imageFile && steer) {
+    setAttachmentStatus('Use Send or Queue for images; Steer only accepts text.');
+    return;
+  }
   if (/^\/btw(?:\s|$)/.test(text)) {
     if (files.length) {
       setAttachmentStatus('Side questions do not accept attachments. Remove them or send a regular message.');
@@ -2457,9 +2462,10 @@ async function sendMessage({ steer = false } = {}) {
     let upload;
     if (files.length) {
       if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
-      const payload = await readDraftAttachments(files);
+      const payload = await readDraftAttachments(files.filter((file) => file !== imageFile));
       state.attachmentDraftId ||= crypto.randomUUID();
       upload = { id: state.attachmentDraftId, files: payload };
+      if (imageFile) upload.image = await readDraftImage(imageFile);
       options.body.attachment_id = upload.id;
     }
     const submit = async () => {
@@ -6757,6 +6763,15 @@ const composerMenu = { generation: 0, timer: 0, token: null, directory: '', proj
 
 const MAX_ATTACHMENT_BYTES = 24 * 1024;
 const MAX_DRAFT_ATTACHMENTS = 4;
+const MAX_DRAFT_IMAGE_BYTES = 192 * 1024;
+let draftImageURL = null;
+
+function imageMime(file) {
+  if (file.type === 'image/png' || file.type === 'image/jpeg') return file.type;
+  if (/\.png$/i.test(file.name)) return 'image/png';
+  if (/\.jpe?g$/i.test(file.name)) return 'image/jpeg';
+  return '';
+}
 
 function setAttachmentStatus(message) {
   dom.attachmentStatus.textContent = message;
@@ -6766,9 +6781,18 @@ function setAttachmentStatus(message) {
 function renderDraftAttachments() {
   const files = state.attachmentDraft || [];
   dom.attachmentDraft.replaceChildren();
+  if (draftImageURL) URL.revokeObjectURL(draftImageURL);
+  draftImageURL = null;
   dom.attachmentDraft.hidden = !files.length;
   for (const [index, file] of files.entries()) {
     const chip = node('span', 'attachment-chip');
+    if (imageMime(file)) {
+      const thumbnail = node('img', 'attachment-thumbnail');
+      thumbnail.alt = '';
+      draftImageURL = URL.createObjectURL(file);
+      thumbnail.src = draftImageURL;
+      chip.append(thumbnail);
+    }
     const remove = node('button', '', '×');
     remove.type = 'button';
     remove.setAttribute('aria-label', `Remove ${file.name}`);
@@ -6799,18 +6823,27 @@ function addDraftAttachments(files) {
     return;
   }
   const next = [...(state.attachmentDraft || [])];
-  let bytes = next.reduce((size, file) => size + file.size, 0);
+  const textFiles = next.filter((file) => !imageMime(file));
+  let bytes = textFiles.reduce((size, file) => size + file.size, 0);
+  let textCount = textFiles.length;
+  let hasImage = textCount < next.length;
   let message = '';
   for (const file of files) {
-    if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
-      message = 'Image attachments are not supported yet. Select a UTF-8 text file.';
+    if (imageMime(file)) {
+      if (hasImage || !file.size || file.size > MAX_DRAFT_IMAGE_BYTES) message = 'Attach one PNG or JPEG up to 192 KiB.';
+      else { hasImage = true; next.push(file); }
       continue;
     }
-    if (!file.size || next.length >= MAX_DRAFT_ATTACHMENTS || bytes + file.size > MAX_ATTACHMENT_BYTES) {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
+      message = 'Only PNG and JPEG images are supported.';
+      continue;
+    }
+    if (!file.size || textCount >= MAX_DRAFT_ATTACHMENTS || bytes + file.size > MAX_ATTACHMENT_BYTES) {
       message = 'Attach up to four non-empty text files, 24 KiB total.';
       continue;
     }
     bytes += file.size;
+    textCount += 1;
     next.push(file);
   }
   if (next.length !== (state.attachmentDraft?.length || 0)) {
@@ -6845,6 +6878,19 @@ async function readDraftAttachments(files) {
     attached.push({ name: file.name, text });
   }
   return attached;
+}
+
+function readDraftImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const base64 = typeof reader.result === 'string' && reader.result.split(',')[1];
+      if (!base64) { reject(new ApiError(400, 'The image could not be read.')); return; }
+      resolve({ mime: imageMime(file), base64 });
+    };
+    reader.onerror = () => reject(new ApiError(400, 'The image could not be read.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 function composerToken(text, start, end) {
@@ -6921,7 +6967,7 @@ function refreshComposerMenu({ immediate = false } = {}) {
   if (token.kind === '/') {
     composerMenu.directory = '';
     const commands = [
-      ['attach', 'File', 'Attach a UTF-8 text file', () => dom.attachFile.click(), !dom.attachFile.disabled],
+      ['attach', 'File', 'Attach a text file or supported image', () => dom.attachFile.click(), !dom.attachFile.disabled],
       ['new', 'New session', 'Start a new conversation', () => dom.newSession.click(), !dom.newSession.disabled],
       ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
       ['settings', 'Settings', 'Open Nexus settings', () => dom.openSettings.click(), true],

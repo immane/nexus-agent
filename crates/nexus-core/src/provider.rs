@@ -160,6 +160,13 @@ impl ProviderRef {
 pub enum ModelContextItem {
     /// User text.
     UserText(TextContent),
+    /// User-supplied image and optional accompanying prompt.
+    UserImage {
+        /// The text typed alongside the image, if any.
+        text: Option<TextContent>,
+        /// A bounded provider-ready PNG or JPEG.
+        image: ImageInput,
+    },
     /// Untrusted background result delivered by the host, not by the user
     /// or as a response to a provider tool call.
     ChildCompletion(ChildCompletion),
@@ -214,6 +221,70 @@ pub enum ModelContextItem {
         /// Actual recorded outcome.
         outcome: ToolOutcome,
     },
+}
+
+/// Maximum size of one image in its provider wire encoding.
+pub const MAX_IMAGE_INPUT_BASE64: usize = 256 * 1024;
+
+/// Bounded PNG or JPEG bytes represented with standard base64.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImageInput {
+    mime: &'static str,
+    base64: std::sync::Arc<str>,
+}
+
+impl std::fmt::Debug for ImageInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageInput")
+            .field("mime", &self.mime)
+            .field("encoded_bytes", &self.base64.len())
+            .finish()
+    }
+}
+
+impl ImageInput {
+    /// Validates the encoding and file signature, without decoding an image.
+    pub fn new(mime: &str, base64: &str) -> Result<Self, AgentError> {
+        let invalid = || port_error("image input must be a bounded PNG or JPEG");
+        let mime = match mime {
+            "image/png"
+                if base64.starts_with("iVBORw0KGg")
+                    && base64
+                        .as_bytes()
+                        .get(10)
+                        .is_some_and(|b| b"opqr".contains(b)) =>
+            {
+                "image/png"
+            }
+            "image/jpeg" if base64.starts_with("/9j/") => "image/jpeg",
+            _ => return Err(invalid()),
+        };
+        let data = base64.trim_end_matches('=');
+        if base64.len() < 12
+            || base64.len() > MAX_IMAGE_INPUT_BASE64
+            || !base64.len().is_multiple_of(4)
+            || base64.len() - data.len() > 2
+            || !data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            mime,
+            base64: base64.into(),
+        })
+    }
+
+    /// MIME type sent to the provider.
+    pub fn mime(&self) -> &'static str {
+        self.mime
+    }
+
+    /// The bounded binary payload in standard base64.
+    pub fn base64(&self) -> &str {
+        &self.base64
+    }
 }
 
 /// Background result classification used by replay and presentation.
@@ -349,7 +420,7 @@ impl ModelContextItem {
     /// Starts a new task exchange, without treating background data as user text.
     pub fn starts_exchange(&self) -> bool {
         match self {
-            Self::UserText(_) => true,
+            Self::UserText(_) | Self::UserImage { .. } => true,
             Self::ChildCompletion(result) => result.is_follow_up(),
             _ => false,
         }
@@ -377,6 +448,14 @@ impl ModelContextItem {
     /// Builds bounded user text.
     pub fn user_text(text: impl Into<String>) -> Result<Self, AgentError> {
         Ok(Self::UserText(TextContent::new(text)?))
+    }
+
+    /// Builds an image-only or mixed text/image user prompt.
+    pub fn user_image(text: String, image: ImageInput) -> Result<Self, AgentError> {
+        let text = (!text.is_empty())
+            .then(|| TextContent::new(text))
+            .transpose()?;
+        Ok(Self::UserImage { text, image })
     }
 
     /// Builds bounded assistant text for one item key.
@@ -437,7 +516,10 @@ impl ModelContextItem {
             Self::AssistantText { reasoning, .. }
             | Self::AssistantCall { reasoning, .. }
             | Self::AssistantDeniedCall { reasoning, .. } => reasoning.as_deref(),
-            Self::UserText(_) | Self::ToolResult { .. } | Self::ChildCompletion(_) => None,
+            Self::UserText(_)
+            | Self::UserImage { .. }
+            | Self::ToolResult { .. }
+            | Self::ChildCompletion(_) => None,
         }
     }
 
@@ -483,6 +565,11 @@ impl ModelContextItem {
                     + reasoning.as_deref().map_or(0, str::len)
             }
             Self::UserText(text) => text.as_str().len(),
+            Self::UserImage { text, image } => {
+                text.as_ref().map_or(0, |text| text.as_str().len())
+                    + image.base64().len()
+                    + image.mime().len()
+            }
             Self::ChildCompletion(result) => {
                 // Reserve the fixed provider envelope that labels the payload
                 // as untrusted background data on the wire.

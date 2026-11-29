@@ -249,6 +249,12 @@ pub fn history_item_json(record: &SourceRecord) -> Value {
             value["text"] = Value::String(text.as_str().to_owned());
             value
         }
+        ModelContextItem::UserImage { text, image } => {
+            let mut value = base("user");
+            let text = text.as_ref().map_or("", |text| text.as_str());
+            value["text"] = Value::String(format!("{text}\n[Image attachment: {}]", image.mime()));
+            value
+        }
         ModelContextItem::ChildCompletion(result) => {
             let mut value = base("child-completion");
             if let (Some(value), Value::Object(result)) =
