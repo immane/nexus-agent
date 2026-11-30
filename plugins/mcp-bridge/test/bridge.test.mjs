@@ -137,25 +137,34 @@ test('session mode reuses one MCP process across selected tools, but not between
   assert.deepEqual(manifest.session_argv.slice(-2), [node, peer]);
   assert(manifest.tools.every(tool => tool.exec.input === 'json-session'));
   const [search, read] = manifest.tools.map(tool => tool.exec.argv);
-  const session = frames => {
-    const [bin, ...args] = manifest.session_argv;
+  const session = (registration, frames) => {
+    const [bin, ...args] = registration.session_argv;
     const input = frames.map((frame, index) => JSON.stringify([index + 1, frame])).join('\n') + '\n';
     const result = spawnSync(bin, args, { input, encoding: 'utf8', timeout: 8000 });
     assert.ifError(result.error);
     return { status: result.status, replies: result.stdout.trim().split('\n').map(JSON.parse) };
   };
+  const registrations = ['service-first', 'service-second'].map(pluginId => {
+    writeFileSync(config, JSON.stringify({ ...selection, pluginId }));
+    const result = execute(gen);
+    assert.equal(result.status, 0, result.stderr);
+    const registration = JSON.parse(result.stdout);
+    assert.deepEqual(registration, { ...manifest, id: pluginId });
+    return registration;
+  });
   const calls = [[search, { query: 'fail' }], [read, { id: 'docs:install' }]];
-  const first = session(calls);
-  const second = session(calls);
+  const [first, second] = registrations.map(registration => session(registration, calls));
   const pid = reply => JSON.parse(JSON.parse(reply[2]).text).pid;
-  assert.equal(first.status, 0);
-  assert.deepEqual(first.replies.map(reply => reply.slice(0, 2)), [[1, 'error'], [2, 'ok']]);
-  assert.equal(pid(first.replies[0]), pid(first.replies[1]));
+  for (const result of [first, second]) {
+    assert.equal(result.status, 0);
+    assert.deepEqual(result.replies.map(reply => reply.slice(0, 2)), [[1, 'error'], [2, 'ok']]);
+    assert.equal(pid(result.replies[0]), pid(result.replies[1]));
+  }
   assert.notEqual(pid(first.replies[0]), pid(second.replies[0]));
 
   const changed = [...read];
   changed[2] = 'a'.repeat(64);
-  const closed = session([[changed, { id: 'docs:install' }]]);
+  const closed = session(manifest, [[changed, { id: 'docs:install' }]]);
   assert.equal(closed.status, 1);
   assert.deepEqual(closed.replies[0].slice(0, 2), [1, 'closed']);
   assert.match(closed.replies[0][2], /schema changed/);
@@ -163,4 +172,20 @@ test('session mode reuses one MCP process across selected tools, but not between
   selection.tools[1].server = 'two';
   writeFileSync(config, JSON.stringify(selection));
   assert.match(execute(gen).stderr, /exactly one server/);
+});
+
+test('custom MCP plugin IDs are validated before starting a service', t => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-mcp-id-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const config = join(root, 'setup.json');
+  const gen = [node, generator, 'mcp-bridge', config];
+  for (const pluginId of [null, '', 'Uppercase', 'under_score', 'line\n', 'x'.repeat(25)]) {
+    writeFileSync(config, JSON.stringify({ lifecycle: 'session', pluginId }));
+    const result = execute([...gen, '--check']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /pluginId must contain/);
+  }
+  writeFileSync(config, JSON.stringify({ pluginId: 'custom-id' }));
+  assert.match(execute(gen).stderr, /only supported for session-mode MCP/);
+  assert.match(execute([node, generator, 'git-review', config]).stderr, /only supported for session-mode MCP/);
 });

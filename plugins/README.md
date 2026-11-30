@@ -378,6 +378,21 @@ mcp-bridge` command; it now emits a separate `mcp-session` manifest. Import it,
 set its own Chrome read-only grant while it is disabled, enable it, and start a
 new Nexus session. Disable the one-shot plugin if you no longer need it.
 
+To register multiple configurations side by side, generate a separate
+manifest for each setup JSON and give each a distinct `"pluginId"` (1–24
+lowercase ASCII letters, digits, or hyphens). If omitted, the ID remains
+`mcp-session`. Set a distinct description on equivalent tools so the model
+can tell which instance to use. Import and enable each instance separately;
+each has its own approval and session state. The normal plugin tool limits
+still apply.
+
+For example, use IDs `browser-headless` and `browser-headed` for two otherwise
+similar Playwright setups, and pass `--headless` only to the first. The model
+selects `plugin_browser-headless_navigate` for background work or
+`plugin_browser-headed_navigate` when the user needs to observe or interact
+with the browser. Follow-up tools must use the same ID; choosing another tool
+set does not switch or transfer an existing browser session.
+
 The three tools in this example are an allowlist, not a Playwright limit.
 Use `--list` to inspect the installed server, then explicitly select the tools
 you want (up to eight in total). In Playwright MCP 0.0.86, `browser_evaluate`,
