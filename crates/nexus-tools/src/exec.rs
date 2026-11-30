@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::plugins::PluginGrant;
 use nexus_core::{
     EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION, RetryGuidance, ToolCall,
     ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
@@ -272,7 +273,7 @@ impl SandboxedExecutor {
             }
             None
         };
-        self.run_argv(&strings, write_dir.as_deref(), None, context, || true)
+        self.run_argv(&strings, write_dir.as_deref(), None, context, None)
     }
 
     fn run_argv(
@@ -281,7 +282,7 @@ impl SandboxedExecutor {
         write_dir: Option<&Path>,
         input: Option<&[u8]>,
         context: &ToolContext,
-        enabled: impl FnOnce() -> bool,
+        grant: Option<&PluginGrant>,
     ) -> Result<(String, bool), Failure> {
         self.probe().map_err(Failure::Unavailable)?;
         context.check_active().map_err(|_| {
@@ -308,17 +309,20 @@ impl SandboxedExecutor {
             .stderr(Stdio::piped());
         // Resolving an external write directory can block on the host
         // filesystem; cancellation/deadlines may change before spawning.
-        context.check_active().map_err(|_| {
-            if context.is_cancelled() {
-                Failure::Cancelled
-            } else {
-                Failure::TimedOut
-            }
-        })?;
-        if !enabled() {
-            return Err(Failure::Disabled);
-        }
-        let mut child = command.spawn().map_err(|_| Failure::Spawn)?;
+        let mut spawn = || {
+            context.check_active().map_err(|_| {
+                if context.is_cancelled() {
+                    Failure::Cancelled
+                } else {
+                    Failure::TimedOut
+                }
+            })?;
+            command.spawn().map_err(|_| Failure::Spawn)
+        };
+        let mut child = match grant {
+            Some(grant) => grant.while_enabled(spawn).ok_or(Failure::Disabled)??,
+            None => spawn()?,
+        };
         let mut stdin = child.stdin.take();
         let mut remaining = input.unwrap_or_default();
         let mut stdout = child.stdout.take().expect("piped stdout");
@@ -865,12 +869,12 @@ impl SandboxedExecutor {
         argv: &[&str],
         input: Option<&[u8]>,
         context: &ToolContext,
-        enabled: impl Fn() -> bool,
+        grant: &PluginGrant,
     ) -> ToolOutcome {
         debug_assert!(self.development.is_none());
         Self::outcome(
-            if enabled() {
-                self.run_argv(argv, None, input, context, enabled)
+            if grant.is_enabled() {
+                self.run_argv(argv, None, input, context, Some(grant))
             } else {
                 Err(Failure::Disabled)
             },

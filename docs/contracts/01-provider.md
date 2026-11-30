@@ -23,6 +23,10 @@ A relay MUST preserve call references and required continuation state, declare t
 
 `ModelRequest` contains the run/turn identity, selected model profile, accepted conversation, authorized instructions, enabled tool definitions, context/output budgets, and compatible continuation state.
 
+One request can advertise up to 64 tools, with a separate 2 MiB aggregate cap
+on definition names, descriptions, and schemas. The runtime's per-turn call
+budget is independent of how many tools are advertised.
+
 ### Implemented token-budget metadata
 
 `ProviderPort::context_management` returns local settings; the runtime snapshots

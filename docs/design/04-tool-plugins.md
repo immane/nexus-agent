@@ -23,7 +23,8 @@ plugins. Open **Settings → Plugins** and import a JSON manifest:
 
 Import validates and saves the manifest disabled. Review the command arrays,
 then enable the plugin and start a new session. Disabling revokes new launches
-from older sessions on that server as well; it does not terminate an already running process.
+from older sessions on that server as well and invalidates pending approvals;
+it does not terminate an already running process.
 Re-enabling does not reactivate those old registrations. Remove a disabled
 plugin before importing a replacement. The user catalog lives in `plugins.json`
 beside the default user configuration, outside project discovery. Manage it
@@ -36,8 +37,13 @@ There is no frontend code in the manifest and no SDK or MCP requirement.
 
 IDs and tool names are at most 24 characters (lowercase ASCII letters, digits
 and hyphens); the model sees a stable name such as `plugin_project-checks_diff`.
-One catalog supports eight plugins and eight tools per plugin, with a 16 KiB
-limit per manifest. An `argv` starts
+One catalog supports 64 plugin manifests, with up to eight tools and 16 KiB
+per manifest. Up to 55 plugin tools can be enabled across the catalog. This
+leaves nine of the 64 session slots for built-in, delegation, and archive tools.
+A plugin with several tools uses one slot per tool. Enabling beyond the limit
+returns `409`. If a stored catalog is already over the limit, new sessions
+omit plugins until enough are disabled; the inventory reports a `warning`.
+An `argv` starts
 with a fixed absolute path and contains at most 16 elements. An `{"arg":"name"}`
 entry consumes a required string as one argument, not shell source. Empty,
 option-like, and control-bearing substitutions are refused. Use reviewed local
@@ -82,9 +88,12 @@ The existing [closed schema subset](../../crates/nexus-validation/src/lib.rs)
 is checked at import; unsupported keywords and duplicate keys are rejected.
 The tool receives one canonical UTF-8 JSON object (up to 16 KiB) on stdin,
 terminated by EOF, with no newline or other framing. No model input is placed
-in argv. Approval displays the full command and JSON input, with a separate
+in argv. Fields typed `integer` use plain integer notation on the wire (for
+example, `1.0` becomes `1`); use plain integer literals for exact large values.
+Approval displays the full command and JSON input, with a separate
 24 KiB bound for the escaped display. If it cannot be displayed whole or
 matches a secret marker, the invocation is refused rather than truncated.
+Invalid invocation parameters report a tool denial without ending the run.
 Do not put credentials in manifests or tool input. Cancel, timeout, and
 partial-input errors do not claim rollback. Output is still bounded text.
 

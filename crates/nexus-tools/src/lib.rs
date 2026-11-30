@@ -51,8 +51,9 @@ mod fs_access;
 mod project_image;
 pub mod skills;
 pub use development::{
-    development_file_tools, development_file_tools_with_settings, development_tools,
-    development_tools_with_settings, project_read_tools, strict_tools, strict_tools_with_settings,
+    LOCAL_TOOL_COUNT, development_file_tools, development_file_tools_with_settings,
+    development_tools, development_tools_with_settings, project_read_tools, strict_tools,
+    strict_tools_with_settings,
 };
 pub mod fs;
 

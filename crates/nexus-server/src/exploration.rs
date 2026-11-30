@@ -71,7 +71,9 @@ impl Controls {
         self.handoff.get_or_init(|| Box::new(handler));
     }
 
-    pub(super) fn registrations(self: &Arc<Self>) -> [ToolRegistration; 2] {
+    pub(super) const REGISTRATION_COUNT: usize = 2;
+
+    pub(super) fn registrations(self: &Arc<Self>) -> [ToolRegistration; Self::REGISTRATION_COUNT] {
         [true, false].map(|start| {
             let (name, mut description, mut schema) = if start {
                 (

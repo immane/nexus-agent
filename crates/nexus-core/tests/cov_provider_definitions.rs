@@ -7,12 +7,10 @@
 //! - a model output budget is required and finite: zero (the "missing" value)
 //!   and effectively infinite values are rejected, while one byte and the
 //!   documented cap are accepted;
-//! - the enabled-tool count follows the per-turn declared-call bound, and the
-//!   tool-definition count follows `MAX_TOOL_DEFINITIONS` inclusively;
+//! - enabled-tool and tool-definition counts follow `MAX_TOOL_DEFINITIONS`
+//!   inclusively;
 //! - the definition aggregate accounts identity name, description, and schema
-//!   bytes; M0 per-spec and count bounds keep every valid set below
-//!   `MAX_TOOL_DEFINITION_BYTES`, so the reachable maximum is pinned as a
-//!   drift detector for the otherwise unreachable aggregate rejection;
+//!   bytes and rejects payloads above `MAX_TOOL_DEFINITION_BYTES`;
 //! - the `ProviderPort` identity and scope defaults are stable exact-equality
 //!   placeholders that compose with `ContinuationData::is_compatible_with`;
 //! - `CredentialRef` carries a bounded reference name only, and the provider
@@ -64,14 +62,6 @@ fn request() -> ModelRequest {
 
 fn request_with_budget(budget: usize) -> Result<ModelRequest, AgentError> {
     ModelRequest::new(run(), turn(), "profile-a", vec![], None, budget)
-}
-
-fn max_object_schema() -> String {
-    let mut schema = String::with_capacity(MAX_SCHEMA_BYTES);
-    schema.push('{');
-    schema.push_str(&"x".repeat(MAX_SCHEMA_BYTES - 2));
-    schema.push('}');
-    schema
 }
 
 #[test]
@@ -130,24 +120,18 @@ fn profile_boundaries_are_enforced() {
 }
 
 #[test]
-fn enabled_tools_follow_the_per_turn_call_bound() {
-    assert_eq!(
-        MAX_TOOL_DEFINITIONS,
-        Limits::M0_TEST_TOOL_CALLS_PER_TURN as usize,
-        "definition and per-turn call bounds are the same M0 value"
-    );
-
+fn enabled_tools_follow_the_definition_bound() {
     let exact: Vec<ToolId> = (0..MAX_TOOL_DEFINITIONS)
         .map(|index| tool_id(format!("tool_{index}")))
         .collect();
     ModelRequest::new(run(), turn(), "profile-a", exact, None, BUDGET)
-        .expect("exactly the per-turn bound is accepted");
+        .expect("exactly the definition bound is accepted");
 
     let too_many: Vec<ToolId> = (0..=MAX_TOOL_DEFINITIONS)
         .map(|index| tool_id(format!("tool_{index}")))
         .collect();
     let error = ModelRequest::new(run(), turn(), "profile-a", too_many, None, BUDGET)
-        .expect_err("one above the per-turn bound is rejected");
+        .expect_err("one above the definition bound is rejected");
     assert_eq!(error.category(), ErrorCategory::InvalidInput);
     assert_eq!(error.retry(), RetryGuidance::DoNotRetry);
 }
@@ -219,50 +203,37 @@ fn definition_aggregate_counts_identity_description_and_schema() {
 }
 
 #[test]
-fn reachable_definition_maximum_accounts_identity_name() {
-    let max_name = "t".repeat(MAX_ID_LEN);
-    let max_description = "d".repeat(MAX_TOOL_DESCRIPTION_LEN);
-    let max_schema = max_object_schema();
-
-    let specs: Vec<ToolSpec> = (0..MAX_TOOL_DEFINITIONS)
-        .map(|_| {
-            ToolSpec::new(
-                tool_id(&max_name),
-                max_description.clone(),
-                max_schema.clone(),
-            )
-            .expect("maximum-length spec builds")
-        })
-        .collect();
-
-    let accounted: usize = specs
-        .iter()
-        .map(|spec| {
-            spec.id().name().len() + spec.description().len() + spec.input_schema_json().len()
-        })
-        .sum();
-    let reachable_max =
-        MAX_TOOL_DEFINITIONS * (MAX_ID_LEN + MAX_TOOL_DESCRIPTION_LEN + MAX_SCHEMA_BYTES);
+fn definition_byte_limit_applies_independently_of_tool_count() {
+    let count = MAX_TOOL_DEFINITIONS;
+    let specs = |extra| {
+        (0..count)
+            .map(|i| {
+                let name = format!("tool_{i:0>width$}", width = MAX_ID_LEN - "tool_".len());
+                let description = "d".repeat(MAX_TOOL_DESCRIPTION_LEN);
+                let bytes = MAX_TOOL_DEFINITION_BYTES / count
+                    + if i == 0 {
+                        MAX_TOOL_DEFINITION_BYTES % count + extra
+                    } else {
+                        0
+                    };
+                let padding = bytes - name.len() - description.len() - 2;
+                let schema = format!("{{{}}}", " ".repeat(padding));
+                assert!(schema.len() <= MAX_SCHEMA_BYTES);
+                ToolSpec::new(tool_id(name), description, schema).expect("bounded spec builds")
+            })
+            .collect()
+    };
+    request()
+        .with_tool_definitions(specs(0))
+        .expect("the aggregate byte limit is inclusive");
+    let error = request()
+        .with_tool_definitions(specs(1))
+        .expect_err("one byte over is rejected even at a valid count");
+    assert_eq!(error.category(), ErrorCategory::ResourceLimit);
     assert_eq!(
-        accounted, reachable_max,
-        "the aggregate is identity name plus description plus schema"
+        error.message(),
+        "model tool definitions exceed aggregate byte budget"
     );
-    assert!(
-        reachable_max < MAX_TOOL_DEFINITION_BYTES,
-        "M0 per-spec and count bounds keep every valid set below the aggregate cap \
-         ({reachable_max} < {MAX_TOOL_DEFINITION_BYTES}); if the cap becomes reachable, \
-         add a rejection test at the cap plus one byte"
-    );
-
-    let installed = request()
-        .with_tool_definitions(specs)
-        .expect("the maximum reachable definition set is accepted");
-    assert_eq!(installed.tool_definitions().len(), MAX_TOOL_DEFINITIONS);
-    for spec in installed.tool_definitions() {
-        assert_eq!(spec.id().name().len(), MAX_ID_LEN);
-        assert_eq!(spec.description().len(), MAX_TOOL_DESCRIPTION_LEN);
-        assert_eq!(spec.input_schema_json().len(), MAX_SCHEMA_BYTES);
-    }
 }
 
 fn text_capabilities() -> ProviderCapabilities {
