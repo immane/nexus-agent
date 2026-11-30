@@ -55,6 +55,35 @@ limits. Read-only runs cannot invoke these tools. Fake and container modes,
 standalone TUI, UI extensions, and bundled executable uploads are not supported
 by this first version.
 
+Each invocation gets a private writable `TMPDIR`, independent of project
+writes. On macOS the host removes this directory when execution and normal
+cleanup end; on Linux it is a private tmpfs in the command's sandbox. This
+does not grant writes to the host's shared temporary directory or read
+access to external application bundles.
+On macOS a plugin can bind a Unix-domain socket under its private `TMPDIR`;
+this does not grant IP listeners or access to sockets outside that directory.
+The plugin also receives a private `HOME` under that directory, so caches,
+profiles, and browser state do not read or write the operator's home.
+
+On macOS a user may grant a disabled v2 plugin read-only access to one
+external runtime directory in **Settings → Plugins**. Save the canonical
+directory, review it, enable the plugin and start a new session. The grant
+applies to all tools in that plugin and appears in the approval preview.
+It cannot be set by a manifest; the authenticated management action is
+`{"action":"set-read-directory","id":"…","directory":"/absolute/runtime"}`.
+Disable first to revoke or replace it; send `null` to clear it. Use only
+trusted runtime directories, not personal data or browser profiles.
+Missing or moved grants fail closed rather than running without the grant.
+A grant also allows the plugin to register private Mach bootstrap services,
+which native application runtimes use for inter-process rendezvous; it does not
+grant IP networking.
+
+Chromium's own sandbox cannot initialize inside another macOS sandbox. Browser
+MCP services therefore need Chromium's internal sandbox disabled through the
+MCP service's own configuration and run under Nexus's sandbox instead. This is
+an operator choice in the service command, never an automatic fallback or a
+core plugin behavior. Do not apply it to untrusted browser binaries.
+
 ## Structured command plugin v2
 
 Use v2 for a bridge or script that needs typed arguments or a longer text
@@ -101,6 +130,33 @@ For API import, `manifest` accepts either the JSON object or a JSON document as
 a string. The Web client sends the original file text, so malformed or
 duplicate keys reach the same strict validator as direct clients. Existing
 v1 manifests keep their positional-argument format and behavior.
+
+### Opt-in session process
+
+A v2 manifest can instead include `session_argv`, a fixed absolute executable
+and argument list shared by its tools, and set every tool's `exec.input` to
+`json-session`. In this mode `exec.argv` holds fixed request arguments, not a
+launch command. Each array permits up to 16 entries of 256 bytes each. Import
+and approval show both the launcher and the fixed request arguments; a call
+still requires exact approval and normal schema validation.
+
+The sandboxed launcher receives UTF-8 lines `[sequence, [fixed, input]]` and
+returns one line `[sequence, status, text]` per request. Status is `ok`,
+`error` (tool failure, keeping the connection), or `closed` (state lost).
+Request and reply lines are bounded to 32 and 64 KiB respectively, and reply
+text to 16 KiB before the normal tool output budget. The bundled MCP bridge
+owns the MCP protocol; this local framing is not MCP or an HTTP listener.
+
+The host starts the process only on an approved invocation, serializes calls
+without allowing a backlog, and caps live or retiring workers at eight per
+host process. A process belongs to one plugin registration in one live
+session. It retains a private temporary directory and home for that lifetime.
+The host closes it on session release, revocation, call interruption, protocol
+failure, or two minutes of inactivity. It allows bounded graceful transport
+shutdown before killing the process group and retaining cleanup ownership.
+In particular, Playwright needs EOF to close a browser in its own process
+group. Restarting does not restore state or replay interrupted operations.
+Existing one-shot manifests keep their previous execution behavior.
 
 ## Two Execution Paths
 

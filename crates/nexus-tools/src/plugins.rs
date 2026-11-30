@@ -15,7 +15,7 @@ use nexus_core::{
 };
 use serde_json::{Value, json};
 
-use crate::SandboxedExecutor;
+use crate::{SandboxedExecutor, exec::session::PluginSession};
 
 /// Maximum compact JSON bytes per command-plugin manifest.
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
@@ -54,6 +54,13 @@ struct CommandTool {
 pub struct Manifest {
     pub id: String,
     tools: Vec<CommandTool>,
+    session_argv: Option<Vec<String>>,
+}
+
+fn literal(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| {
+        !text.is_empty() && text.len() <= 256 && !text.chars().any(escape_preview_char)
+    })
 }
 
 /// One enablement generation, shared by every registration made under it.
@@ -94,9 +101,30 @@ impl Manifest {
         }
         let parse = || {
             let version = value["version"].as_u64()?;
-            if value.as_object()?.len() != 3 || !matches!(version, 1 | 2) {
+            let session_argv = value.get("session_argv");
+            if value.as_object()?.len() != 3 + usize::from(session_argv.is_some())
+                || !matches!(version, 1 | 2)
+                || session_argv.is_some() && version != 2
+            {
                 return None;
             }
+            let session_argv = match session_argv {
+                Some(command) => {
+                    let command = command.as_array()?;
+                    if !(1..=16).contains(&command.len())
+                        || !Path::new(command[0].as_str()?).is_absolute()
+                    {
+                        return None;
+                    }
+                    Some(
+                        command
+                            .iter()
+                            .map(|arg| literal(arg).map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()?,
+                    )
+                }
+                None => None,
+            };
             let id = name(&value["id"])?;
             let entries = value["tools"].as_array()?;
             if !(1..=8).contains(&entries.len()) {
@@ -119,27 +147,27 @@ impl Manifest {
                 }
                 let parts = if json_stdin {
                     let exec = &entry["exec"];
-                    if exec.as_object()?.len() != 2 || exec["input"] != "json-stdin" {
+                    let mode = if session_argv.is_some() {
+                        "json-session"
+                    } else {
+                        "json-stdin"
+                    };
+                    if exec.as_object()?.len() != 2 || exec["input"] != mode {
                         return None;
                     }
                     exec["argv"].as_array()?
                 } else {
                     entry["argv"].as_array()?
                 };
-                if !(1..=16).contains(&parts.len()) || !Path::new(parts[0].as_str()?).is_absolute()
+                if parts.len() > 16
+                    || session_argv.is_none() && !Path::new(parts.first()?.as_str()?).is_absolute()
                 {
                     return None;
                 }
                 let mut argv = Vec::with_capacity(parts.len());
                 let mut fields = serde_json::Map::new();
                 for part in parts {
-                    if let Some(text) = part.as_str() {
-                        if text.is_empty()
-                            || text.len() > 256
-                            || text.chars().any(escape_preview_char)
-                        {
-                            return None;
-                        }
+                    if let Some(text) = literal(part) {
                         argv.push(Arg::Literal(text.to_owned()));
                     } else {
                         if json_stdin || part.as_object()?.len() != 1 {
@@ -167,6 +195,7 @@ impl Manifest {
             Some(Self {
                 id: id.to_owned(),
                 tools,
+                session_argv,
             })
         };
         parse().ok_or_else(invalid)
@@ -177,11 +206,16 @@ impl Manifest {
         executor: Arc<SandboxedExecutor>,
         grant: Arc<PluginGrant>,
     ) -> impl Iterator<Item = ToolRegistration> {
+        // The caller registers once per runtime session, never per request.
+        let session = self
+            .session_argv
+            .map(|argv| Arc::new(PluginSession::new(argv)));
         self.tools.into_iter().map(move |tool| {
             ToolRegistration::process(Arc::new(PluginTool {
                 tool,
                 executor: executor.clone(),
                 grant: grant.clone(),
+                session: session.clone(),
             }))
         })
     }
@@ -194,13 +228,25 @@ impl Manifest {
 struct PluginTool {
     tool: CommandTool,
     executor: Arc<SandboxedExecutor>,
+    session: Option<Arc<PluginSession>>,
     grant: Arc<PluginGrant>,
 }
 
 impl CommandTool {
+    #[cfg(test)]
     fn with_argv<R>(
         &self,
         call: &ToolCall,
+        f: impl FnOnce(&[&str], Option<&[u8]>, String) -> R,
+    ) -> Result<R, AgentError> {
+        self.with_approved_argv(call, None, None, f)
+    }
+
+    fn with_approved_argv<R>(
+        &self,
+        call: &ToolCall,
+        read_dir: Option<&Path>,
+        session: Option<&PluginSession>,
         f: impl FnOnce(&[&str], Option<&[u8]>, String) -> R,
     ) -> Result<R, AgentError> {
         let input = call.args().as_str();
@@ -231,13 +277,24 @@ impl CommandTool {
             // Canonical arguments were validated by the runtime. Escape invisible
             // characters in the view without changing the bytes sent to the tool.
             use std::fmt::Write as _;
-            let mut preview = format!("{{\"argv\":{command},\"stdin\":");
+            let mut preview = if let Some(session) = session {
+                let launcher = serde_json::to_string(session.argv()).map_err(|_| invalid())?;
+                format!(
+                    "{{\"lifecycle\":\"session\",\"argv\":{launcher},\"fixed\":{command},\"stdin\":"
+                )
+            } else {
+                format!("{{\"argv\":{command},\"stdin\":")
+            };
             for c in input.chars() {
                 if escape_preview_char(c) {
                     write!(preview, "\\u{:04x}", u32::from(c)).expect("writing to string");
                 } else {
                     preview.push(c);
                 }
+            }
+            if let Some(dir) = read_dir {
+                preview.push_str(",\"read_only_directory\":");
+                preview.push_str(&serde_json::to_string(dir).map_err(|_| invalid())?);
             }
             preview.push('}');
             if preview.len() > nexus_core::commands::MAX_FULL_APPROVAL_PREVIEW_BYTES {
@@ -269,7 +326,12 @@ impl ToolPort for PluginTool {
     }
 
     fn approval_preview(&self, call: &ToolCall) -> Result<Option<String>, AgentError> {
-        self.tool.with_argv(call, |_, _, preview| Some(preview))
+        self.tool.with_approved_argv(
+            call,
+            self.executor.plugin_read_grant(),
+            self.session.as_deref(),
+            |_, _, preview| Some(preview),
+        )
     }
 
     fn availability(&self) -> ToolAvailability {
@@ -282,10 +344,22 @@ impl ToolPort for PluginTool {
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
         self.tool
-            .with_argv(call, |argv, input, _| {
-                self.executor
-                    .execute_argv(argv, input, context, &self.grant)
-            })
+            .with_approved_argv(
+                call,
+                self.executor.plugin_read_grant(),
+                self.session.as_deref(),
+                |argv, input, _| {
+                    if let Some(session) = &self.session {
+                        let args =
+                            serde_json::to_string(argv).expect("string array is serializable");
+                        let frame = format!("[{args},{}]", call.args().as_str()).into_bytes();
+                        session.execute(&self.executor, &self.grant, frame, context)
+                    } else {
+                        self.executor
+                            .execute_argv(argv, input, context, &self.grant)
+                    }
+                },
+            )
             .unwrap_or_else(|_| {
                 ToolOutcome::new(
                     ExecutionStatus::Denied,
@@ -325,6 +399,106 @@ mod tests {
             tool.id().clone(),
             args,
         ))
+    }
+
+    #[test]
+    fn session_manifest_requires_fixed_absolute_launcher_and_framed_tools() {
+        let mut value = structured_manifest(&["selected"]);
+        value["session_argv"] = json!(["/bin/cat"]);
+        assert!(Manifest::parse(&value).is_err());
+        value["tools"][0]["exec"]["input"] = json!("json-session");
+        assert!(Manifest::parse(&value).is_ok());
+        value["session_argv"][0] = json!("cat");
+        assert!(Manifest::parse(&value).is_err());
+        value["session_argv"][0] = json!("/bin/cat");
+        value["tools"][0]["exec"]["argv"] = json!([{"arg":"query"}]);
+        assert!(Manifest::parse(&value).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn session_plugin_shares_state_between_selected_tools_not_registrations() {
+        let script = concat!(
+            r#"touch "$TMPDIR/marker" || exit; n=0; "#,
+            r#"while IFS= read -r line; do id=${line#?}; id=${id%%,*}; "#,
+            r#"n=$((n+1)); printf '[%s,"ok","%s:%s"]\n' "$id" "$n" "$TMPDIR"; done"#
+        );
+        let mut value = structured_manifest(&["first"]);
+        value["session_argv"] = json!(["/bin/sh", "-c", script]);
+        value["tools"][0]["exec"]["input"] = json!("json-session");
+        let mut second = value["tools"][0].clone();
+        second["name"] = json!("second");
+        second["exec"]["argv"] = json!(["second"]);
+        value["tools"].as_array_mut().unwrap().push(second);
+        let workspace = crate::exec::PluginScratch::new().unwrap();
+        let executor = Arc::new(
+            SandboxedExecutor::with_root(&workspace.0)
+                .unwrap()
+                .with_network_access(false),
+        );
+        let grant = Arc::new(PluginGrant::new(true));
+        let register = || {
+            Manifest::parse(&value)
+                .unwrap()
+                .register(executor.clone(), grant.clone())
+                .collect::<Vec<_>>()
+        };
+        let call = |registration: &ToolRegistration| {
+            let port = registration.port();
+            let call = structured_call(&port.describe(), r#"{"query":"x","limits":[]}"#).unwrap();
+            let preview: Value =
+                serde_json::from_str(&port.approval_preview(&call).unwrap().unwrap()).unwrap();
+            assert_eq!(preview["lifecycle"], "session");
+            assert_eq!(preview["argv"][0], "/bin/sh");
+            let context = ToolContext::new(
+                4096,
+                std::time::Duration::from_secs(3),
+                false,
+                nexus_core::ApprovedScope::new(format!("tool:{}", port.describe().id().name()))
+                    .unwrap(),
+            )
+            .unwrap()
+            .with_control(
+                nexus_core::CancellationToken::new(),
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+            );
+            port.execute(&call, &context)
+        };
+        let one = register();
+        let two = register();
+        let first = {
+            let _probe = crate::exec::session::TEST_PROBE.lock().unwrap();
+            call(&one[0])
+        };
+        let second = call(&one[1]);
+        let other = call(&two[0]);
+        for result in [&first, &second, &other] {
+            assert_eq!(
+                result.status(),
+                ExecutionStatus::Succeeded,
+                "{}",
+                result.content()
+            );
+        }
+        let scratch = first.content().strip_prefix("1:").unwrap();
+        assert_eq!(second.content(), format!("2:{scratch}"));
+        let other_scratch = other.content().strip_prefix("1:").unwrap();
+        assert_ne!(scratch, other_scratch);
+        assert!(Path::new(scratch).join("marker").is_file());
+
+        let wait_removed = |path: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while Path::new(path).exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!Path::new(path).exists());
+        };
+        drop(one);
+        wait_removed(scratch);
+        assert!(Path::new(other_scratch).exists());
+        grant.revoke();
+        wait_removed(other_scratch);
+        assert_eq!(call(&two[0]).status(), ExecutionStatus::Denied);
     }
 
     #[test]
@@ -386,6 +560,27 @@ mod tests {
             port.execute(&call, &context)
         };
         let small = json!({"query":"literal ; $(test)","limits":[3.0, -4.0]});
+        let temp = invoke(
+            &[
+                "/bin/sh",
+                "-c",
+                "set -eu; test -d \"$TMPDIR\"; /bin/mkdir \"$TMPDIR/nested\"; /bin/cat > \"$TMPDIR/nested/file\"; printf '%s' \"$TMPDIR\"",
+            ],
+            small.clone(),
+            Duration::from_secs(3),
+        );
+        assert_eq!(
+            temp.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            temp.content()
+        );
+        let path = Path::new(temp.content());
+        assert!(path.is_absolute());
+        assert!(
+            !path.exists(),
+            "plugin scratch must be cleaned after execution"
+        );
         let result = invoke(&["/bin/cat"], small.clone(), Duration::from_secs(3));
         assert_eq!(result.status(), ExecutionStatus::Succeeded);
         let wire: Value = serde_json::from_str(result.content()).unwrap();
@@ -442,6 +637,92 @@ mod tests {
             echo.with_argv(&call(&"x".repeat(1024)), |_, _, _| ())
                 .is_err()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_directory_is_read_only_and_only_visible_to_the_granted_plugin() {
+        use crate::exec::PluginScratch;
+        use nexus_core::ApprovedScope;
+        use std::time::Duration;
+
+        // The strict profile can read /private/tmp; use the user cache so the
+        // grant is the only reason the runtime is readable.
+        let base = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap()
+            .join("Library/Caches");
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.join(format!(
+            "nexus-plugin-grant-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let deps = base.join("deps");
+        let ungranted = base.join("secret");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::create_dir_all(&ungranted).unwrap();
+        let runtime = deps.join("runtime");
+        std::fs::write(&runtime, "runtime-marker").unwrap();
+        let secret = ungranted.join("other");
+        std::fs::write(&secret, "other-marker").unwrap();
+        let workspace = PluginScratch::new().unwrap();
+        let manifest = structured_manifest(&[
+            "/bin/sh",
+            "-c",
+            "read -r input || true; cat \"$1\" || exit; if (printf changed > \"$1\"); then exit 2; fi; if cat \"$2\"; then exit 3; fi; exit 0",
+            "test",
+            runtime.to_str().unwrap(),
+            secret.to_str().unwrap(),
+        ]);
+        let invoke = |executor| {
+            let registration = Manifest::parse(&manifest)
+                .unwrap()
+                .register(Arc::new(executor), Arc::new(PluginGrant::new(true)))
+                .next()
+                .unwrap();
+            let port = registration.port();
+            let call = structured_call(&port.describe(), r#"{"query":"x","limits":[]}"#).unwrap();
+            let context = ToolContext::new(
+                4096,
+                Duration::from_secs(3),
+                false,
+                ApprovedScope::new("tool:plugin_fixture_json").unwrap(),
+            )
+            .unwrap();
+            (
+                port.approval_preview(&call).unwrap().unwrap(),
+                port.execute(&call, &context),
+            )
+        };
+        let executor = || {
+            SandboxedExecutor::with_root(&workspace.0)
+                .unwrap()
+                .with_network_access(false)
+        };
+        let (_, denied) = invoke(executor());
+        assert_eq!(denied.status(), ExecutionStatus::Failed);
+        let deps = deps.canonicalize().unwrap();
+        let (preview, allowed) = invoke(executor().with_plugin_read_directory(&deps).unwrap());
+        assert_eq!(
+            serde_json::from_str::<Value>(&preview).unwrap()["read_only_directory"],
+            deps.to_str().unwrap()
+        );
+        assert_eq!(
+            allowed.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            allowed.content()
+        );
+        assert!(
+            allowed.content().contains("runtime-marker")
+                && !allowed.content().contains("other-marker")
+        );
+        assert_eq!(std::fs::read_to_string(runtime).unwrap(), "runtime-marker");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(target_os = "macos")]

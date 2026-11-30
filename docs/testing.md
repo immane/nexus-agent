@@ -9,6 +9,12 @@ with `cargo nextest run -p nexus-tools -p nexus-server --lib --locked --offline
 -E 'test(plugins::tests)'`. The macOS sandbox checks use local commands, not a
 provider or a real MCP service. Web Node tests cover manifest review and
 displaying complete structured approvals without interpreting their content.
+Session-mode tests additionally cover per-registration isolation, state reuse,
+revocation, idle expiry, timeout, and mismatched response frames. Run
+`cargo test -p nexus-tools --locked --offline --lib exec::session::tests` on
+macOS for the focused lifetime tests. The optional Node bridge tests exercise
+a fake stdio MCP service; see [browser session setup](../plugins/README.md#keep-a-browser-open-across-approved-calls)
+for a real Playwright smoke check.
 
 Tool-network regression tests cover configuration inheritance/CLI overrides and
 macOS sandboxed TCP/UDP loopback connectivity/denial in strict and development

@@ -87,12 +87,14 @@ test('plugin settings import manifest data and enable only on explicit action', 
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const element = (text = '') => ({
     textContent: text, children: [], listeners: {},
+    setAttribute(name, value) { this[name] = value; },
     addEventListener(kind, handler) { this.listeners[kind] = handler; },
     append(...children) { this.children.push(...children); },
     replaceChildren() { this.children = []; },
   });
   const parts = Object.fromEntries(['file', 'status', 'items'].map(id => [`#plugin-${id}`, element()]));
   const calls = [];
+  let directoryGrant = null;
   const manifest = { id: 'fixture', version: 2, tools: [
     { name: 'one', description: '<b>literal</b>', exec: { argv: ['/bin/cat'], input: 'json-stdin' },
       input_schema: { type: 'object' } },
@@ -102,7 +104,9 @@ test('plugin settings import manifest data and enable only on explicit action', 
     node: (_, __, text) => element(text),
     api: async (path, { body }) => {
       calls.push({ path, action: body?.action });
-      return { items: [{ manifest, enabled: body?.action === 'enable' }] };
+      if (body?.action === 'set-read-directory') directoryGrant = body.directory;
+      return { read_directory_supported: true,
+        items: [{ manifest, enabled: body?.action === 'enable', read_directory: directoryGrant }] };
     },
   });
   vm.runInContext(source.slice(source.indexOf('const pluginFile ='), source.indexOf('dom.openSettings.addEventListener')), context);
@@ -114,7 +118,14 @@ test('plugin settings import manifest data and enable only on explicit action', 
   assert.match(row.children[2].textContent, /json-stdin/);
   assert.match(row.children[3].textContent, /"type": "object"/);
   assert.deepEqual(calls, [{ path: '/plugins', action: 'import' }]);
-  row.children[4].listeners.click();
+  const input = row.children.find(child => child['aria-label'] === 'External read-only directory');
+  input.value = '/Applications/Google Chrome.app';
+  row.children.find(child => child.textContent === 'Save read-only directory').listeners.click();
+  assert.equal(directoryGrant, '/Applications/Google Chrome.app');
+  await new Promise(resolve => setImmediate(resolve));
+  const reviewed = parts['#plugin-items'].children[0];
+  assert(reviewed.children.some(child => child.textContent === directoryGrant));
+  reviewed.children.find(child => child.textContent === 'Enable').listeners.click();
   assert.deepEqual(calls.at(-1), { path: '/plugins', action: 'enable' });
 });
 

@@ -1,0 +1,258 @@
+# Optional Nexus command plugins
+
+These standalone Node.js ESM programs use Nexus command-plugin v2. They are
+not Cargo workspace members, are not bundled in the DMG, and are never
+loaded automatically. Node.js 24 LTS is recommended; Node.js 22 also works.
+Only the MCP bridge needs npm dependencies, installed separately.
+
+## Install and import
+
+1. Copy this directory (including `lib/` and all five command directories) to
+   a stable location readable by the Nexus command sandbox. On macOS, a
+   trusted operator-managed location under `/usr/local/share` is one option.
+   Node, Git, Cargo, language servers, and their required files must also be
+   accessible to the sandbox. A runtime installed only under your home
+   directory may not be accessible from other workspaces. Do not loosen
+   sandbox policy to use these plugins.
+2. Use the `manifest.mjs` in the **installed** directory, not a separate
+   checkout, so the generated executable and script paths match the install.
+   It writes one compact manifest to stdout:
+
+   ```sh
+   node /usr/local/share/nexus-plugins/manifest.mjs git-review > git-review.json
+   node /usr/local/share/nexus-plugins/manifest.mjs docs-fetch > docs-fetch.json
+   node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json > mcp-bridge.json
+   ```
+
+   An optional JSON configuration can specify `"node"` (absolute path; default
+   is the running Node executable). Keep the installation files and these
+   configurations trusted. Review their contents again when replacing them.
+3. In authenticated local Web/Desktop, open **Settings → Plugins**, import the
+   manifest, review its fixed command and input schema, and enable it. Start a
+   new session. Changes to tool selections require regenerating the manifest
+   and disabling/removing the old entry before importing the replacement.
+   If you imported an earlier manifest, remove that disabled entry and
+   generate a new one: plugin IDs and their model-visible tool names changed.
+
+Calls still require exact-call approval and use the host's sandbox, network
+policy and deadline. Even tools that only read data are command plugins and
+cannot run in Nexus read-only mode. Returned text is untrusted data. Do not
+put credentials in manifests or setup JSON. Prefer trusted workspaces and
+local tools; for example, Cargo tests can execute project code.
+
+## Tools
+
+| ID | Configuration | Input |
+| --- | --- | --- |
+| `git-review` | Optional absolute `git` path; defaults to `/usr/bin/git`. | `{"view":"status"}` separates staged, unstaged and untracked files. `{"view":"unstaged","path":"src/lib.rs"}` or `staged` gives a bounded diff for a literal workspace-relative path. |
+| `checks` | Required absolute `cargo` path. The toolchain and offline dependencies must already be available in the sandbox. | `{"check":"format"}` runs the workspace format check. `{"check":"validation"}` runs Nexus's targeted validation integration tests; it is bounded, not a substitute for CI. Builds requiring a cold toolchain or cache may be unavailable or time out. |
+| `lsp` | Required absolute `rustAnalyzer` path to a working language-server executable. | `{"operation":"definition","path":"src/lib.rs","line":10,"column":5}`; `references` is also supported. Coordinates are one-based UTF-16. Only workspace results are returned. Experimental: each call starts a fresh server, so cold indexing may time out. |
+| `docs-fetch` | Optional `origins` list of exact public HTTPS documentation origins. Defaults to `https://nodejs.org`, `https://doc.rust-lang.org`, and `https://docs.rs`. Requires tool networking. | `{"url":"https://nodejs.org/en/learn"}`; accepts bounded plain text, Markdown, or best-effort HTML-to-text. Redirects are checked before following. No browser, login, or JavaScript execution. |
+| `mcp-bridge` | Required local stdio service configuration and hand-selected tools, described below. | The selected MCP tool's supported typed arguments, or an explicit mapping. Returns bounded text, including textual resource contents, links and structured results; binary blocks are omitted. |
+
+Use a separate setup JSON for Cargo or rust-analyzer, for example
+`{"rustAnalyzer":"/usr/local/bin/rust-analyzer"}`, then pass it as the second
+argument to `manifest.mjs`. Paths here are examples, not installed dependencies.
+
+**macOS limitation:** The Apple Command Line Tools Git tested here could run
+standalone, but failed inside Nexus's strict sandbox because it opens
+`/dev/null` read/write. The `/usr/bin/git` launcher can also fail to locate the
+developer tools under that sandbox. Do not treat a standalone Git test as
+proof that `git-review` works inside Nexus with your Git installation.
+
+### Select MCP services and tools
+
+Install the locked dependencies in the **installed** `mcp-bridge` directory:
+
+```sh
+npm ci --ignore-scripts --prefix /usr/local/share/nexus-plugins/mcp-bridge
+```
+
+Use trusted local executable paths. The `--list`, `--check` and manifest
+generation commands start configured programs **as your user outside the
+Nexus sandbox** to inspect their schemas. They do not call any MCP tool.
+Passing preflight does not guarantee sandbox compatibility: both the
+service and its data must be reachable inside Nexus. For example, on macOS
+the official filesystem server may fail if it cannot canonicalize a file
+path through a sandbox-restricted ancestor.
+The bridge forwards the private `TMPDIR` assigned by Nexus to local MCP
+servers, but external application bundles are still subject to sandbox read
+permissions.
+
+```json
+{
+  "servers": {
+    "team-docs": ["/usr/local/bin/team-docs-mcp"],
+    "api-docs": ["/usr/local/bin/api-docs-mcp", "--stdio"]
+  },
+  "tools": [
+    {
+      "name": "team-search",
+      "server": "team-docs",
+      "tool": "search_docs",
+      "description": "Search the engineering handbook.",
+      "fixed": { "library": "engineering" }
+    },
+    {
+      "name": "api-read",
+      "server": "api-docs",
+      "tool": "read_page",
+      "description": "Read a page in the public API handbook.",
+      "fixed": { "library": "public-api" },
+      "map": { "id": "page_id" },
+      "inputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"]
+      },
+      "example": { "id": "install" }
+    }
+  ]
+}
+```
+
+```sh
+node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json --list
+node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json --check
+node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json > mcp-bridge.json
+```
+
+Only the selected entries become Nexus tools (up to eight). For a compatible
+MCP schema, the bridge derives the Nexus schema and removes fixed fields from
+model input. If a constraint cannot be represented (for example `pattern`,
+`enum` or `$ref`), supply a Nexus-compatible `inputSchema` and an `example`;
+optional `map` entries map Nexus parameter names to MCP parameter names.
+The complete outgoing arguments are still checked against the live MCP schema.
+
+The fixed command, service alias, MCP tool name, schema fingerprint, mapping
+and fixed arguments appear in the manifest and approval. The final command
+has up to 16 argv elements, each up to 256 bytes. Import itself does not start
+any service. At call time, the bridge starts the selected process in the
+existing Nexus sandbox, verifies that the tool and its schema still match,
+makes one call, then closes the connection. Regenerate and re-import if
+the schema changes. This is the default one-shot behavior. Do not include
+credentials in the configuration.
+
+For a service such as Playwright that starts another program, a selected tool
+may list up to four `requiredFiles` as absolute paths (within the same argv
+budget). The bridge checks they can actually be read **inside the sandbox
+before starting the service**. This does not grant access. For the default
+Chrome installation on macOS, the check for the reported startup failure is:
+
+```json
+{
+  "name": "visit-example",
+  "server": "playwright",
+  "tool": "browser_navigate",
+  "requiredFiles": [
+    "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/Current/Libraries/libaperitif.dylib"
+  ]
+}
+```
+
+This catches the known missing permission without launching Chrome. It is not
+a full browser compatibility test; other dependencies may still fail.
+
+### Browser services on macOS
+
+Nexus always runs command plugins inside its mandatory macOS sandbox. Chromium's
+own sandbox cannot start inside another macOS sandbox, so start Chrome-launching
+MCP services with Chromium's internal sandbox disabled through the MCP server's
+own configuration. Nexus's outer sandbox, approvals, read-only grant and
+private temporary/home directories remain in force. Do not apply this to
+untrusted browsers or services.
+
+For Playwright MCP, configure its `browser.launchOptions.args` and pass the
+file with `--config` in the server command:
+
+```json
+{ "browser": { "launchOptions": { "args": ["--no-sandbox"] } } }
+```
+
+```json
+{
+  "servers": {
+    "playwright": [
+      "/usr/local/bin/node", "/usr/local/lib/node_modules/@playwright/mcp/cli.js",
+      "--config", "/etc/nexus-playwright.json", "--headless", "--isolated"
+    ]
+  },
+  "tools": [{
+    "name": "visit-example",
+    "server": "playwright",
+    "tool": "browser_navigate",
+    "requiredFiles": [
+      "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/Current/Libraries/libaperitif.dylib"
+    ]
+  }]
+}
+```
+
+Then grant this plugin read-only access to `/Applications/Google Chrome.app` in
+**Settings → Plugins**, as described above. Each invocation receives a private
+`TMPDIR` and `HOME`; the bridge forwards them to the MCP service, so browser
+profiles and socket files do not mix with your personal Chrome data. Verified
+with Chrome 158 and Playwright MCP 0.0.86: navigating to `example.com` returned
+the page title and snapshot inside the Nexus sandbox.
+
+### Keep a browser open across approved calls
+
+Add `"lifecycle": "session"` to the MCP setup JSON and select tools from just
+one server. For example, keep `browser_navigate` from the macOS example and add
+these entries to the `tools` array (keep the Chrome `requiredFiles` probe on
+each entry if you want an early diagnostic whichever tool starts first):
+
+```json
+[
+  {
+    "name": "click",
+    "server": "playwright",
+    "tool": "browser_click",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "target": { "type": "string" } },
+      "required": ["target"],
+      "additionalProperties": false
+    },
+    "example": { "target": "#confirm" }
+  },
+  {
+    "name": "snapshot",
+    "server": "playwright",
+    "tool": "browser_snapshot"
+  }
+]
+```
+
+The explicit click schema exposes only `target` and avoids Playwright MCP
+0.0.86's unsupported optional `enum` fields. Run the same `manifest.mjs
+mcp-bridge` command; it now emits a separate `mcp-session` manifest. Import it,
+set its own Chrome read-only grant while it is disabled, enable it, and start a
+new Nexus session. Disable the one-shot plugin if you no longer need it.
+
+In one Nexus session, approve navigation to a trusted test page, then approve a
+click using a target from its snapshot. A follow-up snapshot sees the same page.
+The bridge launches only on the first approved call. Its private profile is not
+shared across Nexus sessions or restored from chat history. Nexus closes the
+connection when the runtime session is released, the plugin is disabled, the
+call is interrupted, or the process is idle for two minutes. A subsequent call
+can start a fresh browser but will not replay the previous action. The verified
+macOS Playwright setup requires tool networking enabled, even on a `data:` page:
+this Playwright version also connects over a Unix socket. The session plugin
+does not override the host's network setting.
+
+Use reviewed services and tools; the bridge cannot enforce a tool's advertised
+semantics. This version does not implement HTTP transport, authentication,
+standalone `resources/read`, prompts, or server persistence across sessions.
+
+## Test
+
+```sh
+node --test plugins/tests/*.test.mjs
+npm ci --ignore-scripts --prefix plugins/mcp-bridge
+node --test plugins/mcp-bridge/test/*.test.mjs
+```
+
+Tests use temporary Git repositories, a fake project-check executable, mock
+LSP/MCP processes, and injected HTTP responses. They require no provider
+credentials or live services.
