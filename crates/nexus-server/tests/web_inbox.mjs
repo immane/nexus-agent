@@ -11,9 +11,11 @@ function fixture() {
   const rendered = [];
   const messages = [];
   const children = [];
+  const pendingRows = [];
   const state = { session: 'session', run: 'first', active: true, connected: true };
   const dom = {
     message: { value: 'second task' },
+    promptInbox: { before(row) { pendingRows.push(row); } },
     sideQuestion: { open: false, dataset: {}, showModal() { this.open = true; } },
     sideQuestionAnswer: { textContent: '' },
     sideQuestionUsage: { textContent: '' },
@@ -39,6 +41,11 @@ function fixture() {
       return inbox;
     },
     renderPromptInbox: input => rendered.push(input),
+    node: (_, __, text = '') => ({
+      textContent: text, children: [], setAttribute() {},
+      append(...children) { this.children.push(...children); },
+      remove() { this.removed = true; },
+    }),
     renderChildCompletion: item => children.push(item),
     appendUserMessage: text => messages.push(text),
     ensureSession: async () => {},
@@ -50,18 +57,24 @@ function fixture() {
     renderMarkdown: (element, answer) => { element.textContent = answer; },
   });
   vm.runInContext(functions, context);
-  return { state, dom, inbox, submitted, rendered, messages, children, run: code => vm.runInContext(code, context) };
+  return { state, dom, inbox, submitted, rendered, messages, children, pendingRows, run: code => vm.runInContext(code, context) };
 }
 
 test('sending while active queues without displaying the waiting prompt as a user turn', async () => {
   const f = fixture();
-  await f.run('sendMessage()');
+  const sending = f.run('sendMessage()');
+  const [row] = f.pendingRows;
+  assert.equal(row.children[0].children[1].textContent, 'Queueing…');
+  assert.deepEqual(f.messages, []);
+  assert.equal(f.dom.message.value, '');
+  await sending;
   assert.equal(f.submitted.length, 1);
   assert.equal(f.submitted[0].delivery, 'queue');
   assert.equal(f.submitted[0].submission_id, 'draft');
   assert.equal(f.dom.message.value, '');
   assert.equal(f.state.run, 'first');
   assert.equal(f.rendered[0].items[0].input, 'second task');
+  assert.equal(row.removed, true);
   assert.deepEqual(f.messages, []);
 });
 

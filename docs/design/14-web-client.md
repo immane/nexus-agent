@@ -457,12 +457,20 @@ contracts:
 | `model-response-discarded` | Warning notice |
 | `context-reduced` | Informational notice |
 | `tool-call-preview` | Preparing-tool status |
-| `tool-started` | Tool card with safe arguments preview |
+| `tool-started` | Tool card with safe arguments preview; adjacent commands in the same run reuse one row, showing the latest command until the group ends, then the command count |
 | `tool-output` | Incremental bounded output |
 | `tool-finished` | Typed status, effect, evidence, output, truncation |
 | `approval-required` | Approval card with exact approval/call identities |
 | `usage` | Stored for the reply footer; unknown values are never filled in |
-| `run-finished` | Reply footer: copy, usage chip and breakdown, time; a non-completed outcome, `Save failed`, and any typed error are shown explicitly |
+| `run-finished` | Reply footer: copy, usage chip and breakdown, time; non-completed outcomes and `Save failed` remain visible, and typed error details expand on demand |
+
+Command failures and missing results remain visible as status labels without
+opening command output. Active command rows use a moving text highlight unless
+the system requests reduced motion.
+`host_search` appears as `SEARCH` with the query and search path when its
+argument preview is available.
+`EDIT` opens automatically only on success with a visible diff. It stays
+collapsed by default without a diff, on failure, or without a final result.
 
 Sequence numbers are tracked per run. Duplicate sequence numbers are ignored;
 gaps produce an explicit incomplete-transcript notice. A terminal event always
@@ -499,6 +507,10 @@ The server stream is not a durable replay log. On a stream failure the client:
    and blocks sending rather than assuming completion or failure.
 
 Submission, approval, cancellation, and stream errors are not retried blindly.
+A normal Send clears the composer immediately and displays a `YOU` message
+marked `Sending…` until acknowledged. Queue and Steer show their pending input
+outside the transcript. A definite rejection offers to restore the original
+draft, attachments, and selected Skill without overwriting a newer draft.
 A network failure after a submit request may mean the server accepted a run; the
 UI says the outcome is unknown and does not silently submit again. Starting a
 new session never claims to cancel work that may still be executing.

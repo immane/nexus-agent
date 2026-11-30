@@ -59,6 +59,15 @@ function fixture(respond) {
   } });
   const requests = [];
   const notices = [];
+  const messages = [];
+  const makeNode = (tag, css, text) => ({
+    tag, css, text, children: [],
+    setAttribute() {},
+    append(...children) { this.children.push(...children); },
+    remove() { this.removed = true; },
+    addEventListener(_, listener) { this.click = listener; },
+  });
+  dom.message.focus = () => {};
   let release;
   let failure;
   const context = vm.createContext({
@@ -73,9 +82,20 @@ function fixture(respond) {
     savedSessionMeta: () => ({}), rememberSession() {}, rememberCurrentSession() {},
     stopStream() {}, resetRunState() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
     updateSessionDisplay() {}, populateModels() {}, loadSessionHistory: async () => {},
-    refreshSavedSessions: async () => {}, setRunStatus() {}, addNotice: (_, message) => notices.push(message),
+    refreshSavedSessions: async () => {}, setRunStatus() {},
+    addNotice: (_, message) => {
+      const notice = makeNode('div', 'notice', message);
+      notices.push(notice);
+      return notice;
+    },
+    node: makeNode, flushText() {}, appendNode: message => messages.push(message),
+    imageMime: file => file.type === 'image/png' ? file.type : null,
+    clearDraftAttachments() { state.attachmentDraft = []; state.attachmentDraftId = null; },
+    renderDraftAttachments() {},
+    selectDraftSkill(skill) { state.skillDraft = skill; },
+    readDraftAttachments: async files => files.map(file => ({ name: file.name, text: 'notes' })),
     crypto: { randomUUID: () => 'submission-1' },
-    startDisplayingRun: (run) => { state.run = run; },
+    attachStream: async () => {}, setSessionTitleFromInput() {},
     updateComposerActivity() {}, updateModelDisplay() {}, updateProjectDisplay() {},
     updateConfigBusy() {},
     updateProjectFormControls() {},
@@ -89,10 +109,11 @@ function fixture(respond) {
   for (const [start, end] of [
     ['async function openSavedSession(', 'function resetRunState('],
     ['async function ensureSession(', '/* Sending */'],
-    ['async function sendMessage(', 'function appendUserMessage('],
+    ['function startDisplayingRun(', 'async function askSideQuestion('],
+    ['async function sendMessage(', '// True when an assistant message'],
   ]) vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
   return {
-    state, dom, requests, notices, run: (code) => vm.runInContext(code, context),
+    state, dom, requests, notices, messages, run: (code) => vm.runInContext(code, context),
     pause() { release = {}; release.promise = new Promise((resolve) => { release.resolve = resolve; }); },
     resume() { release.resolve(); },
     fail() { failure = new Error('offline'); },
@@ -188,7 +209,7 @@ test('turning teamwork off is sent as a binding and rebinds an idle saved sessio
   assert.equal(f.requests[1].body.delegation, false);
 });
 
-test('sending to an expired idle session restores the same settings and retries the same submission', async () => {
+test('sending immediately shows one pending user message and confirms it after restoring an expired session', async () => {
   const f = fixture((_, attempt, ApiError) => {
     if (attempt === 1) throw new ApiError(404, 'unknown session');
     if (attempt === 2) return { session: 'old', delegation: false };
@@ -196,7 +217,15 @@ test('sending to an expired idle session restores the same settings and retries 
   });
   Object.assign(f.state, { sessionModel: 'fast', teamwork: false, sessionDelegation: false });
 
-  await f.run('sendMessage()');
+  f.pause();
+  const pending = f.run('sendMessage()');
+  const status = f.messages[0].children[0].children[1];
+  assert.equal(f.dom.message.value, '');
+  assert.equal(status.text, 'Sending…');
+  assert.equal(f.messages[0].children[1].text, 'draft');
+  f.dom.message.value = 'next draft';
+  f.resume();
+  await pending;
 
   assert.deepEqual(f.requests.map(({ path }) => path), [
     '/sessions/old/runs', '/sessions/old/restore', '/sessions/old/runs',
@@ -208,7 +237,9 @@ test('sending to an expired idle session restores the same settings and retries 
   assert.equal(f.requests[2].body.submission_id, 'submission-1');
   assert.equal(f.state.session, 'old');
   assert.equal(f.state.run, 'next-run');
-  assert.equal(f.dom.message.value, '');
+  assert.equal(f.dom.message.value, 'next draft');
+  assert.equal(f.messages.length, 1);
+  assert.equal(status.removed, true);
   assert.deepEqual(f.notices, []);
 });
 
@@ -228,12 +259,14 @@ for (const { name, fail, requests, message, unknown = false, saved = true } of [
     requests: 1, message: /unknown route/ },
   { name: 'an uncertain submission', fail: () => new Error('offline'),
     requests: 1, message: /Do not resend blindly/, unknown: true },
+  { name: 'an invalid acknowledgment', fail: () => null,
+    requests: 1, message: /Do not resend blindly/, unknown: true },
   { name: 'an uncertain retry', fail: (attempt, E) => {
     if (attempt === 1) return new E(404, 'unknown session');
     return attempt === 3 ? new Error('offline') : null;
   }, requests: 3, message: /Do not resend blindly/, unknown: true },
 ]) {
-  test(`${name} leaves the draft intact without further submissions`, async () => {
+  test(`${name} handles the pending draft without further submissions`, async () => {
     const f = fixture((_, attempt, ApiError) => {
       const error = fail(attempt, ApiError);
       if (error) throw error;
@@ -243,13 +276,49 @@ for (const { name, fail, requests, message, unknown = false, saved = true } of [
     await f.run('sendMessage()');
 
     assert.equal(f.requests.length, requests);
-    assert.equal(f.dom.message.value, 'draft');
+    assert.equal(f.dom.message.value, '');
     assert.equal(f.state.session, 'old');
     assert.equal(f.state.inFlightUnknown, unknown);
     assert.equal(f.state.submitting, false);
-    assert.match(f.notices[0], message);
+    assert.match(f.notices[0].text, message);
+    if (unknown) {
+      assert.equal(f.messages[0].children[0].children[1].textContent, 'Submission unknown');
+      assert.equal(f.notices[0].children.length, 0);
+    } else {
+      assert.equal(f.messages[0].removed, true);
+      const [restore, feedback] = f.notices[0].children;
+      assert.equal(restore.text, 'Restore draft');
+      f.dom.message.value = 'new draft';
+      restore.click();
+      assert.match(feedback.textContent, /Clear your current draft/);
+      assert.equal(f.dom.message.value, 'new draft');
+      f.dom.message.value = '';
+      restore.click();
+      assert.equal(f.dom.message.value, 'draft');
+    }
   });
 }
+
+test('an explicit rejection can restore the original attachment and skill without sending again', async () => {
+  const f = fixture((_, attempt, ApiError) => {
+    if (attempt === 2) throw new ApiError(409, 'Skill is no longer available');
+    return {};
+  });
+  const files = [{ name: 'notes.txt', type: 'text/plain' }];
+  const skill = { id: 'user:example' };
+  Object.assign(f.state, { sessionModel: 'fast', attachmentDraft: files, skillDraft: skill });
+  const sending = f.run('sendMessage()');
+  assert.equal(f.state.skillDraft, null);
+  assert.equal(f.state.attachmentDraft.length, 0);
+  assert.match(f.messages[0].children[1].text, /Attached: notes.txt/);
+  await sending;
+  assert.equal(f.requests[0].body.files[0].name, 'notes.txt');
+  assert.equal(f.requests[1].body.skill_id, skill.id);
+  f.notices[0].children[0].click();
+  assert.equal(f.state.attachmentDraft, files);
+  assert.equal(f.state.skillDraft, skill);
+  assert.equal(f.requests.length, 2);
+});
 
 test('sidebar width stays within its limits and leaves half the window for the conversation', () => {
   const context = vm.createContext({});

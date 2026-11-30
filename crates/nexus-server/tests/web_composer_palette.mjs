@@ -96,19 +96,25 @@ test('editing a rejected image restores the draft only when explicitly requested
   const message = { value: '', focus() {} };
   let edit;
   let status;
+  let card;
   const node = (tag) => ({
+    tag,
+    children: [],
     dataset: {},
-    append() {},
+    append(...children) { this.children.push(...children); },
     addEventListener: (_, handler) => { if (tag === 'button') edit = handler; },
   });
   const context = vm.createContext({
     state, dom: { message }, node, usageChip() {}, selectedOutcome() {}, retryLabel() {},
-    appendNode() {}, updateControls() {}, clearDraftAttachments() { state.attachmentDraft = []; },
+    appendNode(element) { card = element; }, updateControls() {}, clearDraftAttachments() { state.attachmentDraft = []; },
     addDraftAttachments(files) { state.attachmentDraft = files; },
     setAttachmentStatus(text) { status = text; },
   });
   vm.runInContext(source.slice(source.indexOf('function appendRunSummary('), source.indexOf('async function verifyTerminalSnapshot(')), context);
-  vm.runInContext(`appendRunSummary({ outcome: 'failed', error: { category: 'InvalidInput' } }, false)`, context);
+  vm.runInContext(`appendRunSummary({ outcome: 'failed', error: { category: 'InvalidInput', message: 'Image rejected' } }, false)`, context);
+  assert.equal(card.children[1].tag, 'details');
+  assert.notEqual(card.children[1].open, true);
+  assert.deepEqual(card.children[1].children.map(child => child.tag), ['summary', 'pre']);
   assert.equal(message.value, '');
   message.value = 'another draft';
   edit();

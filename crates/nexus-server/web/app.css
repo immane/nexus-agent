@@ -1560,18 +1560,21 @@ kbd,
 
 /* Tool activity */
 
-.tool-card {
+.tool-card,
+.command-group {
   min-width: 0;
   border: 0;
   background: transparent;
   overflow: hidden;
 }
 
-.tool-card + .tool-card {
-  margin-top: -14px;
+/* Keep adjacent activity rows compact without changing message spacing. */
+:is(.conversation, .saved-history) > :is(.tool-card, .command-group) + :is(.tool-card, .command-group) {
+  margin-top: -22px;
 }
 
-.tool-card > summary {
+.tool-card > summary,
+.command-group > summary {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1580,23 +1583,30 @@ kbd,
   list-style: none;
 }
 
-.tool-card > summary::-webkit-details-marker {
+.tool-card > summary::-webkit-details-marker,
+.command-group > summary::-webkit-details-marker {
   display: none;
 }
 
-.tool-card > summary::after {
+.tool-card > summary::after,
+.command-group > summary::after {
   content: "›";
   color: var(--muted);
   transition: transform 120ms ease;
 }
 
-.tool-card[open] > summary::after {
+.tool-card[open] > summary::after,
+.command-group[open] > summary::after {
   transform: rotate(90deg);
 }
 
 .tool-name {
   flex: none;
   max-width: 35%;
+}
+
+.tool-name,
+.command-group-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1628,9 +1638,40 @@ kbd,
   overflow-wrap: anywhere;
 }
 
-.tool-card[data-state="running"] .tool-name {
+.tool-card:not([data-kind="exec"])[data-state="running"] .tool-name {
   color: var(--warning);
   animation: blink 1.6s ease-in-out infinite;
+}
+
+.command-group-label {
+  min-width: 0;
+}
+
+.command-group-body {
+  padding-inline-start: 12px;
+}
+
+.tool-card[data-kind="exec"][data-state="running"] .tool-name,
+.command-group[data-state="running"] .command-group-label {
+  color: var(--warning);
+}
+
+@supports (background-clip: text) {
+  @media (prefers-reduced-motion: no-preference) {
+    .tool-card[data-kind="exec"][data-state="running"] .tool-name,
+    .command-group[data-state="running"] .command-group-label {
+      background: linear-gradient(110deg, var(--warning) 35%, var(--fg) 50%, var(--warning) 65%);
+      background-size: 250% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: command-shimmer 1.8s linear infinite;
+    }
+  }
+}
+
+@keyframes command-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
 }
 
 .tool-card pre {
@@ -2251,6 +2292,10 @@ pre {
   border-radius: inherit;
   pointer-events: none;
   animation: composer-breathe 2s ease-in-out infinite;
+}
+
+.submission-status {
+  color: var(--warning);
 }
 
 .prompt-inbox {
