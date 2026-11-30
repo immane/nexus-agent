@@ -42,6 +42,9 @@ function fixture() {
     flushText() {},
     markStreamingDone() {},
     setRunStatus() {},
+    removeNotice() {},
+    updateSessionDisplay() {},
+    updateControls() {},
     queueText: (node, text) => { node.data += text; },
     renderHelperStatus() {},
     formatCompactTokens: (value) => String(value),
@@ -49,7 +52,7 @@ function fixture() {
   vm.runInContext(`
     const MAX_TOOL_CHARS = 64000;
     const HIDDEN_TOOL_NAMES = new Set(['host_read', 'host_list']);
-    const state = { tools: new Map(), delegateJobs: new Map(), run: 'run-1' };
+    const state = { tools: new Map(), delegateJobs: new Map(), approvals: new Map(), run: 'run-1' };
     function appendNode(card) {
       closeCommandGroup(dom.conversation.lastElementChild);
       if (state.historyRender) card.dataset.historySequence = String(state.historyRender.sequence);
@@ -57,9 +60,20 @@ function fixture() {
     }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
+    ${source.slice(source.indexOf('function showApproval('), source.indexOf('async function decide('))}
   `, context);
   return { cards: conversation.children, run: (code) => vm.runInContext(code, context) };
 }
+
+test('structured approval exposes the complete input as literal text', () => {
+  const { cards, run } = fixture();
+  const preview = JSON.stringify({ argv: ['/bin/cat'], stdin: { text: 'x'.repeat(16000) + '<b>end</b>' } });
+  run(`showApproval({ approval: 'approval', call: 'call', args_preview: ${JSON.stringify(preview)} })`);
+  const details = cards[0].children[2];
+  assert.equal(details.open, true);
+  assert.equal(details.children[0].textContent, 'Command and complete JSON input');
+  assert.equal(details.children[1].textContent, preview);
+});
 
 test('exec starts compact, shows safely quoted argv and keeps complete output', () => {
   const { cards, run } = fixture();

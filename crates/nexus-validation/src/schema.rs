@@ -43,6 +43,7 @@ pub(crate) enum NodeSchema {
     Array(ArraySchema),
     String(StringSchema),
     Number(NumberSchema),
+    Integer(NumberSchema),
     Boolean,
     Null,
 }
@@ -116,6 +117,7 @@ fn compile_node(compiler: &mut Compiler, value: &Value) -> Result<NodeSchema, Ag
         "array" => Ok(NodeSchema::Array(compile_array(compiler, object)?)),
         "string" => Ok(NodeSchema::String(compile_string(object)?)),
         "number" => Ok(NodeSchema::Number(compile_number(object)?)),
+        "integer" => Ok(NodeSchema::Integer(compile_number(object)?)),
         "boolean" => {
             compile_scalar(object)?;
             Ok(NodeSchema::Boolean)

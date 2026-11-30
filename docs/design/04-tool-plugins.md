@@ -1,6 +1,6 @@
 # Tool Plugins
 
-Status: Local command plugin v1 is implemented for authenticated Web/desktop
+Status: Local command plugins are implemented for authenticated Web/desktop
 servers. The external protocol transport and process-lifecycle sections remain
 draft design. A plugin is an independently registered capability, not
 necessarily a dynamically loaded library.
@@ -48,6 +48,50 @@ uses the existing strict project command sandbox, network policy, and output
 limits. Read-only runs cannot invoke these tools. Fake and container modes,
 standalone TUI, UI extensions, and bundled executable uploads are not supported
 by this first version.
+
+## Structured command plugin v2
+
+Use v2 for a bridge or script that needs typed arguments or a longer text
+value. The executable and all argv elements are fixed by the manifest:
+
+```json
+{
+  "version": 2,
+  "id": "docs",
+  "tools": [{
+    "name": "search",
+    "description": "Search documentation with a list of result limits",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {"type": "string"},
+        "limits": {"type": "array", "items": {"type": "integer"}}
+      },
+      "required": ["query", "limits"],
+      "additionalProperties": false
+    },
+    "exec": {
+      "argv": ["/usr/local/bin/docs-bridge", "search"],
+      "input": "json-stdin"
+    }
+  }]
+}
+```
+
+The existing [closed schema subset](../../crates/nexus-validation/src/lib.rs)
+is checked at import; unsupported keywords and duplicate keys are rejected.
+The tool receives one canonical UTF-8 JSON object (up to 16 KiB) on stdin,
+terminated by EOF, with no newline or other framing. No model input is placed
+in argv. Approval displays the full command and JSON input, with a separate
+24 KiB bound for the escaped display. If it cannot be displayed whole or
+matches a secret marker, the invocation is refused rather than truncated.
+Do not put credentials in manifests or tool input. Cancel, timeout, and
+partial-input errors do not claim rollback. Output is still bounded text.
+
+For API import, `manifest` accepts either the JSON object or a JSON document as
+a string. The Web client sends the original file text, so malformed or
+duplicate keys reach the same strict validator as direct clients. Existing
+v1 manifests keep their positional-argument format and behavior.
 
 ## Two Execution Paths
 

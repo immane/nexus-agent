@@ -23,13 +23,13 @@
 //!
 //! A schema is an object-root JSON document, and every schema node must be
 //! an object with an explicit `type` of `"object"`, `"array"`, `"string"`,
-//! `"number"`, `"boolean"`, or `"null"`. The closed keyword set is:
+//! `"number"`, `"integer"`, `"boolean"`, or `"null"`. The closed keyword set is:
 //!
 //! - object: `properties`, `required`, `additionalProperties`,
 //!   `minProperties`, `maxProperties`
 //! - array: `items` (required), `minItems`, `maxItems`
 //! - string: `minLength`, `maxLength`
-//! - number: `minimum`, `maximum`
+//! - number and integer: `minimum`, `maximum`
 //!
 //! `$ref`, `$schema`, and every other keyword fail compilation explicitly;
 //! there is no reference resolution and no implicit "any" type. An untyped

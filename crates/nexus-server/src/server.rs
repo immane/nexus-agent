@@ -1770,7 +1770,19 @@ impl Server {
         {
             return Some(response);
         }
-        let parsed: Value = if request.body.is_empty() {
+        let parsed: Value = if request.method == "POST" && request.route_path() == "/plugins" {
+            match std::str::from_utf8(&request.body).ok().and_then(|text| {
+                nexus_validation::parse_object(text, crate::http::MAX_BODY_BYTES).ok()
+            }) {
+                Some(value) => value,
+                None => {
+                    return Some(json_response(
+                        400,
+                        &json::error_body("plugin request is invalid"),
+                    ));
+                }
+            }
+        } else if request.body.is_empty() {
             Value::Null
         } else {
             match serde_json::from_slice(&request.body) {

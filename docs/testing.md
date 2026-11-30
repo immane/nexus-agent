@@ -2,6 +2,14 @@
 
 ## Normal workflow
 
+Command-plugin regressions cover v1 positional arguments, v2 schema validation
+and complete approval previews, literal JSON stdin, concurrent input/output,
+deadline handling, and catalog import/revocation. Run the focused Rust tests
+with `cargo nextest run -p nexus-tools -p nexus-server --lib --locked --offline
+-E 'test(plugins::tests)'`. The macOS sandbox checks use local commands, not a
+provider or a real MCP service. Web Node tests cover manifest review and
+displaying complete structured approvals without interpreting their content.
+
 Tool-network regression tests cover configuration inheritance/CLI overrides and
 macOS sandboxed TCP/UDP loopback connectivity/denial in strict and development
 modes, including a spawned child and IPv6 TCP when available. The UDP test uses

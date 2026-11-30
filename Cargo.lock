@@ -315,6 +315,7 @@ dependencies = [
  "nexus-runtime",
  "nexus-session",
  "nexus-tools",
+ "nexus-validation",
  "serde_json",
  "tokio",
 ]
@@ -336,6 +337,7 @@ dependencies = [
  "nexus-config",
  "nexus-core",
  "nexus-permissions",
+ "nexus-validation",
  "rustix",
  "serde_json",
 ]

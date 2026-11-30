@@ -1,6 +1,6 @@
 //! Runtime-authorized argv execution behind mandatory OS sandbox backends.
 
-use std::io::{Read, Result as IoResult};
+use std::io::{Read, Result as IoResult, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -272,13 +272,14 @@ impl SandboxedExecutor {
             }
             None
         };
-        self.run_argv(&strings, write_dir.as_deref(), context, || true)
+        self.run_argv(&strings, write_dir.as_deref(), None, context, || true)
     }
 
     fn run_argv(
         &self,
         argv: &[&str],
         write_dir: Option<&Path>,
+        input: Option<&[u8]>,
         context: &ToolContext,
         enabled: impl FnOnce() -> bool,
     ) -> Result<(String, bool), Failure> {
@@ -298,7 +299,11 @@ impl SandboxedExecutor {
         }
         self.configure_environment(&mut command);
         command
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // Resolving an external write directory can block on the host
@@ -314,11 +319,21 @@ impl SandboxedExecutor {
             return Err(Failure::Disabled);
         }
         let mut child = command.spawn().map_err(|_| Failure::Spawn)?;
+        let mut stdin = child.stdin.take();
+        let mut remaining = input.unwrap_or_default();
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
         if !both_pipes_nonblocking(set_nonblocking(&stdout), set_nonblocking(&stderr)) {
             abort_unreadable_pipes(&mut child, stdout, stderr);
             return Err(Failure::Output);
+        }
+        if stdin
+            .as_ref()
+            .is_some_and(|pipe| set_nonblocking(pipe).is_err())
+        {
+            drop(stdin.take());
+            abort_unreadable_pipes(&mut child, stdout, stderr);
+            return Err(Failure::Input);
         }
         let mut out = CapturedOutput::new(OUTPUT_LIMIT);
         let mut err = CapturedOutput::new(OUTPUT_LIMIT);
@@ -332,18 +347,21 @@ impl SandboxedExecutor {
                 } else {
                     Failure::TimedOut
                 });
+                drop(stdin.take());
                 terminate_process_group(&mut child);
             }
             if status.is_none() {
                 status = match child.try_wait() {
                     Ok(status) => status,
                     Err(_) => {
+                        drop(stdin.take());
                         terminate_process_group(&mut child);
                         retain_child_until_reaped(&mut child, &mut stdout, &mut stderr);
                         return Err(Failure::Wait);
                     }
                 };
                 if status.is_some() {
+                    drop(stdin.take());
                     // Stop remaining members of the original group as soon as the
                     // direct leader exits; pipe closure alone cannot establish that
                     // a descendant has stopped executing.
@@ -351,9 +369,35 @@ impl SandboxedExecutor {
                     cleanup_deadline = Some(Instant::now() + CLEANUP_GRACE);
                 }
             }
+            if let Some(pipe) = stdin.as_mut() {
+                match pipe.write(remaining) {
+                    Ok(0) if !remaining.is_empty() => {
+                        interruption = Some(Failure::Input);
+                        drop(stdin.take());
+                        terminate_process_group(&mut child);
+                    }
+                    Ok(n) => {
+                        remaining = &remaining[n..];
+                        if remaining.is_empty() {
+                            drop(stdin.take());
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(_) => {
+                        interruption = Some(Failure::Input);
+                        drop(stdin.take());
+                        terminate_process_group(&mut child);
+                    }
+                }
+            }
             if drain_pipe(&mut stdout, &mut out).is_err()
                 || drain_pipe(&mut stderr, &mut err).is_err()
             {
+                drop(stdin.take());
                 terminate_process_group(&mut child);
                 retain_child_until_reaped(&mut child, &mut stdout, &mut stderr);
                 return Err(Failure::Output);
@@ -386,7 +430,13 @@ impl SandboxedExecutor {
                 tv_sec: 0,
                 tv_nsec: 10_000_000,
             };
-            let mut fds = Vec::with_capacity(2);
+            let mut fds = Vec::with_capacity(2 + usize::from(stdin.is_some()));
+            if let Some(pipe) = &stdin {
+                fds.push(rustix::event::PollFd::new(
+                    pipe,
+                    rustix::event::PollFlags::OUT,
+                ));
+            }
             if !out.eof {
                 fds.push(rustix::event::PollFd::new(
                     &stdout,
@@ -404,6 +454,8 @@ impl SandboxedExecutor {
             } else if let Err(error) = rustix::event::poll(&mut fds, Some(&timeout))
                 && error != rustix::io::Errno::INTR
             {
+                drop(fds);
+                drop(stdin.take());
                 terminate_process_group(&mut child);
                 retain_child_until_reaped(&mut child, &mut stdout, &mut stderr);
                 return Err(Failure::Output);
@@ -412,6 +464,9 @@ impl SandboxedExecutor {
         let status = status.ok_or(Failure::Wait)?;
         if let Some(interruption) = interruption {
             return Err(interruption);
+        }
+        if !remaining.is_empty() {
+            return Err(Failure::Input);
         }
         if !out.eof || !err.eof {
             return Err(Failure::Output);
@@ -786,6 +841,7 @@ enum Failure {
     Spawn,
     Wait,
     Output,
+    Input,
     Cancelled,
     TimedOut,
     Exit(String, bool),
@@ -807,13 +863,14 @@ impl SandboxedExecutor {
     pub(crate) fn execute_argv(
         &self,
         argv: &[&str],
+        input: Option<&[u8]>,
         context: &ToolContext,
         enabled: impl Fn() -> bool,
     ) -> ToolOutcome {
         debug_assert!(self.development.is_none());
         Self::outcome(
             if enabled() {
-                self.run_argv(argv, None, context, enabled)
+                self.run_argv(argv, None, input, context, enabled)
             } else {
                 Err(Failure::Disabled)
             },
@@ -884,6 +941,13 @@ impl SandboxedExecutor {
                 EffectState::NotStarted,
                 Evidence::HostObserved,
                 "sandboxed command could not start".to_owned(),
+                false,
+            ),
+            Err(Failure::Input) => (
+                ExecutionStatus::Failed,
+                EffectState::Unknown,
+                Evidence::Uncertain,
+                "sandboxed command did not receive its complete input".to_owned(),
                 false,
             ),
             Err(_) => (

@@ -533,7 +533,8 @@ impl Policy {
     ///   project-relative `path` string;
     /// - `command:<escaped command text>` when they carry a non-empty
     ///   `command` string or `argv` string/string-array;
-    /// - `tool:<name>` otherwise.
+    /// - `tool:<name>` otherwise and for host command plugins, whose input
+    ///   fields do not describe built-in operation scopes.
     ///
     /// Commands always require confirmation; this only describes the
     /// resource. The returned scope never authorizes execution by itself,
@@ -574,6 +575,11 @@ impl Policy {
                 }
                 None => bounded_scope(&format!("tool:{}", call.tool().name())),
             };
+        }
+        // Command-plugin arguments are tool data, even when their schema
+        // happens to name a field `path`, `command`, or `argv`.
+        if call.tool().name().starts_with("plugin_") {
+            return bounded_scope(&format!("tool:{}", call.tool().name()));
         }
         let args = parse_object_args(call)?;
         if let Some(value) = args.get("path") {

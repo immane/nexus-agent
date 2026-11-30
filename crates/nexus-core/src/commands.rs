@@ -21,6 +21,8 @@ use crate::outcomes::{
 pub const MAX_INPUT_BYTES: usize = 65_536;
 /// Maximum safe summary length in bytes for approval and preview text.
 pub const MAX_SUMMARY_BYTES: usize = 1024;
+/// Maximum full command and structured-input preview for explicit approval.
+pub const MAX_FULL_APPROVAL_PREVIEW_BYTES: usize = 24 * 1024;
 /// Maximum text-fragment length in bytes per event (M0-TEST choice).
 pub const MAX_TEXT_FRAGMENT_BYTES: usize = 65_536;
 /// Maximum list limit for metadata lookups (M0-TEST choice; finite only).
@@ -438,12 +440,17 @@ impl ApprovalNotice {
     /// Attaches a caller-redacted bounded preview of the exact normalized
     /// arguments that would execute. Additive builder: [`Self::new`] keeps
     /// its signature and an absent preview stays [`None`].
-    pub fn with_args_preview(
-        mut self,
-        args_preview: impl Into<String>,
-    ) -> Result<Self, AgentError> {
+    pub fn with_args_preview(self, args_preview: impl Into<String>) -> Result<Self, AgentError> {
         let args_preview = args_preview.into();
-        if !is_bounded_safe_text(&args_preview, MAX_SUMMARY_BYTES) {
+        if args_preview.len() > MAX_SUMMARY_BYTES {
+            return Err(command_error("approval args preview is invalid"));
+        }
+        self.with_full_args_preview(args_preview)
+    }
+
+    /// Attaches a complete, bounded invocation preview from a structured adapter.
+    pub fn with_full_args_preview(mut self, args_preview: String) -> Result<Self, AgentError> {
+        if !is_bounded_safe_text(&args_preview, MAX_FULL_APPROVAL_PREVIEW_BYTES) {
             return Err(command_error("approval args preview is invalid"));
         }
         self.args_preview = Some(args_preview);
@@ -475,7 +482,7 @@ impl ApprovalNotice {
             return Err(command_error("approval scope is invalid"));
         }
         if let Some(preview) = &self.args_preview
-            && !is_bounded_safe_text(preview, MAX_SUMMARY_BYTES)
+            && !is_bounded_safe_text(preview, MAX_FULL_APPROVAL_PREVIEW_BYTES)
         {
             return Err(command_error("approval args preview is invalid"));
         }
