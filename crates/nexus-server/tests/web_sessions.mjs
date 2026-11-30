@@ -77,6 +77,7 @@ function fixture() {
     },
     document: {
       createElement: (tag) => new Element(tag),
+      createElementNS: (namespaceURI, tag) => Object.assign(new Element(tag), { namespaceURI }),
       createTextNode: (text) => new Element('#text', text),
     },
   });

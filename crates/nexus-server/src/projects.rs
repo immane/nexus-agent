@@ -102,6 +102,7 @@ fn invalid(message: &'static str) -> ProjectError {
 pub struct ProjectCatalog {
     projects: Vec<Project>,
     next: u64,
+    startup_label: Option<(PathBuf, String)>,
 }
 
 impl Default for ProjectCatalog {
@@ -109,11 +110,41 @@ impl Default for ProjectCatalog {
         Self {
             projects: Vec::new(),
             next: 1,
+            startup_label: None,
         }
     }
 }
 
 impl ProjectCatalog {
+    pub(crate) fn startup_name(&self, path: &Path) -> Option<&str> {
+        self.startup_label
+            .as_ref()
+            .filter(|(root, _)| root == path)
+            .map(|(_, name)| name.as_str())
+    }
+
+    pub(crate) fn rename(
+        &mut self,
+        id: &str,
+        name: &str,
+        startup_root: Option<PathBuf>,
+    ) -> Result<(), ProjectError> {
+        let name = validated_name(name)?;
+        if id == DEFAULT_PROJECT_ID {
+            let root = startup_root.ok_or_else(|| invalid("startup project is unavailable"))?;
+            startup_label_root(&root)?;
+            self.startup_label = Some((root, name.to_owned()));
+        } else {
+            let project = self
+                .projects
+                .iter_mut()
+                .find(|project| project.id == id)
+                .ok_or_else(|| invalid("project is unknown"))?;
+            project.name = name.to_owned();
+        }
+        Ok(())
+    }
+
     /// Returns admitted projects in declaration order.
     #[must_use]
     pub fn projects(&self) -> &[Project] {
@@ -139,12 +170,7 @@ impl ProjectCatalog {
         } else {
             name.trim()
         };
-        if name.is_empty()
-            || name.len() > MAX_PROJECT_NAME_BYTES
-            || name.bytes().any(|byte| byte.is_ascii_control())
-        {
-            return Err(invalid("project name is invalid"));
-        }
+        let name = validated_name(name)?;
         if self.projects.iter().any(|project| project.path == path) {
             return Err(error(
                 ProjectErrorKind::Conflict,
@@ -306,9 +332,9 @@ impl ProjectCatalog {
 
     /// Loads a catalog, treating a missing file as an empty catalog.
     pub fn load(path: &Path) -> Result<Option<Self>, ProjectError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        let mut catalog = match std::fs::read_to_string(path) {
+            Ok(text) => Some(Self::from_json(&text)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => {
                 return Err(error(
                     ProjectErrorKind::Io,
@@ -316,13 +342,94 @@ impl ProjectCatalog {
                 ));
             }
         };
-        Self::from_json(&text).map(Some)
+        if let Some(label) = load_startup_label(&startup_label_path(path))? {
+            catalog.get_or_insert_with(Self::default).startup_label = Some(label);
+        }
+        Ok(catalog)
     }
 
     /// Atomically writes the catalog with owner-only permissions on Unix.
     pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
-        write_project_data(path, self.to_json().as_bytes())
+        let document = self.to_json();
+        if document.len() > MAX_DOCUMENT_BYTES {
+            return Err(invalid("project document is too large"));
+        }
+        write_project_data(path, document.as_bytes())
     }
+
+    pub(crate) fn save_startup_label(&self, catalog_path: &Path) -> Result<(), ProjectError> {
+        let (path, name) = self
+            .startup_label
+            .as_ref()
+            .ok_or_else(|| invalid("startup project label is missing"))?;
+        write_project_data(
+            &startup_label_path(catalog_path),
+            serde_json::json!({"path":startup_label_root(path)?,"name":name})
+                .to_string()
+                .as_bytes(),
+        )
+    }
+}
+
+fn startup_label_root(path: &Path) -> Result<&str, ProjectError> {
+    path.to_str()
+        .filter(|text| {
+            path.is_absolute() && text.len() <= MAX_PROJECT_PATH_BYTES && !text.contains('\0')
+        })
+        .ok_or_else(|| invalid("startup project path cannot be saved"))
+}
+
+fn startup_label_path(catalog_path: &Path) -> PathBuf {
+    catalog_path.with_file_name("startup-project-label.json")
+}
+
+fn load_startup_label(path: &Path) -> Result<Option<(PathBuf, String)>, ProjectError> {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(error(
+                ProjectErrorKind::Io,
+                "startup project label could not be read",
+            ));
+        }
+    };
+    let invalid_label = || invalid("startup project label is invalid");
+    let mut bytes = Vec::new();
+    file.take(MAX_DOCUMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid_label())?;
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(invalid_label());
+    }
+    let label: Value = serde_json::from_slice(&bytes).map_err(|_| invalid_label())?;
+    let label = label
+        .as_object()
+        .filter(|label| label.len() == 2)
+        .ok_or_else(invalid_label)?;
+    let path = label
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid_label)?;
+    startup_label_root(Path::new(path)).map_err(|_| invalid_label())?;
+    let name = label
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid_label)?;
+    Ok(Some((
+        PathBuf::from(path),
+        validated_name(name)?.to_owned(),
+    )))
+}
+
+fn validated_name(name: &str) -> Result<&str, ProjectError> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > MAX_PROJECT_NAME_BYTES || name.chars().any(char::is_control)
+    {
+        return Err(invalid("project name is invalid"));
+    }
+    Ok(name)
 }
 
 pub(crate) fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), ProjectError> {
@@ -533,6 +640,57 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn oversized_rename_does_not_overwrite_catalog() {
+        let root = temp_directory("rename-size");
+        let path = root.join("projects.json");
+        let mut catalog = ProjectCatalog::default();
+        // Use synthetic entries to hit the document boundary independently of
+        // the host filesystem's path length limit.
+        for index in 1..=MAX_PROJECTS {
+            catalog.projects.push(Project {
+                id: format!("project-{index}"),
+                name: "a".to_owned(),
+                path: root.join(index.to_string()),
+            });
+        }
+        let padding = MAX_DOCUMENT_BYTES - catalog.to_json().len();
+        for (index, project) in catalog.projects.iter_mut().enumerate() {
+            project.path.push(
+                "x".repeat(
+                    padding / MAX_PROJECTS - 1 + usize::from(index < padding % MAX_PROJECTS),
+                ),
+            );
+        }
+        let original = catalog.to_json();
+        assert_eq!(original.len(), MAX_DOCUMENT_BYTES);
+        catalog.save(&path).unwrap();
+        catalog.rename("project-1", "ab", None).unwrap();
+        assert_eq!(
+            catalog.save(&path).unwrap_err().kind(),
+            ProjectErrorKind::Invalid
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_rename_rejects_non_utf8_root() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/workspace/\xff"));
+        let mut catalog = ProjectCatalog::default();
+        assert_eq!(
+            catalog
+                .rename(DEFAULT_PROJECT_ID, "New name", Some(root.to_owned()))
+                .unwrap_err()
+                .kind(),
+            ProjectErrorKind::Invalid
+        );
+        assert!(catalog.startup_name(root).is_none());
     }
 
     #[test]

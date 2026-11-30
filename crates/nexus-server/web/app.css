@@ -727,7 +727,8 @@ body[data-sidebar="closed"] .sidebar {
 }
 
 .section-add,
-.tree-project-add {
+.tree-project-add,
+.tree-project-menu {
   flex: none;
   display: grid;
   width: 24px;
@@ -744,14 +745,104 @@ body[data-sidebar="closed"] .sidebar {
 .sidebar:hover .section-add,
 .section-add:focus-visible,
 .tree-project-row:hover .tree-project-add,
-.tree-project-add:focus-visible {
+.tree-project-add:focus-visible,
+.tree-project-row:hover .tree-project-menu,
+.tree-project-menu:focus-visible,
+.tree-project-menu[aria-expanded="true"] {
   opacity: 1;
 }
 
 .section-add:hover:not(:disabled),
-.tree-project-add:hover:not(:disabled) {
+.tree-project-add:hover:not(:disabled),
+.tree-project-menu:hover:not(:disabled),
+.tree-project-menu[aria-expanded="true"] {
   color: var(--fg);
   background: var(--sidebar-active);
+}
+
+.tree-project-menu {
+  place-items: center;
+}
+
+.tree-project-menu svg,
+.project-action svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+}
+
+.tree-project-menu svg {
+  stroke-width: 2;
+}
+
+.popover-panel.project-action-menu {
+  width: 180px;
+  padding: 4px;
+}
+
+.project-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  text-decoration: none;
+  font-size: 12px;
+}
+
+.project-action:hover,
+.project-action:focus-visible {
+  background: var(--sidebar-active);
+}
+
+.project-action svg {
+  color: var(--muted);
+}
+
+.project-action-divider {
+  margin: 4px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.project-action-danger,
+.project-action-danger svg {
+  color: var(--danger);
+}
+
+.project-edit-dialog {
+  width: min(360px, calc(100% - 32px));
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.project-edit-dialog h2 {
+  margin: 0 0 14px;
+  font-size: 16px;
+}
+
+.project-edit-dialog label {
+  display: grid;
+  gap: 6px;
+}
+
+.project-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .project-tree {

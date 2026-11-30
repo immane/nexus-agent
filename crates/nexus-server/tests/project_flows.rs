@@ -413,6 +413,25 @@ fn projects_are_validated_persisted_and_bound_to_sessions() {
     assert_eq!(status, 200, "an unused project is removed: {body}");
     assert_eq!(body["projects"].as_array().unwrap().len(), 1);
 
+    let (_, session) = post(port, "/sessions", &format!(r#"{{"project":{project:?}}}"#));
+    let keep = extra.join("keep.txt");
+    std::fs::write(&keep, "keep").unwrap();
+    assert_eq!(post(port, "/projects/default/remove", "{}").0, 400);
+    let (status, body) = post(port, &format!("/projects/{project}/remove"), "{}");
+    assert_eq!(
+        status, 200,
+        "the project and its sessions are removed: {body}"
+    );
+    assert_eq!(body["deleted_sessions"].as_array().unwrap().len(), 2);
+    assert!(
+        body["deleted_sessions"]
+            .as_array()
+            .unwrap()
+            .contains(&session["session"])
+    );
+    assert_eq!(body["projects"], serde_json::json!([]));
+    assert_eq!(std::fs::read_to_string(keep).unwrap(), "keep");
+
     let _ = std::fs::remove_dir_all(root);
 }
 

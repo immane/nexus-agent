@@ -1415,6 +1415,19 @@ impl Server {
         if sessions.contains_key(&token) {
             return Err(SessionError::new(409, "session is already open"));
         }
+        if let Some(id) = entry
+            .project
+            .as_deref()
+            .filter(|id| *id != DEFAULT_PROJECT_ID)
+            && self
+                .projects
+                .lock()
+                .expect("projects lockable")
+                .find(id)
+                .is_none()
+        {
+            return Err(SessionError::new(409, "project was removed"));
+        }
         // A delete may have committed after the runtime loaded the checkpoint.
         // Recheck under the same map lock used by deletion before publishing it.
         if restore
@@ -2130,6 +2143,10 @@ impl Server {
                 Some(self.pick_project_folder(crate::project_picker::pick_folder))
             }
             Route::RemoveProject { project } => Some(self.remove_project(project)),
+            Route::RemoveProjectAndSessions { project } => {
+                Some(self.remove_project_inner(project, true))
+            }
+            Route::RenameProject { project } => Some(self.rename_project(project, body)),
             Route::NotFound => Some(json_response(404, &json::error_body("unknown route"))),
         }
     }
@@ -2526,15 +2543,15 @@ impl Server {
             document["desktop_project_picker"] = Value::Bool(true);
         }
         if enabled {
+            let projects = self.projects.lock().expect("projects lockable");
             if let Some(root) = default_root {
                 let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
                 document["default"] = serde_json::json!({
                     "id": DEFAULT_PROJECT_ID,
-                    "name": "Startup workspace",
+                    "name": projects.startup_name(&root).unwrap_or("Startup workspace"),
                     "path": root.to_string_lossy(),
                 });
             }
-            let projects = self.projects.lock().expect("projects lockable");
             document["projects"] = Value::Array(
                 projects
                     .projects()
@@ -2627,7 +2644,8 @@ impl Server {
         }
         let project = {
             let mut catalog = self.projects.lock().expect("projects lockable");
-            let project = match catalog.add(name, Path::new(path)) {
+            let mut updated = catalog.clone();
+            let project = match updated.add(name, Path::new(path)) {
                 Ok(project) => project,
                 Err(error) => {
                     let status = match error.kind() {
@@ -2639,10 +2657,11 @@ impl Server {
                 }
             };
             if let Some(path) = self.projects_path.as_deref()
-                && catalog.save(path).is_err()
+                && let Err(error) = updated.save(path)
             {
-                return json_response(500, &json::error_body("project list could not be saved"));
+                return project_save_error(error);
             }
+            *catalog = updated;
             project
         };
         let mut reply = serde_json::from_slice::<Value>(&self.projects_body())
@@ -2655,10 +2674,58 @@ impl Server {
         json_response(201, &body_json(reply))
     }
 
+    fn rename_project(&self, id: &str, body: &Value) -> Response {
+        if self.auth_token.is_none() {
+            return json_response(
+                503,
+                &json::error_body("server authentication is not configured"),
+            );
+        }
+        let root = match &self.tools_mode {
+            ToolsMode::Development { root } | ToolsMode::RealFiles { root } => root,
+            _ => return json_response(409, &json::error_body("projects are not enabled")),
+        };
+        let Some(name) =
+            body_str(body, "name").filter(|_| body.as_object().is_some_and(|body| body.len() == 1))
+        else {
+            return json_response(400, &json::error_body("project name is invalid"));
+        };
+        {
+            let mut catalog = self.projects.lock().expect("projects lockable");
+            if id != DEFAULT_PROJECT_ID && catalog.find(id).is_none() {
+                return json_response(404, &json::error_body("project is unknown"));
+            }
+            let mut updated = catalog.clone();
+            let startup_root = if id == DEFAULT_PROJECT_ID {
+                root.canonicalize().ok()
+            } else {
+                None
+            };
+            if let Err(error) = updated.rename(id, name, startup_root) {
+                return json_response(400, &json::error_body(error.message()));
+            }
+            if let Some(path) = self.projects_path.as_deref()
+                && let Err(error) = if id == DEFAULT_PROJECT_ID {
+                    updated.save_startup_label(path)
+                } else {
+                    updated.save(path)
+                }
+            {
+                return project_save_error(error);
+            }
+            *catalog = updated;
+        }
+        json_response(200, &self.projects_body())
+    }
+
     /// Removes one project. The reserved startup workspace cannot be removed
     /// and a project referenced by any retained session is refused so an
     /// already-granted tool root is not silently orphaned.
     fn remove_project(&self, id: &str) -> Response {
+        self.remove_project_inner(id, false)
+    }
+
+    fn remove_project_inner(&self, id: &str, delete_sessions: bool) -> Response {
         if self.auth_token.is_none() {
             return json_response(
                 503,
@@ -2677,18 +2744,16 @@ impl Server {
                 &json::error_body("the startup project cannot be removed"),
             );
         }
-        let in_use = self
-            .sessions
-            .lock()
-            .expect("sessions lockable")
-            .values()
-            .any(|session| session.project.as_deref() == Some(id));
-        if in_use {
-            return json_response(409, &json::error_body("project is still used by a session"));
-        }
+        let mut deleted = Vec::new();
         {
+            let mut sessions = self.sessions.lock().expect("sessions lockable");
+            let mut bindings = self
+                .session_projects
+                .lock()
+                .expect("session projects lockable");
             let mut catalog = self.projects.lock().expect("projects lockable");
-            if let Err(error) = catalog.remove(id) {
+            let mut updated = catalog.clone();
+            if let Err(error) = updated.remove(id) {
                 let status = if error.kind() == ProjectErrorKind::Invalid {
                     404
                 } else {
@@ -2696,13 +2761,104 @@ impl Server {
                 };
                 return json_response(status, &json::error_body(error.message()));
             }
-            if let Some(path) = self.projects_path.as_deref()
-                && catalog.save(path).is_err()
-            {
-                return json_response(500, &json::error_body("project list could not be saved"));
+            let mut affected = std::collections::BTreeSet::new();
+            for (token, session) in sessions.iter() {
+                if session.project.as_deref() != Some(id) {
+                    continue;
+                }
+                if !delete_sessions {
+                    return json_response(
+                        409,
+                        &json::error_body("project is still used by a session"),
+                    );
+                }
+                if Arc::strong_count(session) != 1 || !self.session_is_reclaimable(session) {
+                    return json_response(
+                        409,
+                        &json::error_body("a project session is busy; try again after it finishes"),
+                    );
+                }
+                affected.insert(token.clone());
             }
+            if delete_sessions {
+                if let Some(bindings) = bindings.as_ref() {
+                    affected.extend(
+                        bindings
+                            .entries
+                            .iter()
+                            .filter(|(_, project)| project.as_deref() == Some(id))
+                            .map(|(token, _)| token.clone()),
+                    );
+                }
+                if let Some(store) = &self.session_store {
+                    let Ok(saved) = store.list_sessions(nexus_core::store::MAX_SESSIONS) else {
+                        return json_response(
+                            503,
+                            &json::error_body("session store is unavailable"),
+                        );
+                    };
+                    for session in saved
+                        .into_iter()
+                        .filter(|entry| affected.contains(entry.session.as_str()))
+                    {
+                        if store.delete_session(&session.session).is_err() {
+                            return json_response(
+                                503,
+                                &body_json(serde_json::json!({
+                                    "error": "project removal stopped while deleting sessions; some sessions may already have been deleted",
+                                    "deleted_sessions": deleted,
+                                })),
+                            );
+                        }
+                        let token = session.session.as_str();
+                        sessions.remove(token);
+                        deleted.push(token.to_owned());
+                    }
+                }
+                if let Some(bindings) = bindings.as_mut() {
+                    let mut entries = bindings.entries.clone();
+                    entries.retain(|token, _| !affected.contains(token));
+                    if entries.len() != bindings.entries.len() && bindings.save(&entries).is_err() {
+                        return json_response(
+                            503,
+                            &body_json(serde_json::json!({
+                                "error": "project removal stopped while saving session bindings",
+                                "deleted_sessions": deleted,
+                            })),
+                        );
+                    }
+                    bindings.entries = entries;
+                }
+                for token in affected {
+                    if sessions.remove(&token).is_some() {
+                        deleted.push(token);
+                    }
+                }
+            }
+            if let Some(path) = self.projects_path.as_deref()
+                && let Err(error) = updated.save(path)
+            {
+                if delete_sessions {
+                    return json_response(
+                        500,
+                        &body_json(serde_json::json!({
+                            "error": error.message(),
+                            "deleted_sessions": deleted,
+                        })),
+                    );
+                }
+                return project_save_error(error);
+            }
+            *catalog = updated;
         }
-        json_response(200, &self.projects_body())
+        let body = self.projects_body();
+        if !delete_sessions {
+            return json_response(200, &body);
+        }
+        let mut inventory: Value =
+            serde_json::from_slice(&body).expect("projects body is valid JSON");
+        inventory["deleted_sessions"] = serde_json::json!(deleted);
+        json_response(200, &body_json(inventory))
     }
 
     /// Adds or replaces one provider profile. Credential values are never
@@ -4240,6 +4396,12 @@ enum Route<'a> {
     RemoveProject {
         project: &'a str,
     },
+    RemoveProjectAndSessions {
+        project: &'a str,
+    },
+    RenameProject {
+        project: &'a str,
+    },
     /// Anything else.
     NotFound,
 }
@@ -4323,6 +4485,12 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("POST", ["", "projects"]) => Route::AddProject,
         ("POST", ["", "projects", "pick-folder"]) => Route::PickProjectFolder,
+        ("POST", ["", "projects", project, "rename"]) if !project.is_empty() => {
+            Route::RenameProject { project }
+        }
+        ("POST", ["", "projects", project, "remove"]) if !project.is_empty() => {
+            Route::RemoveProjectAndSessions { project }
+        }
         ("DELETE", ["", "projects", project]) if !project.is_empty() => {
             Route::RemoveProject { project }
         }
@@ -4527,6 +4695,14 @@ fn body_json(body: Value) -> Vec<u8> {
     serde_json::to_vec(&body).expect("API body encodes")
 }
 /// Frames a JSON response.
+fn project_save_error(error: crate::projects::ProjectError) -> Response {
+    let status = match error.kind() {
+        ProjectErrorKind::Invalid | ProjectErrorKind::Conflict => 409,
+        ProjectErrorKind::Io => 500,
+    };
+    json_response(status, &json::error_body(error.message()))
+}
+
 fn json_response(status: u16, body: &[u8]) -> Response {
     Response::new(status, "application/json", body.to_vec())
 }
@@ -4900,6 +5076,30 @@ mod tests {
                 .get("project")
                 .is_none()
         );
+        let project = directory.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut catalog = ProjectCatalog::default();
+        let project = catalog.add("Project", &project).unwrap();
+        server.set_projects(catalog, None);
+        assert_eq!(
+            server
+                .import_session_projects(&serde_json::json!({
+                    "projects": {"sess-legacy-b": project.id}
+                }))
+                .status,
+            200
+        );
+        let reply = server.remove_project_inner(&project.id, true);
+        assert_eq!(reply.status, 200);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(
+            body["deleted_sessions"],
+            serde_json::json!(["sess-legacy-b"])
+        );
+        let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
+        assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["sessions"][0]["session"], "sess-legacy-a");
+        assert!(project.path.is_dir());
         drop(server);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -5827,11 +6027,85 @@ mod tests {
         assert_eq!(route_path("POST", "/plugins"), Route::EditPlugins);
         assert_eq!(route_path("POST", "/projects"), Route::AddProject);
         assert_eq!(
+            route_path("POST", "/projects/project-1/rename"),
+            Route::RenameProject {
+                project: "project-1"
+            }
+        );
+        assert_eq!(
             route_path("DELETE", "/projects/project-1"),
             Route::RemoveProject {
                 project: "project-1"
             }
         );
+    }
+
+    #[test]
+    fn project_rename_preserves_ids_paths_and_the_catalog_format() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("nexus-rename-projects-{}", std::process::id()));
+        let startup = root.join("startup");
+        let folder = root.join("registered");
+        std::fs::create_dir_all(&startup).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let catalog_path = root.join("projects.json");
+        let mut catalog = ProjectCatalog::default();
+        let project = catalog.add("Original", &folder).unwrap();
+        catalog.save(&catalog_path).unwrap();
+        let mut server = Server::new(executor.handle().clone());
+        server
+            .set_tools_mode(ToolsMode::Development {
+                root: startup.clone(),
+            })
+            .unwrap();
+        server.set_projects(catalog, Some(catalog_path.clone()));
+        assert_eq!(
+            server
+                .rename_project(&project.id, &serde_json::json!({"name":"New"}))
+                .status,
+            503
+        );
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+
+        for body in [
+            serde_json::json!({"name":"  "}),
+            serde_json::json!({"name":"New","path":"/other"}),
+        ] {
+            assert_eq!(server.rename_project(&project.id, &body).status, 400);
+        }
+        assert_eq!(
+            server
+                .rename_project("project-999", &serde_json::json!({"name":"New"}))
+                .status,
+            404
+        );
+        assert_eq!(
+            server
+                .rename_project(&project.id, &serde_json::json!({"name":" Renamed "}))
+                .status,
+            200
+        );
+        let saved = std::fs::read_to_string(&catalog_path).unwrap();
+        let reply =
+            server.rename_project(DEFAULT_PROJECT_ID, &serde_json::json!({"name":"Primary"}));
+        assert_eq!(reply.status, 200);
+        let inventory: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(inventory["default"]["name"], "Primary");
+        assert_eq!(inventory["projects"][0]["id"], project.id);
+        assert_eq!(inventory["projects"][0]["name"], "Renamed");
+        assert_eq!(inventory["projects"][0]["path"], project.path_text());
+        assert_eq!(std::fs::read_to_string(&catalog_path).unwrap(), saved);
+        let restored = ProjectCatalog::load(&catalog_path).unwrap().unwrap();
+        assert_eq!(
+            restored.startup_name(&startup.canonicalize().unwrap()),
+            Some("Primary")
+        );
+        assert_eq!(restored.startup_name(&folder.canonicalize().unwrap()), None);
+        assert_eq!(server.remove_project(DEFAULT_PROJECT_ID).status, 400);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

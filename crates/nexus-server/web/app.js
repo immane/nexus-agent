@@ -572,10 +572,11 @@ function removeNotice(key) {
 /* HTTP */
 
 class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, payload) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.payload = payload;
   }
 }
 
@@ -602,7 +603,7 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     if (response.status === 401 && options.credential === undefined) markUnauthorized();
-    throw new ApiError(response.status, payload?.error || `Server returned HTTP ${response.status}.`);
+    throw new ApiError(response.status, payload?.error || `Server returned HTTP ${response.status}.`, payload);
   }
   return payload;
 }
@@ -873,6 +874,192 @@ function appendSessionTreeItem(panel, entry, savedBusy) {
   panel.append(item);
 }
 
+function projectActionIcon(kind) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const paths = {
+    more: 'M4 8h.01M8 8h.01M12 8h.01',
+    edit: 'M2.5 13.5l.5-3.5 7.8-7.8 3 3L6 13l-3.5.5Zm7-10 3 3',
+    reveal: 'M2 12l1.5-5h11l-2 6h-10A1.5 1.5 0 0 1 1 11.5V5a1.5 1.5 0 0 1 1.5-1.5H6L7.5 5H13',
+    remove: 'M4 4l8 8m0-8-8 8',
+  };
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', paths[kind]);
+  svg.append(path);
+  return svg;
+}
+
+function sidebarProjectStatus(text, tone) {
+  const status = document.querySelector('#sidebar-project-status');
+  if (!status) return;
+  status.hidden = !text;
+  setStatus(status, text, tone);
+}
+
+async function updateProjectCatalog(project, name) {
+  if (!state.connected || state.projectSaving) return false;
+  const generation = state.connectGeneration;
+  state.projectSaving = true;
+  updateControls();
+  try {
+    const path = `/projects/${encodeURIComponent(project.id)}`;
+    const removing = name === undefined;
+    const reply = await api(`${path}/${removing ? 'remove' : 'rename'}`,
+      { method: 'POST', body: removing ? {} : { name } });
+    if (state.connectGeneration !== generation) return false;
+    if (removing) forgetRemovedProjectSessions(reply?.deleted_sessions);
+    state.projects = reply;
+    populateProjects();
+    renderProjectsList();
+    renderSidebarTree();
+    updateSessionDisplay();
+    const message = name === undefined ? `Removed ${project.label || project.name}.` : `Renamed project to ${name}.`;
+    sidebarProjectStatus(message, 'ok');
+    setFormStatus(dom.projectStatus, message, 'ok');
+    return true;
+  } catch (error) {
+    if (state.connectGeneration === generation && name === undefined) {
+      forgetRemovedProjectSessions(error.payload?.deleted_sessions);
+      await refreshSavedSessions();
+    }
+    throw error;
+  } finally {
+    state.projectSaving = false;
+    updateControls();
+  }
+}
+
+function forgetRemovedProjectSessions(ids) {
+  if (!Array.isArray(ids) || !ids.length) return;
+  const deleted = new Set(ids);
+  state.savedSessions = state.savedSessions.filter(session => !deleted.has(session.session));
+  const index = readSessionIndex();
+  for (const id of deleted) delete index[id];
+  writeSessionIndex(index);
+  if (deleted.has(state.session)) startNewSession({ force: true });
+}
+
+function showProjectActionError(error) {
+  sidebarProjectStatus(error.message, 'error');
+  setFormStatus(dom.projectStatus, error.message, 'error');
+  if (error instanceof ApiError && error.status === 401) markUnauthorized();
+}
+
+function editProjectName(project) {
+  const dialog = node('dialog', 'project-edit-dialog');
+  dialog.setAttribute('aria-label', 'Edit project name');
+  const form = node('form');
+  const title = node('h2', '', 'Edit project');
+  const label = node('label', '', 'Name');
+  const input = node('input');
+  input.type = 'text';
+  input.value = project.label;
+  input.maxLength = 128;
+  input.required = true;
+  label.append(input);
+  const error = node('p', 'status');
+  error.setAttribute('role', 'status');
+  const actions = node('div', 'project-edit-actions');
+  const cancel = node('button', '', 'Cancel');
+  cancel.type = 'button';
+  const save = node('button', 'primary', 'Save');
+  save.type = 'submit';
+  actions.append(cancel, save);
+  form.append(title, label, error, actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('cancel', (event) => { if (save.disabled) event.preventDefault(); });
+  cancel.addEventListener('click', () => dialog.close());
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (!name || new TextEncoder().encode(name).length > 128) {
+      setStatus(error, 'Enter a name of 1–128 bytes.', 'error');
+      return;
+    }
+    if (name === project.label) { dialog.close(); return; }
+    save.disabled = cancel.disabled = input.disabled = true;
+    try {
+      if (await updateProjectCatalog(project, name)) dialog.close();
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) markUnauthorized();
+      setStatus(error, failure.message, 'error');
+    } finally {
+      save.disabled = cancel.disabled = input.disabled = false;
+    }
+  });
+  dialog.showModal();
+  input.select();
+}
+
+async function removeSidebarProject(project) {
+  if (!state.connected || state.projectSaving || state.active || state.submitting || state.connecting
+    || state.historyLoading || state.inFlightUnknown || project.id === 'default') return;
+  if (!window.confirm(`Remove ${project.label || project.name} from Nexus and permanently delete its sessions? The project folder and its files will not be deleted.`)) return;
+  try {
+    await updateProjectCatalog(project);
+  } catch (error) {
+    showProjectActionError(error);
+  }
+}
+
+let openFallbackProjectMenu = null;
+
+function appendProjectMenu(row, project, index, disabled) {
+  const trigger = node('button', 'tree-project-menu');
+  trigger.type = 'button';
+  trigger.disabled = disabled;
+  trigger.title = `Actions for ${project.label}`;
+  trigger.setAttribute('aria-label', trigger.title);
+  trigger.append(projectActionIcon('more'));
+  const panel = node('div', 'popover-panel project-action-menu');
+  panel.id = `project-action-menu-${index}`;
+  panel.setAttribute('popover', 'auto');
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', trigger.title);
+  trigger.setAttribute('popovertarget', panel.id);
+  trigger.setAttribute('aria-controls', panel.id);
+  const append = (kind, title, action, href) => {
+    const item = node(href ? 'a' : 'button', kind === 'remove' ? 'project-action project-action-danger' : 'project-action');
+    if (href) item.href = href;
+    else item.type = 'button';
+    item.append(projectActionIcon(kind), node('span', '', title));
+    item.addEventListener('click', () => {
+      hidePopoverIfOpen(panel);
+      action?.();
+    });
+    panel.append(item);
+  };
+  append('edit', 'Edit', () => editProjectName(project));
+  if (state.embedded && project.path) {
+    append('reveal', 'Reveal in Finder', null, `nexus-agent://reveal-project?id=${encodeURIComponent(project.id)}`);
+  }
+  if (project.id !== 'default') {
+    panel.append(node('hr', 'project-action-divider'));
+    append('remove', 'Remove', () => void removeSidebarProject(project));
+  }
+  panel.addEventListener('toggle', () => {
+    const open = popoverIsOpen(panel);
+    trigger.setAttribute('aria-expanded', String(open));
+    if (!popoverSupported) {
+      // A filtered sidebar clips even fixed descendants. Put the open panel
+      // outside it so viewport-based positioning works in older WebKit.
+      if (open) {
+        document.body.append(panel);
+        openFallbackProjectMenu = panel;
+      } else {
+        row.append(panel);
+        openFallbackProjectMenu = null;
+      }
+    }
+    if (open) positionPopover(panel, trigger, 'start', true);
+  });
+  trigger.setAttribute('aria-expanded', 'false');
+  row.append(trigger, panel);
+}
+
 function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }) {
   const expanded = !state.collapsedProjects.has(projectCollapseKey(group.id));
   const panelId = `project-sessions-${index}`;
@@ -897,6 +1084,7 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
   row.append(toggle);
 
   if (group.id) {
+    appendProjectMenu(row, group, index, !state.connected || projectBusy);
     const add = node('button', 'tree-project-add');
     add.type = 'button';
     add.disabled = !state.connected || projectBusy;
@@ -921,6 +1109,7 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
 }
 
 function renderSidebarTree() {
+  if (openFallbackProjectMenu) hidePopoverIfOpen(openFallbackProjectMenu);
   dom.sidebarTree.replaceChildren();
   const projectsEnabled = Boolean(state.projects?.enabled);
   dom.treeLabel.textContent = state.connected && !projectsEnabled ? 'Sessions' : 'Projects';
@@ -933,7 +1122,7 @@ function renderSidebarTree() {
   if (unassigned.sessions.length) visible.push(unassigned);
 
   const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading;
-  const projectBusy = state.active || state.submitting || state.connecting;
+  const projectBusy = state.active || state.submitting || state.connecting || state.projectSaving;
   if (projectsEnabled) {
     visible.forEach((group, index) => {
       dom.sidebarTree.append(renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }));
@@ -967,6 +1156,10 @@ function updateSidebarProjectControls() {
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-add')) {
     button.disabled = !state.connected || busy;
+  }
+  for (const button of dom.sidebarTree.querySelectorAll('.tree-project-menu')) {
+    button.disabled = !state.connected || busy || Boolean(state.projectSaving);
+    if (button.disabled) hidePopoverIfOpen(document.getElementById(button.getAttribute('popovertarget')));
   }
   dom.addProjectSidebar.disabled = !state.connected || !state.projects?.enabled;
   dom.addProjectSidebar.hidden = state.connected && !state.projects?.enabled;
@@ -1086,23 +1279,7 @@ function renderProjectsList() {
       const actions = node('div', 'config-item-actions');
       const remove = node('button', '', 'Remove');
       remove.type = 'button';
-      remove.addEventListener('click', async () => {
-        remove.disabled = true;
-        try {
-          const payload = await api(`/projects/${encodeURIComponent(project.id)}`, { method: 'DELETE' });
-          state.projects = payload;
-          populateProjects();
-          renderProjectsList();
-          renderSidebarTree();
-          updateControls();
-          updateSessionDisplay();
-          setFormStatus(dom.projectStatus, `Removed ${project.name}.`, 'ok');
-        } catch (error) {
-          setFormStatus(dom.projectStatus, error.message, 'error');
-          if (error instanceof ApiError && error.status === 401) markUnauthorized();
-          remove.disabled = false;
-        }
-      });
+      remove.addEventListener('click', () => void removeSidebarProject(project));
       actions.append(remove);
       item.append(actions);
     }
@@ -1991,7 +2168,8 @@ function renderHistoryItems(items) {
 }
 
 async function openSavedSession(id) {
-  if (!state.connected || !id || state.active || state.submitting || state.connecting || state.historyLoading) return;
+  if (!state.connected || !id || state.active || state.submitting || state.connecting
+    || state.historyLoading || state.projectSaving) return;
   if (state.session === id) return;
   if (state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
   const meta = savedSessionMeta(id) || {};
@@ -2086,7 +2264,7 @@ function updateControls() {
   if (dom.attachFile) {
     dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
   }
-  dom.send.disabled = !connected || state.submitting || state.connecting || state.historyLoading
+  dom.send.disabled = !connected || state.submitting || state.connecting || state.historyLoading || state.projectSaving
     || blocked || (!state.session && !state.selection)
     || (!dom.message.value.trim() && !state.attachmentDraft?.length);
   const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
@@ -2124,7 +2302,7 @@ function updateControls() {
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
         : 'Message or run a task · / commands · @ project files';
-  const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading;
+  const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading || state.projectSaving;
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
   }
@@ -2457,7 +2635,8 @@ async function sendMessage({ steer = false } = {}) {
   const draft = dom.message.value;
   const text = draft.trim();
   const files = state.attachmentDraft || [];
-  if ((!text && !files.length) || !state.connected || state.submitting || state.connecting || state.historyLoading || state.inFlightUnknown) return;
+  if ((!text && !files.length) || !state.connected || state.submitting || state.connecting
+    || state.historyLoading || state.projectSaving || state.inFlightUnknown) return;
   if (text.toLowerCase() === '/skills') {
     dom.message.value = '';
     updateControls();
@@ -6347,7 +6526,7 @@ function usageChip(detail) {
 
 // Popovers sit in the top layer; place them above their trigger and keep
 // them on screen. Positions use CSSOM, which the style CSP allows.
-function positionPopover(panel, anchor, align = 'end') {
+function positionPopover(panel, anchor, align = 'end', below = false) {
   // Rectangles are in viewport pixels; inline offsets are scaled by the page
   // zoom, so convert back before assigning them.
   const zoom = interfaceZoom();
@@ -6357,7 +6536,8 @@ function positionPopover(panel, anchor, align = 'end') {
   const topMargin = margin + (Number.parseFloat(dom.root.style.getPropertyValue('--macos-titlebar-height')) || 0);
   let left = align === 'start' ? rect.left : rect.right - box.width;
   left = Math.max(margin, Math.min(left, window.innerWidth - box.width - margin));
-  let top = rect.top - box.height - margin;
+  const bottom = rect.bottom + margin;
+  let top = below && bottom + box.height <= window.innerHeight - margin ? bottom : rect.top - box.height - margin;
   if (top < topMargin) top = Math.min(rect.bottom + margin, window.innerHeight - box.height - margin);
   panel.style.left = `${left / zoom}px`;
   panel.style.top = `${Math.max(topMargin, top) / zoom}px`;
@@ -6430,6 +6610,7 @@ function readSidebarPreference() {
 }
 
 function setSidebarOpen(open, { persist = false } = {}) {
+  if (!open && openFallbackProjectMenu) hidePopoverIfOpen(openFallbackProjectMenu);
   document.body.dataset.sidebar = open ? 'open' : 'closed';
   const label = open ? 'Hide sidebar' : 'Show sidebar';
   dom.toggleSidebar.setAttribute('aria-expanded', String(open));
