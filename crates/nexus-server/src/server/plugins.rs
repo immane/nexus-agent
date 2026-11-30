@@ -3,26 +3,41 @@
 use super::{Server, SessionError, ToolsMode, body_json, json, json_response};
 use crate::http::Response;
 use nexus_core::ToolRegistration;
-use nexus_tools::{SandboxedExecutor, plugins::Manifest};
+use nexus_tools::{
+    LOCAL_TOOL_COUNT, SandboxedExecutor,
+    plugins::{MAX_MANIFEST_BYTES, Manifest, PluginGrant},
+};
 use serde_json::{Value, json};
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
-const MAX_CATALOG_BYTES: usize = 128 * 1024;
-const MAX_PLUGINS: usize = 8;
+const MAX_PLUGINS: usize = 64;
+// Budget for full-sized manifests plus their enabled flags and array framing.
+const MAX_CATALOG_BYTES: usize = MAX_PLUGINS * (MAX_MANIFEST_BYTES + 32) + 2;
+const MAX_ENABLED_PLUGIN_TOOLS: usize = nexus_core::MAX_TOOL_DEFINITIONS
+    - LOCAL_TOOL_COUNT
+    - super::exploration::Controls::REGISTRATION_COUNT
+    - 1; // Runtime may install host_archive when session storage is available.
+const OVER_CAPACITY: &str = "enabled plugins exceed the session tool limit";
 
 #[derive(Default)]
 pub(super) struct Catalog(Mutex<Option<Vec<Entry>>>);
 
 struct Entry {
     manifest: Value,
-    enabled: Arc<AtomicBool>,
+    tool_count: usize,
+    grant: Arc<PluginGrant>,
+}
+
+fn enabled_tools(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .filter(|e| e.grant.is_enabled())
+        .map(|e| e.tool_count)
+        .sum()
 }
 
 fn invalid() -> SessionError {
@@ -65,7 +80,8 @@ fn load(path: &Path) -> Result<Vec<Entry>, SessionError> {
         }
         entries.push(Entry {
             manifest,
-            enabled: Arc::new(AtomicBool::new(enabled)),
+            tool_count: parsed.tool_count(),
+            grant: Arc::new(PluginGrant::new(enabled)),
         });
     }
     Ok(entries)
@@ -97,13 +113,11 @@ impl Server {
         if lock.is_none() {
             *lock = Some(load(&path)?);
         }
-        let active = lock
-            .as_ref()
-            .unwrap()
-            .iter()
-            .filter(|e| e.enabled.load(Ordering::Acquire));
-        let mut active = active.peekable();
-        if active.peek().is_none() {
+        let entries = lock.as_ref().unwrap();
+        let count = enabled_tools(entries);
+        // Older servers allowed over-capacity catalogs. Leave them editable
+        // without preventing any new session from opening.
+        if count == 0 || count > MAX_ENABLED_PLUGIN_TOOLS {
             return Ok(());
         }
         let executor = Arc::new(
@@ -111,11 +125,11 @@ impl Server {
                 .map_err(|_| unavailable())?
                 .with_network_access(self.tools_settings.network_access),
         );
-        for entry in active {
+        for entry in entries.iter().filter(|e| e.grant.is_enabled()) {
             tools.extend(
                 Manifest::parse(&entry.manifest)
                     .map_err(|_| unavailable())?
-                    .register(executor.clone(), entry.enabled.clone()),
+                    .register(executor.clone(), entry.grant.clone()),
             );
         }
         Ok(())
@@ -150,7 +164,7 @@ impl Server {
         let items = |entries: &[Entry]| -> Vec<Value> {
             entries
                 .iter()
-                .map(|e| json!({"manifest":e.manifest,"enabled":e.enabled.load(Ordering::Acquire)}))
+                .map(|e| json!({"manifest":e.manifest,"enabled":e.grant.is_enabled()}))
                 .collect()
         };
         let mut result = items(entries);
@@ -162,9 +176,8 @@ impl Server {
             let mut imported = None;
             let id = if operation == "import" {
                 let value = match edit["manifest"].as_str() {
-                    Some(text) => {
-                        nexus_validation::parse_object(text, 16 * 1024).map_err(|_| invalid())?
-                    }
+                    Some(text) => nexus_validation::parse_object(text, MAX_MANIFEST_BYTES)
+                        .map_err(|_| invalid())?,
                     None => edit["manifest"].clone(),
                 };
                 let manifest = Manifest::parse(&value).map_err(|_| invalid())?;
@@ -177,7 +190,7 @@ impl Server {
                     ));
                 }
                 result.push(json!({"manifest":value,"enabled":false}));
-                imported = Some(value);
+                imported = Some((value, manifest.tool_count()));
                 None
             } else {
                 let id = edit["id"].as_str().ok_or_else(invalid)?;
@@ -186,8 +199,17 @@ impl Server {
                     .position(|e| e.manifest["id"] == id)
                     .ok_or_else(|| SessionError::new(404, "unknown plugin"))?;
                 match operation {
-                    "enable" | "disable" => result[index]["enabled"] = json!(operation == "enable"),
-                    "remove" if !entries[index].enabled.load(Ordering::Acquire) => {
+                    "enable" => {
+                        let entry = &entries[index];
+                        if !entry.grant.is_enabled()
+                            && enabled_tools(entries) + entry.tool_count > MAX_ENABLED_PLUGIN_TOOLS
+                        {
+                            return Err(SessionError::new(409, OVER_CAPACITY));
+                        }
+                        result[index]["enabled"] = json!(true);
+                    }
+                    "disable" => result[index]["enabled"] = json!(false),
+                    "remove" if !entries[index].grant.is_enabled() => {
                         result.remove(index);
                     }
                     _ => return Err(invalid()),
@@ -200,29 +222,125 @@ impl Server {
             }
             nexus_config::store::save_sidecar(path, &contents).map_err(|_| unavailable())?;
             match id {
-                None => entries.push(Entry {
-                    manifest: imported.expect("imported manifest"),
-                    enabled: Arc::new(AtomicBool::new(false)),
-                }),
+                None => {
+                    let (manifest, tool_count) = imported.expect("imported manifest");
+                    entries.push(Entry {
+                        manifest,
+                        tool_count,
+                        grant: Arc::new(PluginGrant::new(false)),
+                    });
+                }
                 Some(index) if operation == "remove" => {
                     entries.remove(index);
                 }
                 // A fresh grant never reactivates registrations from old sessions.
                 Some(index) if operation == "enable" => {
-                    if !entries[index].enabled.load(Ordering::Acquire) {
-                        entries[index].enabled = Arc::new(AtomicBool::new(true));
+                    if !entries[index].grant.is_enabled() {
+                        entries[index].grant = Arc::new(PluginGrant::new(true));
                     }
                 }
-                Some(index) => entries[index].enabled.store(false, Ordering::Release),
+                Some(index) => entries[index].grant.revoke(),
             }
         }
-        Ok(json_response(200, &body_json(json!({"items":result}))))
+        let mut inventory = json!({"items":result});
+        if enabled_tools(entries) > MAX_ENABLED_PLUGIN_TOOLS {
+            inventory["warning"] = json!(
+                "Enabled plugins exceed the session tool limit. Disable some to use plugins in new sessions."
+            );
+        }
+        Ok(json_response(200, &body_json(inventory)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabling_reserves_session_slots_and_an_old_oversized_catalog_remains_editable() {
+        let root =
+            std::env::temp_dir().join(format!("nexus-plugin-capacity-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("plugins.json");
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut server = Server::new(executor.handle().clone());
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        server
+            .set_tools_mode(ToolsMode::Development { root: root.clone() })
+            .unwrap();
+        let manifest = |id: &str, count: usize| {
+            let tools: Vec<_> = (0..count)
+                .map(|i| json!({"name":format!("echo-{i}"),"description":"Echo","argv":["/bin/echo"]}))
+                .collect();
+            json!({"version":1,"id":id,"tools":tools})
+        };
+        let edit = |value: Value| server.manage_plugin_catalog(&path, Some(&value));
+        for i in 0..MAX_PLUGINS {
+            let id = format!("fixture-{i}");
+            edit(json!({"action":"import","manifest":manifest(&id, 1)}))
+                .ok()
+                .unwrap();
+            if i < MAX_ENABLED_PLUGIN_TOOLS {
+                edit(json!({"action":"enable","id":id})).ok().unwrap();
+            }
+        }
+        let extra_id = format!("fixture-{MAX_ENABLED_PLUGIN_TOOLS}");
+        assert_eq!(
+            edit(json!({"action":"enable","id":extra_id}))
+                .err()
+                .unwrap()
+                .status(),
+            409
+        );
+        assert_eq!(
+            edit(json!({"action":"import","manifest":manifest("overflow", 1)}))
+                .err()
+                .unwrap()
+                .status(),
+            409
+        );
+        let entries = load(&path).ok().unwrap();
+        assert_eq!(entries.len(), MAX_PLUGINS);
+        assert_eq!(enabled_tools(&entries), MAX_ENABLED_PLUGIN_TOOLS);
+        assert!(!entries[MAX_ENABLED_PLUGIN_TOOLS].grant.is_enabled());
+        let (_, tools) = server.session_tools(None).ok().unwrap();
+        assert_eq!(
+            tools.len() + super::super::exploration::Controls::REGISTRATION_COUNT + 1,
+            nexus_core::MAX_TOOL_DEFINITIONS
+        );
+
+        // A manually edited over-capacity catalog stays manageable.
+        let legacy: Vec<_> = entries
+            .iter()
+            .take(MAX_ENABLED_PLUGIN_TOOLS + 1)
+            .map(|entry| json!({"manifest":entry.manifest,"enabled":true}))
+            .collect();
+        nexus_config::store::save_sidecar(&path, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+        *server.plugins.0.lock().unwrap() = None;
+        let reply = server.manage_plugin_catalog(&path, None).ok().unwrap();
+        let inventory: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert!(
+            inventory["warning"]
+                .as_str()
+                .unwrap()
+                .contains("session tool limit")
+        );
+        assert_eq!(
+            server.session_tools(None).ok().unwrap().1.len(),
+            LOCAL_TOOL_COUNT
+        );
+        edit(json!({"action":"disable","id":extra_id}))
+            .ok()
+            .unwrap();
+        assert_eq!(
+            server.session_tools(None).ok().unwrap().1.len(),
+            LOCAL_TOOL_COUNT + MAX_ENABLED_PLUGIN_TOOLS
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn import_enable_disable_and_restart_preserve_explicit_grants() {
@@ -291,16 +409,16 @@ mod tests {
         );
         assert!(
             load(&path).map_err(|e| e.message()).unwrap()[0]
-                .enabled
-                .load(Ordering::Acquire)
+                .grant
+                .is_enabled()
         );
         let old = server.plugins.0.lock().unwrap().as_ref().unwrap()[0]
-            .enabled
+            .grant
             .clone();
         edit(json!({"action":"disable","id":"example"}));
-        assert!(!old.load(Ordering::Acquire));
+        assert!(!old.is_enabled());
         edit(json!({"action":"enable","id":"example"}));
-        assert!(!old.load(Ordering::Acquire));
+        assert!(!old.is_enabled());
         edit(json!({"action":"disable","id":"example"}));
         edit(json!({"action":"remove","id":"example"}));
         assert!(load(&path).map_err(|e| e.message()).unwrap().is_empty());

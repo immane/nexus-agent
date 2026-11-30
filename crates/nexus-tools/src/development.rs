@@ -15,6 +15,9 @@ use nexus_core::{
 };
 use nexus_permissions::DirectoryPolicy;
 
+/// Number of tools in either full local composition, before host extensions.
+pub const LOCAL_TOOL_COUNT: usize = 6;
+
 /// Constructs the real-file strict tool set shared by the TUI and server.
 /// Runtime policy and provider composition remain owned by each entrypoint.
 pub fn strict_tools(root: &Path) -> Result<Vec<ToolRegistration>, AgentError> {
@@ -26,7 +29,7 @@ pub fn strict_tools_with_settings(
     root: &Path,
     settings: &ToolsSettings,
 ) -> Result<Vec<ToolRegistration>, AgentError> {
-    Ok(vec![
+    let tools: [ToolRegistration; LOCAL_TOOL_COUNT] = [
         ToolRegistration::read(Arc::new(ScopedReader::with_root(root)?)),
         ToolRegistration::read(Arc::new(
             ScopedLister::with_root(root)?.with_settings(settings)?,
@@ -39,7 +42,8 @@ pub fn strict_tools_with_settings(
         ToolRegistration::process(Arc::new(
             SandboxedExecutor::with_root(root)?.with_network_access(settings.network_access),
         )),
-    ])
+    ];
+    Ok(Vec::from(tools))
 }
 
 /// Supplies project-local reads for delegated exploration. Unlike development
@@ -156,7 +160,7 @@ pub fn development_file_tools_with_settings(
     // to these preconstructed concrete operations. Their descriptor-bound
     // root is `/` so the operation can cover project and temporary scopes;
     // symlinks are still rejected during the descriptor walk.
-    let operations = vec![
+    let operations: [(ToolAccess, DevelopmentOperation); LOCAL_TOOL_COUNT - 1] = [
         (
             ToolAccess::Read,
             DevelopmentOperation::Read(ScopedReader::with_root(Path::new("/"))?),

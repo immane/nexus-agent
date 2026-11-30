@@ -79,10 +79,8 @@ fn representation_ceiling_is_independent_of_locked_policy_defaults() {
         nexus_core::store::MAX_STORED_MESSAGES,
         Limits::M0_TEST_RETAINED_CONTEXT_ITEMS
     );
-    assert_eq!(
-        nexus_core::provider::MAX_TOOL_DEFINITIONS,
-        Limits::M0_TEST_TOOL_CALLS_PER_TURN as usize
-    );
+    assert_eq!(nexus_core::provider::MAX_TOOL_DEFINITIONS, 64);
+    assert_eq!(Limits::m0_test().max_tool_calls_per_turn, 16);
 }
 
 #[test]

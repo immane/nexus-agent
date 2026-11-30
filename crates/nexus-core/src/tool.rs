@@ -341,6 +341,13 @@ pub trait ToolPort {
         Ok(None)
     }
 
+    /// Reports whether a live host grant can be revoked or has been revoked.
+    /// This nonblocking observation invalidates pending approvals; the adapter
+    /// must also synchronize revocation with the start of any side effects.
+    fn availability(&self) -> ToolAvailability {
+        ToolAvailability::Static
+    }
+
     /// Executes one admitted call and returns its actual outcome,
     /// optionally after emitting bounded progress through events.
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome;
@@ -351,6 +358,14 @@ pub trait ToolPort {
     fn backend_state(&self) -> BackendState {
         BackendState::Ready
     }
+}
+
+/// Live availability of a host tool registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolAvailability {
+    Static,
+    Revocable,
+    Revoked,
 }
 
 fn tool_error(message: &'static str) -> AgentError {

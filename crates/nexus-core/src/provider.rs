@@ -31,12 +31,10 @@ pub const MAX_CONVERSATION_BYTES: usize = 1_048_576;
 pub const MAX_INSTRUCTIONS_BYTES: usize = 16 * 1024;
 /// Maximum runtime-generated context note carried outside conversation history.
 pub const MAX_CONTEXT_NOTE_BYTES: usize = 4 * 1024;
-/// Maximum tool definitions accepted by one request (M0-TEST choice: the
-/// per-turn declared-call bound).
-pub const MAX_TOOL_DEFINITIONS: usize = Limits::M0_TEST_TOOL_CALLS_PER_TURN as usize;
+/// Maximum available tools in one request, independent of the call budget.
+pub const MAX_TOOL_DEFINITIONS: usize = 64;
 /// Maximum aggregate tool-definition payload in bytes: tool identity name
 /// plus description plus schema text (M0-TEST representation choice).
-/// Sized to admit sixteen maximum-length specs with headroom.
 pub const MAX_TOOL_DEFINITION_BYTES: usize = 2_097_152;
 
 /// Provider-defined reasoning effort hint for one request.
@@ -776,7 +774,7 @@ impl ModelRequest {
         if output_budget_bytes == 0 || output_budget_bytes > Limits::M0_TEST_TOOL_OUTPUT_BYTES {
             return Err(port_error("model output budget is invalid"));
         }
-        if enabled_tools.len() > Limits::M0_TEST_TOOL_CALLS_PER_TURN as usize {
+        if enabled_tools.len() > MAX_TOOL_DEFINITIONS {
             return Err(port_error("model request enables too many tools"));
         }
         Ok(Self {

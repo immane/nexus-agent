@@ -75,6 +75,16 @@ test('structured approval exposes the complete input as literal text', () => {
   assert.equal(details.children[1].textContent, preview);
 });
 
+test('tool denial closes the pending approval even when the tool never starts', () => {
+  const { run } = fixture();
+  run(`showApproval({ approval: 'approval', call: 'call' });
+    finishTool({ call: 'call', outcome: { status: 'Denied', effect: 'NotStarted', content: 'tool registration was revoked' } });`);
+  assert.equal(run(`state.approvals.get('approval').root.dataset.decision`), 'denied');
+  assert.equal(run(`state.approvals.get('approval').attempted`), true);
+  assert.equal(run(`state.approvals.get('approval').result.textContent`), 'tool registration was revoked');
+  assert.equal(run(`state.pendingApprovalSeen`), false);
+});
+
 test('exec starts compact, shows safely quoted argv and keeps complete output', () => {
   const { cards, run } = fixture();
   run(`startTool({ call: 'exec', tool: 'host_exec', args_preview: JSON.stringify({ argv: ['echo', "it's a test"] }) });`);
