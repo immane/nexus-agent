@@ -3737,7 +3737,7 @@ impl Runtime {
             expires_at_elapsed,
         )
         .map_err(Terminal::failed)?
-        .with_args_preview(preview)
+        .with_full_args_preview(preview)
         .map_err(Terminal::failed)?;
         notice.session_directory = self
             .shared

@@ -159,8 +159,15 @@ impl Server {
                 return Err(invalid());
             }
             let operation = edit["action"].as_str().ok_or_else(invalid)?;
+            let mut imported = None;
             let id = if operation == "import" {
-                let manifest = Manifest::parse(&edit["manifest"]).map_err(|_| invalid())?;
+                let value = match edit["manifest"].as_str() {
+                    Some(text) => {
+                        nexus_validation::parse_object(text, 16 * 1024).map_err(|_| invalid())?
+                    }
+                    None => edit["manifest"].clone(),
+                };
+                let manifest = Manifest::parse(&value).map_err(|_| invalid())?;
                 if entries.len() >= MAX_PLUGINS
                     || entries.iter().any(|e| e.manifest["id"] == manifest.id)
                 {
@@ -169,7 +176,8 @@ impl Server {
                         "plugin already exists or catalog is full",
                     ));
                 }
-                result.push(json!({"manifest":edit["manifest"],"enabled":false}));
+                result.push(json!({"manifest":value,"enabled":false}));
+                imported = Some(value);
                 None
             } else {
                 let id = edit["id"].as_str().ok_or_else(invalid)?;
@@ -193,7 +201,7 @@ impl Server {
             nexus_config::store::save_sidecar(path, &contents).map_err(|_| unavailable())?;
             match id {
                 None => entries.push(Entry {
-                    manifest: edit["manifest"].clone(),
+                    manifest: imported.expect("imported manifest"),
                     enabled: Arc::new(AtomicBool::new(false)),
                 }),
                 Some(index) if operation == "remove" => {
@@ -244,6 +252,15 @@ mod tests {
             ]}}),
         );
         assert_eq!(result["items"][0]["enabled"], false);
+        let duplicate = json!({"action":"import","manifest":r#"{"version":2,"version":1,"id":"example","tools":[]}"#});
+        assert_eq!(
+            server
+                .manage_plugin_catalog(&path, Some(&duplicate))
+                .err()
+                .unwrap()
+                .status(),
+            400
+        );
         let (_, tools) = server.session_tools(None).map_err(|e| e.message()).unwrap();
         assert!(
             !tools

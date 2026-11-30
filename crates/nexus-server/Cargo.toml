@@ -38,6 +38,7 @@ nexus-openai = { path = "../nexus-openai" }
 # Real root-jailed file reader for opt-in `--tools real` sessions.
 # Mutations stay scripted; reads that escape the jail are denied.
 nexus-tools = { path = "../nexus-tools" }
+nexus-validation = { path = "../nexus-validation" }
 nexus-container = { path = "../nexus-container", optional = true }
 # JSON for the HTTP API only: request parsing and event/snapshot encoding.
 # No HTTP framework is used; the transport is hand-rolled std I/O.

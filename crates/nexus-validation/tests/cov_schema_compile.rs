@@ -326,7 +326,7 @@ fn untyped_or_unsupported_nodes_are_rejected_at_every_position() {
         ("array", "[]"),
         ("object", "{}"),
         ("empty string", r#""""#),
-        ("integer", r#""integer""#),
+        ("int alias", r#""int""#),
         ("any", r#""any""#),
         ("mixed case", r#""Object""#),
         ("padded", r#""object ""#),

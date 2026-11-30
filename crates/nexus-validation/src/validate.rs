@@ -90,7 +90,14 @@ fn validate_node(schema: &NodeSchema, value: &Value) -> Result<(), AgentError> {
             Some(text) => validate_string(string, text),
             None => Err(type_mismatch()),
         },
-        NodeSchema::Number(number) => match value.as_number() {
+        NodeSchema::Number(number) | NodeSchema::Integer(number) => match value.as_number() {
+            Some(value)
+                if matches!(schema, NodeSchema::Integer(_))
+                    && value.is_f64()
+                    && value.as_f64().is_some_and(|value| value.fract() != 0.0) =>
+            {
+                Err(type_mismatch())
+            }
             Some(value) => validate_number(number, value),
             None => Err(type_mismatch()),
         },

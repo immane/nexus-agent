@@ -11,8 +11,8 @@
 use std::time::Duration;
 
 use nexus_core::commands::{
-    MAX_INPUT_BYTES, MAX_LIST_LIMIT, MAX_SUMMARY_BYTES, MAX_TEXT_FRAGMENT_BYTES,
-    checked_next_sequence,
+    MAX_FULL_APPROVAL_PREVIEW_BYTES, MAX_INPUT_BYTES, MAX_LIST_LIMIT, MAX_SUMMARY_BYTES,
+    MAX_TEXT_FRAGMENT_BYTES, checked_next_sequence,
 };
 use nexus_core::content::MAX_ITEM_KEY_LEN;
 use nexus_core::{
@@ -546,7 +546,9 @@ fn approval_notice_public_mutation_is_revalidated() {
         notice.validate().expect_err("empty mutated preview"),
         "approval args preview is invalid",
     );
-    notice.args_preview = Some("p".repeat(MAX_SUMMARY_BYTES + 1));
+    notice.args_preview = Some("p".repeat(MAX_FULL_APPROVAL_PREVIEW_BYTES));
+    notice.validate().expect("full preview limit is inclusive");
+    notice.args_preview = Some("p".repeat(MAX_FULL_APPROVAL_PREVIEW_BYTES + 1));
     assert_invalid(
         notice.validate().expect_err("over-long mutated preview"),
         "approval args preview is invalid",
@@ -555,6 +557,20 @@ fn approval_notice_public_mutation_is_revalidated() {
     notice.validate().expect("restored preview validates");
     notice.args_preview = None;
     notice.validate().expect("absent preview validates");
+}
+
+#[test]
+fn full_approval_preview_has_a_separate_bound_from_the_summary_preview() {
+    let preview = "p".repeat(MAX_FULL_APPROVAL_PREVIEW_BYTES);
+    let base = notice("run tool", "project scope");
+    assert!(base.clone().with_args_preview(preview.as_str()).is_err());
+    let full = base
+        .clone()
+        .with_full_args_preview(preview.clone())
+        .expect("complete preview at the limit is accepted");
+    assert_eq!(full.args_preview(), Some(preview.as_str()));
+    full.validate().expect("complete preview is valid");
+    assert!(base.with_full_args_preview(preview + "p").is_err());
 }
 
 #[test]

@@ -164,7 +164,7 @@ fn schemas_outside_the_closed_subset_are_rejected_at_registration() {
         ),
         (
             "unsupported node type",
-            r#"{"type":"object","properties":{"n":{"type":"integer"}}}"#,
+            r#"{"type":"object","properties":{"n":{"type":"int"}}}"#,
             "schema type is unsupported",
         ),
         (

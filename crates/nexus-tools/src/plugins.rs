@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use crate::SandboxedExecutor;
 
 const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+/// Upper bound on canonical JSON delivered to a command's stdin.
+const MAX_STDIN_BYTES: usize = 16 * 1024;
 
 fn invalid() -> AgentError {
     AgentError::new(
@@ -44,6 +46,7 @@ enum Arg {
 struct CommandTool {
     spec: ToolSpec,
     argv: Vec<Arg>,
+    json_stdin: bool,
 }
 
 pub struct Manifest {
@@ -57,7 +60,8 @@ impl Manifest {
             return Err(invalid());
         }
         let parse = || {
-            if value.as_object()?.len() != 3 || value["version"].as_u64()? != 1 {
+            let version = value["version"].as_u64()?;
+            if value.as_object()?.len() != 3 || !matches!(version, 1 | 2) {
                 return None;
             }
             let id = name(&value["id"])?;
@@ -67,7 +71,8 @@ impl Manifest {
             }
             let mut tools: Vec<CommandTool> = Vec::with_capacity(entries.len());
             for entry in entries {
-                if entry.as_object()?.len() != 3 {
+                let json_stdin = version == 2;
+                if entry.as_object()?.len() != if json_stdin { 4 } else { 3 } {
                     return None;
                 }
                 let tool = name(&entry["name"])?;
@@ -79,7 +84,15 @@ impl Manifest {
                 if description.chars().any(char::is_control) {
                     return None;
                 }
-                let parts = entry["argv"].as_array()?;
+                let parts = if json_stdin {
+                    let exec = &entry["exec"];
+                    if exec.as_object()?.len() != 2 || exec["input"] != "json-stdin" {
+                        return None;
+                    }
+                    exec["argv"].as_array()?
+                } else {
+                    entry["argv"].as_array()?
+                };
                 if !(1..=16).contains(&parts.len()) || !Path::new(parts[0].as_str()?).is_absolute()
                 {
                     return None;
@@ -88,13 +101,15 @@ impl Manifest {
                 let mut fields = serde_json::Map::new();
                 for part in parts {
                     if let Some(text) = part.as_str() {
-                        if text.is_empty() || text.len() > 256 || text.chars().any(char::is_control)
+                        if text.is_empty()
+                            || text.len() > 256
+                            || text.chars().any(escape_preview_char)
                         {
                             return None;
                         }
                         argv.push(Arg::Literal(text.to_owned()));
                     } else {
-                        if part.as_object()?.len() != 1 {
+                        if json_stdin || part.as_object()?.len() != 1 {
                             return None;
                         }
                         let key = name(&part["arg"])?;
@@ -102,11 +117,18 @@ impl Manifest {
                         argv.push(Arg::Input(key.to_owned()));
                     }
                 }
-                let required: Vec<_> = fields.keys().collect();
-                let schema = json!({"type":"object","properties":fields,"required":required,"additionalProperties":false});
+                let schema = if json_stdin {
+                    let schema = entry["input_schema"].to_string();
+                    nexus_validation::CompiledSchema::compile(&schema).ok()?;
+                    schema
+                } else {
+                    let required: Vec<_> = fields.keys().collect();
+                    json!({"type":"object","properties":fields,"required":required,"additionalProperties":false}).to_string()
+                };
                 tools.push(CommandTool {
-                    spec: ToolSpec::new(id, description, schema.to_string()).ok()?,
+                    spec: ToolSpec::new(id, description, schema).ok()?,
                     argv,
+                    json_stdin,
                 });
             }
             Some(Self {
@@ -142,9 +164,17 @@ impl CommandTool {
     fn with_argv<R>(
         &self,
         call: &ToolCall,
-        f: impl FnOnce(&[&str], String) -> R,
+        f: impl FnOnce(&[&str], Option<&[u8]>, String) -> R,
     ) -> Result<R, AgentError> {
-        let args: Value = serde_json::from_str(call.args().as_str()).map_err(|_| invalid())?;
+        let input = call.args().as_str();
+        let args = if self.json_stdin {
+            if input.len() > MAX_STDIN_BYTES {
+                return Err(invalid());
+            }
+            Value::Null
+        } else {
+            serde_json::from_str(input).map_err(|_| invalid())?
+        };
         let mut argv = Vec::with_capacity(self.argv.len());
         for arg in &self.argv {
             argv.push(match arg {
@@ -159,7 +189,26 @@ impl CommandTool {
                     .ok_or_else(invalid)?,
             });
         }
-        let preview = serde_json::to_string(&argv).map_err(|_| invalid())?;
+        let command = serde_json::to_string(&argv).map_err(|_| invalid())?;
+        if self.json_stdin {
+            // Canonical arguments were validated by the runtime. Escape invisible
+            // characters in the view without changing the bytes sent to the tool.
+            use std::fmt::Write as _;
+            let mut preview = format!("{{\"argv\":{command},\"stdin\":");
+            for c in input.chars() {
+                if escape_preview_char(c) {
+                    write!(preview, "\\u{:04x}", u32::from(c)).expect("writing to string");
+                } else {
+                    preview.push(c);
+                }
+            }
+            preview.push('}');
+            if preview.len() > nexus_core::commands::MAX_FULL_APPROVAL_PREVIEW_BYTES {
+                return Err(invalid());
+            }
+            return Ok(f(&argv, Some(input.as_bytes()), preview));
+        }
+        let preview = command;
         // Refuse commands that cannot be shown in full for exact-call approval.
         if preview.len() > nexus_core::commands::MAX_SUMMARY_BYTES
             || preview
@@ -168,8 +217,13 @@ impl CommandTool {
         {
             return Err(invalid());
         }
-        Ok(f(&argv, preview))
+        Ok(f(&argv, None, preview))
     }
+}
+
+fn escape_preview_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 impl ToolPort for PluginTool {
@@ -178,14 +232,15 @@ impl ToolPort for PluginTool {
     }
 
     fn approval_preview(&self, call: &ToolCall) -> Result<Option<String>, AgentError> {
-        self.tool.with_argv(call, |_, preview| Some(preview))
+        self.tool.with_argv(call, |_, _, preview| Some(preview))
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
         self.tool
-            .with_argv(call, |argv, _| {
-                self.executor
-                    .execute_argv(argv, context, || self.enabled.load(Ordering::Acquire))
+            .with_argv(call, |argv, input, _| {
+                self.executor.execute_argv(argv, input, context, || {
+                    self.enabled.load(Ordering::Acquire)
+                })
             })
             .unwrap_or_else(|_| {
                 ToolOutcome::new(
@@ -204,6 +259,110 @@ impl ToolPort for PluginTool {
 mod tests {
     use super::*;
     use nexus_core::{CallId, NormalizedArgs, RunId, TurnId};
+
+    fn structured_manifest(argv: &[&str]) -> Value {
+        json!({"version":2,"id":"fixture","tools":[
+            {"name":"json","description":"Process input","input_schema":{
+                "type":"object","properties":{
+                    "query":{"type":"string"},
+                    "limits":{"type":"array","items":{"type":"integer"}}
+                },"required":["query","limits"],"additionalProperties":false
+            },"exec":{"argv":argv,"input":"json-stdin"}}
+        ]})
+    }
+
+    fn structured_call(tool: &ToolSpec, input: &str) -> Result<ToolCall, AgentError> {
+        let args = nexus_validation::CompiledSchema::compile(tool.input_schema_json())?
+            .validate(input, nexus_core::Limits::M0_TEST_ARG_ASSEMBLY_BYTES)?;
+        Ok(ToolCall::new(
+            RunId::new("run").unwrap(),
+            TurnId::new("turn").unwrap(),
+            CallId::new("call").unwrap(),
+            tool.id().clone(),
+            args,
+        ))
+    }
+
+    #[test]
+    fn structured_input_is_validated_and_preserved_in_the_approval() {
+        let mut value = structured_manifest(&["/bin/cat"]);
+        let manifest = Manifest::parse(&value).unwrap();
+        let tool = &manifest.tools[0];
+        let input = json!({"query":format!("{}\u{202e}\nnext", "x".repeat(2048)), "limits":[4, 6]});
+        let call = structured_call(&tool.spec, &input.to_string()).unwrap();
+        tool.with_argv(&call, |argv, bytes, preview| {
+            assert_eq!(argv, ["/bin/cat"]);
+            assert_eq!(bytes.unwrap(), call.args().as_str().as_bytes());
+            assert!(preview.len() > 1024 && preview.contains("\\u202e"));
+            assert_eq!(
+                serde_json::from_str::<Value>(&preview).unwrap()["stdin"],
+                input
+            );
+        })
+        .unwrap();
+        assert!(structured_call(&tool.spec, r#"{"query":"x","limits":[1.5]}"#).is_err());
+        let large = json!({"query":"x".repeat(MAX_STDIN_BYTES),"limits":[]});
+        let call = structured_call(&tool.spec, &large.to_string()).unwrap();
+        assert!(tool.with_argv(&call, |_, _, _| ()).is_err());
+        value["tools"][0]["input_schema"]["$ref"] = json!("unsupported");
+        assert!(Manifest::parse(&value).is_err());
+        value = structured_manifest(&["/bin/cat"]);
+        value["tools"][0]["exec"]["argv"] = json!(["/bin/cat", {"arg":"query"}]);
+        assert!(Manifest::parse(&value).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stdin_shares_the_sandbox_io_loop_and_deadline() {
+        use nexus_core::{ApprovedScope, CancellationToken};
+        use std::time::{Duration, Instant};
+        let executor = Arc::new(
+            SandboxedExecutor::with_root(Path::new(env!("CARGO_MANIFEST_DIR")))
+                .unwrap()
+                .with_network_access(false),
+        );
+        assert!(executor.sandbox_available());
+        let enabled = Arc::new(AtomicBool::new(true));
+        let invoke = |argv: &[&str], input: Value, duration: Duration| {
+            let tool = Manifest::parse(&structured_manifest(argv))
+                .unwrap()
+                .register(executor.clone(), enabled.clone())
+                .next()
+                .unwrap();
+            let port = tool.port();
+            let call = structured_call(&port.describe(), &input.to_string()).unwrap();
+            let context = ToolContext::new(
+                4096,
+                duration,
+                false,
+                ApprovedScope::new("tool:plugin_fixture_json").unwrap(),
+            )
+            .unwrap()
+            .with_control(CancellationToken::new(), Instant::now() + duration);
+            port.execute(&call, &context)
+        };
+        let small = json!({"query":"literal ; $(test)","limits":[3]});
+        let result = invoke(&["/bin/cat"], small.clone(), Duration::from_secs(3));
+        assert_eq!(result.status(), ExecutionStatus::Succeeded);
+        assert_eq!(
+            serde_json::from_str::<Value>(result.content()).unwrap(),
+            small
+        );
+        let large = json!({"query":"x".repeat(15_000),"limits":[3]});
+        let result = invoke(
+            &[
+                "/bin/sh",
+                "-c",
+                "/usr/bin/head -c 131072 /dev/zero && /bin/cat",
+            ],
+            large.clone(),
+            Duration::from_secs(3),
+        );
+        assert_eq!(result.status(), ExecutionStatus::Succeeded);
+        let result = invoke(&["/bin/sleep", "10"], large, Duration::from_millis(120));
+        assert_eq!(result.status(), ExecutionStatus::TimedOut);
+        assert_eq!(result.effect(), EffectState::Unknown);
+    }
 
     #[test]
     fn manifest_builds_bounded_positional_tools_without_shell_expansion() {
@@ -226,13 +385,17 @@ mod tests {
             )
         };
         let literal = "hello ; $(test)";
-        echo.with_argv(&call(literal), |argv, preview| {
+        echo.with_argv(&call(literal), |argv, input, preview| {
             assert_eq!(argv, ["/bin/echo", literal]);
+            assert!(input.is_none());
             assert_eq!(serde_json::from_str::<Vec<String>>(&preview).unwrap(), argv);
         })
         .unwrap();
-        assert!(echo.with_argv(&call("--option"), |_, _| ()).is_err());
-        assert!(echo.with_argv(&call(&"x".repeat(1024)), |_, _| ()).is_err());
+        assert!(echo.with_argv(&call("--option"), |_, _, _| ()).is_err());
+        assert!(
+            echo.with_argv(&call(&"x".repeat(1024)), |_, _, _| ())
+                .is_err()
+        );
     }
 
     #[cfg(target_os = "macos")]

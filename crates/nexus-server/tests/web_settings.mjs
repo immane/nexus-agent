@@ -74,6 +74,15 @@ test('settings categories select one panel, retain form drafts and reset scrolli
   assert.equal(dom.settingsPanels.find((panel) => !panel.hidden).id, ids.at(-1));
 });
 
+test('missing plugin settings elements do not abort module wiring', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const context = vm.createContext({ document: { querySelector: () => null } });
+  assert.doesNotThrow(() => vm.runInContext(
+    source.slice(source.indexOf('const pluginFile ='), source.indexOf('dom.openSettings.addEventListener')),
+    context,
+  ));
+});
+
 test('plugin settings import manifest data and enable only on explicit action', async () => {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const element = (text = '') => ({
@@ -84,8 +93,9 @@ test('plugin settings import manifest data and enable only on explicit action', 
   });
   const parts = Object.fromEntries(['file', 'status', 'items'].map(id => [`#plugin-${id}`, element()]));
   const calls = [];
-  const manifest = { id: 'fixture', version: 1, tools: [
-    { name: 'one', description: '<b>literal</b>', argv: ['/bin/echo', 'one'] },
+  const manifest = { id: 'fixture', version: 2, tools: [
+    { name: 'one', description: '<b>literal</b>', exec: { argv: ['/bin/cat'], input: 'json-stdin' },
+      input_schema: { type: 'object' } },
   ] };
   const context = vm.createContext({
     document: { querySelector: id => parts[id] },
@@ -101,8 +111,10 @@ test('plugin settings import manifest data and enable only on explicit action', 
   const [row] = parts['#plugin-items'].children;
   assert.match(row.children[0].textContent, /Disabled/);
   assert.equal(row.children[1].textContent, 'one: <b>literal</b>');
+  assert.match(row.children[2].textContent, /json-stdin/);
+  assert.match(row.children[3].textContent, /"type": "object"/);
   assert.deepEqual(calls, [{ path: '/plugins', action: 'import' }]);
-  row.children[3].listeners.click();
+  row.children[4].listeners.click();
   assert.deepEqual(calls.at(-1), { path: '/plugins', action: 'enable' });
 });
 

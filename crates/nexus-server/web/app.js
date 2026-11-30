@@ -4871,8 +4871,10 @@ function showApproval(detail) {
   let directoryChoice = null;
   if (typeof detail.args_preview === 'string' && detail.args_preview) {
     const args = node('details', 'approval-args');
-    args.append(node('summary', '', 'Arguments'));
-    args.append(node('pre', '', clip(detail.args_preview, MAX_TOOL_CHARS)));
+    const stdin = detail.args_preview.startsWith('{"argv":') && detail.args_preview.includes(',"stdin":');
+    args.open = stdin;
+    args.append(node('summary', '', stdin ? 'Command and complete JSON input' : 'Arguments'));
+    args.append(node('pre', '', detail.args_preview));
     root.append(args);
   }
   if (typeof detail.session_directory === 'string' && detail.session_directory) {
@@ -6540,7 +6542,7 @@ for (const button of dom.settingsButtons) {
   button.addEventListener('click', () => {
     const id = button.dataset.settingsSection;
     selectSettingsSection(id);
-    if (id === 'plugins-block') void loadPlugins();
+    if (id === 'plugins-block' && pluginFile) void loadPlugins();
   });
 }
 
@@ -6550,7 +6552,7 @@ const pluginItems = document.querySelector('#plugin-items');
 let pluginBusy = false;
 
 async function loadPlugins(action) {
-  if (pluginBusy) return;
+  if (!pluginFile || !pluginStatus || !pluginItems || pluginBusy) return;
   pluginBusy = true;
   pluginFile.disabled = true;
   pluginItems.inert = true;
@@ -6565,7 +6567,8 @@ async function loadPlugins(action) {
       item.append(node('summary', '', `${manifest.id} · ${enabled ? 'Enabled' : 'Disabled'}`));
       for (const tool of manifest.tools) {
         item.append(node('p', '', `${tool.name}: ${tool.description}`));
-        item.append(node('pre', '', JSON.stringify(tool.argv)));
+        item.append(node('pre', '', JSON.stringify(tool.exec ?? tool.argv)));
+        if (tool.input_schema) item.append(node('pre', '', JSON.stringify(tool.input_schema, null, 2)));
       }
       for (const action of enabled ? ['disable'] : ['enable', 'remove']) {
         const button = node('button', '', action[0].toUpperCase() + action.slice(1));
@@ -6585,13 +6588,13 @@ async function loadPlugins(action) {
   }
 }
 
-pluginFile.addEventListener('change', () => {
+pluginFile?.addEventListener('change', () => {
   const file = pluginFile.files[0];
   pluginFile.value = '';
   if (!file) return;
   void loadPlugins(async () => {
     if (file.size > 16 * 1024) throw new Error('Plugin manifest exceeds 16 KiB.');
-    return { action: 'import', manifest: JSON.parse(await file.text()) };
+    return { action: 'import', manifest: await file.text() };
   });
 });
 
