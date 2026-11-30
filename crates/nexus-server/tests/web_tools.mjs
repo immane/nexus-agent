@@ -60,7 +60,7 @@ function fixture() {
     }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
-    ${source.slice(source.indexOf('function showApproval('), source.indexOf('async function decide('))}
+    ${source.slice(source.indexOf('function showApproval('), source.indexOf('/* Usage */'))}
   `, context);
   return { cards: conversation.children, run: (code) => vm.runInContext(code, context) };
 }
@@ -73,6 +73,25 @@ test('structured approval exposes the complete input as literal text', () => {
   assert.equal(details.open, true);
   assert.equal(details.children[0].textContent, 'Command and complete JSON input');
   assert.equal(details.children[1].textContent, preview);
+});
+
+test('task approval is an explicit alternative offered only for eligible tools', async () => {
+  const { run } = fixture();
+  run(`showApproval({ approval: 'once', call: 'first' });
+    showApproval({ approval: 'task', call: 'second', run_tool: true });`);
+  assert.equal(run(`state.approvals.get('once').approveRun`), null);
+  assert.equal(run(`state.approvals.get('task').approve.textContent`), 'Approve once');
+  assert.equal(run(`state.approvals.get('task').approveRun.textContent`), 'Allow this tool for this task');
+  const body = await run(`(async () => {
+    let sent;
+    globalThis.api = async (_path, options) => { sent = options.body; return { reply: 'accepted' }; };
+    state.connected = true;
+    state.session = 'session-1';
+    await decide(state.approvals.get('task'), true, 'run-tool');
+    return JSON.stringify(sent);
+  })()`);
+  assert.deepEqual(JSON.parse(body), { approval: 'task', call: 'second', scope: 'run-tool' });
+  assert.equal(run(`state.approvals.get('task').root.dataset.decision`), 'approved');
 });
 
 test('tool denial closes the pending approval even when the tool never starts', () => {

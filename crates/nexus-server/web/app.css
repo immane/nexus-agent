@@ -2022,8 +2022,9 @@ pre {
   background: transparent;
 }
 
-.approval-card[data-decision] .approval-title {
-  color: var(--muted);
+.approval-card[data-decision] .approval-head,
+.approval-card[data-decision] .approval-run-note {
+  display: none;
 }
 
 /* Notices and run summary */

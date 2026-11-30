@@ -96,6 +96,9 @@ async function generate(id, cfg) {
       } else {
         tools = selected.map(spec => tool(spec.name, spec.description, spec.input, [...spec.fixed, ...spec.command]));
       }
+      for (const [index, spec] of selected.entries()) {
+        if (spec.runApproval === true) tools[index].run_approval = true;
+      }
       break;
     }
     default: throw new Error('Unknown plugin.');

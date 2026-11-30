@@ -341,6 +341,11 @@ pub trait ToolPort {
         Ok(None)
     }
 
+    /// Whether the operator opted this tool into reusable approval for one run.
+    fn allows_run_approval(&self) -> bool {
+        false
+    }
+
     /// Reports whether a live host grant can be revoked or has been revoked.
     /// This nonblocking observation invalidates pending approvals; the adapter
     /// must also synchronize revocation with the start of any side effects.

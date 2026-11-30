@@ -49,6 +49,7 @@ struct CommandTool {
     spec: ToolSpec,
     argv: Vec<Arg>,
     json_stdin: bool,
+    run_approval: bool,
 }
 
 pub struct Manifest {
@@ -133,7 +134,18 @@ impl Manifest {
             let mut tools: Vec<CommandTool> = Vec::with_capacity(entries.len());
             for entry in entries {
                 let json_stdin = version == 2;
-                if entry.as_object()?.len() != if json_stdin { 4 } else { 3 } {
+                let run_approval = match entry.get("run_approval") {
+                    Some(value) if json_stdin => value.as_bool()?,
+                    Some(_) => return None,
+                    None => false,
+                };
+                if entry.as_object()?.len()
+                    != if json_stdin {
+                        4 + usize::from(entry.get("run_approval").is_some())
+                    } else {
+                        3
+                    }
+                {
                     return None;
                 }
                 let tool = name(&entry["name"])?;
@@ -190,6 +202,7 @@ impl Manifest {
                     spec: ToolSpec::new(id, description, schema).ok()?,
                     argv,
                     json_stdin,
+                    run_approval,
                 });
             }
             Some(Self {
@@ -325,6 +338,10 @@ impl ToolPort for PluginTool {
         self.tool.spec.clone()
     }
 
+    fn allows_run_approval(&self) -> bool {
+        self.tool.run_approval
+    }
+
     fn approval_preview(&self, call: &ToolCall) -> Result<Option<String>, AgentError> {
         self.tool.with_approved_argv(
             call,
@@ -399,6 +416,18 @@ mod tests {
             tool.id().clone(),
             args,
         ))
+    }
+
+    #[test]
+    fn manifest_requires_explicit_boolean_run_approval() {
+        let mut value = structured_manifest(&["/bin/cat"]);
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(!manifest.tools[0].run_approval);
+        value["tools"][0]["run_approval"] = json!(true);
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(manifest.tools[0].run_approval);
+        value["tools"][0]["run_approval"] = json!("true");
+        assert!(Manifest::parse(&value).is_err());
     }
 
     #[test]

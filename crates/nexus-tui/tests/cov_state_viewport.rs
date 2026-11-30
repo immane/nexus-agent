@@ -1167,6 +1167,7 @@ fn forged_notice(seq: u64, summary: String, scope: String, args: Option<String>)
             scope_summary: scope,
             args_preview: args,
             session_directory: None,
+            run_tool: false,
             expires_at_elapsed: EXPIRY,
         }),
     )

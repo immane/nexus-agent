@@ -137,8 +137,8 @@ A v2 manifest can instead include `session_argv`, a fixed absolute executable
 and argument list shared by its tools, and set every tool's `exec.input` to
 `json-session`. In this mode `exec.argv` holds fixed request arguments, not a
 launch command. Each array permits up to 16 entries of 256 bytes each. Import
-and approval show both the launcher and the fixed request arguments; a call
-still requires exact approval and normal schema validation.
+and approval show both the launcher and the fixed request arguments; calls
+still require normal schema validation and are exact-call by default.
 
 The sandboxed launcher receives UTF-8 lines `[sequence, [fixed, input]]` and
 returns one line `[sequence, status, text]` per request. Status is `ok`,
@@ -203,7 +203,16 @@ The coding distribution registers tools for scoped reading, search, patch applic
 
 Command execution is a high-impact capability, not a safe escape hatch around missing tool permissions. Large command output must remain bounded and visibly report truncation.
 
-Under the accepted default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. Plugin annotations cannot grant exemptions. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
+Under the default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
+
+A v2 manifest can mark an individual tool with `run_approval: true`. This
+offers the Web user a separate task-approval action; the annotation does not
+grant approval by itself. An explicit grant is in memory for the active run
+only, keyed by the exact tool identity and policy scope. Subsequent calls may
+use different arguments, but each still passes ordinary schema, preview and
+dispatch checks. The grant does not authorize other tools, read-only runs or
+revoked registrations. Stopping the run ends the grant; it is not restored
+from history.
 
 ## Deferred Mechanisms
 

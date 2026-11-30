@@ -30,7 +30,7 @@ test('discover, preflight and invoke only hand-selected tools across two stdio c
     servers: { one: [node, peer, changed], two: [node, peer] },
     tools: [
       { name: 'search', server: 'one', tool: 'find', fixed: { library: 'engineering' },
-        requiredFiles: [dependency] },
+        requiredFiles: [dependency], runApproval: true },
       { name: 'read', server: 'two', tool: 'read', map: { id: 'uri' },
         inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
         example: { id: 'docs:install' } },
@@ -48,6 +48,8 @@ test('discover, preflight and invoke only hand-selected tools across two stdio c
   assert.equal(manifest.id, 'mcp-bridge');
   assert.deepEqual(manifest.tools.map(tool => tool.name), ['search', 'read']);
   const [search, read] = manifest.tools.map(tool => tool.exec.argv);
+  assert.equal(manifest.tools[0].run_approval, true);
+  assert.equal(Object.hasOwn(manifest.tools[1], 'run_approval'), false);
   assert.equal(search[search.indexOf('--require-readable') + 1], dependency);
   assert(!Object.hasOwn(manifest.tools[0].input_schema.properties, 'library'));
   for (const [argv, input, expected, alias] of [
