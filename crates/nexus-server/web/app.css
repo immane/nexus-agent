@@ -2516,9 +2516,9 @@ textarea::placeholder {
   flex: none;
 }
 
-/* Long status text shortens instead of squeezing into a narrow column. */
+/* Status updates must use spare space without pushing the composer up. */
 .composer-context > #run-status {
-  flex: 0 1 auto;
+  flex: 1 1 0px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

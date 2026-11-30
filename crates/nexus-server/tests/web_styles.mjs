@@ -25,6 +25,14 @@ test('framed controls keep their normal border', () => {
   assert.match(rule('.composer:focus-within'), /border-color:\s*var\(--accent\)\s*;/);
 });
 
+test('run status uses spare footer space regardless of text length', () => {
+  const status = rule('.composer-context > #run-status');
+  assert.match(status, /flex:\s*1 1 0px\s*;/);
+  assert.match(status, /min-width:\s*0\s*;/);
+  assert.match(status, /white-space:\s*nowrap\s*;/);
+  assert.match(status, /text-overflow:\s*ellipsis\s*;/);
+});
+
 test('conversation results do not blur the backdrop', () => {
   for (const { selectors, body } of rules) {
     if (/\.(?:tool-card|helper-card|approval-card|notice|run-card)\b/.test(selectors)) {

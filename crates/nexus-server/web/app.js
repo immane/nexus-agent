@@ -389,6 +389,7 @@ function setStatus(element, text, stateName) {
 function setRunStatus(text, stateName) {
   if (state.historyRender) return;
   setStatus(dom.runStatus, text, stateName);
+  dom.runStatus.title = text;
 }
 
 function setConnectionStatus(text, stateName) {
