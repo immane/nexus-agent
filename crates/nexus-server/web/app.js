@@ -6561,7 +6561,7 @@ async function loadPlugins(action) {
     const body = typeof action === 'function' ? await action() : action;
     const reply = await api('/plugins', body ? { method: 'POST', body } : {});
     pluginItems.replaceChildren();
-    for (const { manifest, enabled } of reply.items) {
+    for (const { manifest, enabled, read_directory: readDirectory } of reply.items) {
       const item = node('details', 'info-box');
       item.open = !enabled;
       item.append(node('summary', '', `${manifest.id} · ${enabled ? 'Enabled' : 'Disabled'}`));
@@ -6569,6 +6569,23 @@ async function loadPlugins(action) {
         item.append(node('p', '', `${tool.name}: ${tool.description}`));
         item.append(node('pre', '', JSON.stringify(tool.exec ?? tool.argv)));
         if (tool.input_schema) item.append(node('pre', '', JSON.stringify(tool.input_schema, null, 2)));
+      }
+      if (readDirectory) {
+        item.append(node('p', '', 'External read-only access (applies to every tool in this plugin):'));
+        item.append(node('pre', '', readDirectory));
+      }
+      if (reply.read_directory_supported && manifest.version === 2 && !enabled) {
+        const directory = node('input');
+        directory.setAttribute('aria-label', 'External read-only directory');
+        directory.placeholder = '/absolute/path/to/runtime';
+        directory.value = readDirectory ?? '';
+        const save = node('button', '', 'Save read-only directory');
+        save.type = 'button';
+        save.addEventListener('click', () => void loadPlugins({
+          action: 'set-read-directory', id: manifest.id, directory: directory.value.trim() || null,
+        }));
+        item.append(node('p', '', 'Optional: allow this plugin to read one trusted runtime folder. Clear and save to remove access.'));
+        item.append(directory, save);
       }
       for (const action of enabled ? ['disable'] : ['enable', 'remove']) {
         const button = node('button', '', action[0].toUpperCase() + action.slice(1));

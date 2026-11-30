@@ -23,6 +23,7 @@ pub(super) struct Catalog(Mutex<Option<Vec<Entry>>>);
 struct Entry {
     manifest: Value,
     enabled: Arc<AtomicBool>,
+    read_directory: Option<PathBuf>,
 }
 
 fn invalid() -> SessionError {
@@ -64,6 +65,15 @@ fn load(path: &Path) -> Result<Vec<Entry>, SessionError> {
             return Err(unavailable());
         }
         entries.push(Entry {
+            read_directory: match item.get("read_directory") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(path))
+                    if manifest["version"] == 2 && Path::new(path).is_absolute() =>
+                {
+                    Some(PathBuf::from(path))
+                }
+                _ => return Err(unavailable()),
+            },
             manifest,
             enabled: Arc::new(AtomicBool::new(enabled)),
         });
@@ -112,10 +122,25 @@ impl Server {
                 .with_network_access(self.tools_settings.network_access),
         );
         for entry in active {
+            let executor = match &entry.read_directory {
+                Some(path) => {
+                    let Ok(scoped) = SandboxedExecutor::with_root(root)
+                        .map_err(|_| unavailable())?
+                        .with_network_access(self.tools_settings.network_access)
+                        .with_plugin_read_directory(path)
+                    else {
+                        // A missing or moved runtime must not block the session
+                        // or silently fall back to an ungranted invocation.
+                        continue;
+                    };
+                    Arc::new(scoped)
+                }
+                None => executor.clone(),
+            };
             tools.extend(
                 Manifest::parse(&entry.manifest)
                     .map_err(|_| unavailable())?
-                    .register(executor.clone(), entry.enabled.clone()),
+                    .register(executor, entry.enabled.clone()),
             );
         }
         Ok(())
@@ -150,16 +175,27 @@ impl Server {
         let items = |entries: &[Entry]| -> Vec<Value> {
             entries
                 .iter()
-                .map(|e| json!({"manifest":e.manifest,"enabled":e.enabled.load(Ordering::Acquire)}))
+                .map(|e| {
+                    json!({"manifest":e.manifest,"enabled":e.enabled.load(Ordering::Acquire),
+                    "read_directory":e.read_directory})
+                })
                 .collect()
         };
         let mut result = items(entries);
         if let Some(edit) = edit {
-            if edit.as_object().is_none_or(|object| object.len() != 2) {
+            let operation = edit["action"].as_str().ok_or_else(invalid)?;
+            if edit.as_object().is_none_or(|object| {
+                object.len()
+                    != if operation == "set-read-directory" {
+                        3
+                    } else {
+                        2
+                    }
+            }) {
                 return Err(invalid());
             }
-            let operation = edit["action"].as_str().ok_or_else(invalid)?;
             let mut imported = None;
+            let mut read_directory = None;
             let id = if operation == "import" {
                 let value = match edit["manifest"].as_str() {
                     Some(text) => {
@@ -186,7 +222,33 @@ impl Server {
                     .position(|e| e.manifest["id"] == id)
                     .ok_or_else(|| SessionError::new(404, "unknown plugin"))?;
                 match operation {
-                    "enable" | "disable" => result[index]["enabled"] = json!(operation == "enable"),
+                    "enable" => {
+                        if let Some(path) = &entries[index].read_directory
+                            && SandboxedExecutor::plugin_read_directory(path).as_ref().ok()
+                                != Some(path)
+                        {
+                            return Err(SessionError::new(
+                                400,
+                                "remove or update the unavailable read-only directory before enabling",
+                            ));
+                        }
+                        result[index]["enabled"] = json!(true);
+                    }
+                    "disable" => result[index]["enabled"] = json!(false),
+                    "set-read-directory"
+                        if !entries[index].enabled.load(Ordering::Acquire)
+                            && entries[index].manifest["version"] == 2 =>
+                    {
+                        read_directory = match edit.get("directory") {
+                            Some(Value::Null) => None,
+                            Some(Value::String(path)) => Some(
+                                SandboxedExecutor::plugin_read_directory(Path::new(path))
+                                    .map_err(|_| SessionError::new(400, "choose an existing, specific, non-sensitive absolute runtime directory"))?,
+                            ),
+                            _ => return Err(invalid()),
+                        };
+                        result[index]["read_directory"] = json!(read_directory);
+                    }
                     "remove" if !entries[index].enabled.load(Ordering::Acquire) => {
                         result.remove(index);
                     }
@@ -203,9 +265,13 @@ impl Server {
                 None => entries.push(Entry {
                     manifest: imported.expect("imported manifest"),
                     enabled: Arc::new(AtomicBool::new(false)),
+                    read_directory: None,
                 }),
                 Some(index) if operation == "remove" => {
                     entries.remove(index);
+                }
+                Some(index) if operation == "set-read-directory" => {
+                    entries[index].read_directory = read_directory;
                 }
                 // A fresh grant never reactivates registrations from old sessions.
                 Some(index) if operation == "enable" => {
@@ -216,13 +282,69 @@ impl Server {
                 Some(index) => entries[index].enabled.store(false, Ordering::Release),
             }
         }
-        Ok(json_response(200, &body_json(json!({"items":result}))))
+        Ok(json_response(
+            200,
+            &body_json(json!({"items":result,
+            "read_directory_supported":cfg!(target_os = "macos")})),
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn read_only_directory_requires_a_separate_disabled_plugin_action() {
+        let root = std::env::temp_dir().join(format!("nexus-plugin-grant-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dependency = root.join("runtime");
+        std::fs::create_dir(&dependency).unwrap();
+        let dependency = dependency.canonicalize().unwrap();
+        let path = root.join("plugins.json");
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let server = Server::new(executor.handle().clone());
+        let edit = |value: Value| server.manage_plugin_catalog(&path, Some(&value));
+        let mut manifest = json!({"version":2,"id":"bridge","tools":[{
+            "name":"visit","description":"Test","input_schema":{"type":"object"},
+            "exec":{"argv":["/usr/bin/true"],"input":"json-stdin"}
+        }]});
+        manifest["read_directory"] = json!(dependency);
+        assert_eq!(
+            edit(json!({"action":"import","manifest":manifest}))
+                .err()
+                .unwrap()
+                .status(),
+            400
+        );
+        manifest.as_object_mut().unwrap().remove("read_directory");
+        edit(json!({"action":"import","manifest":manifest}))
+            .ok()
+            .unwrap();
+        assert!(load(&path).ok().unwrap()[0].read_directory.is_none());
+        let grant =
+            |directory| json!({"action":"set-read-directory","id":"bridge","directory":directory});
+        assert_eq!(
+            edit(grant(json!("/Applications"))).err().unwrap().status(),
+            400
+        );
+        edit(grant(json!(dependency))).ok().unwrap();
+        assert_eq!(
+            load(&path).ok().unwrap()[0].read_directory.as_ref(),
+            Some(&dependency)
+        );
+        edit(json!({"action":"enable","id":"bridge"})).ok().unwrap();
+        assert_eq!(edit(grant(Value::Null)).err().unwrap().status(), 400);
+        edit(json!({"action":"disable","id":"bridge"}))
+            .ok()
+            .unwrap();
+        edit(grant(Value::Null)).ok().unwrap();
+        assert!(load(&path).ok().unwrap()[0].read_directory.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn import_enable_disable_and_restart_preserve_explicit_grants() {
