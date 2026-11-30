@@ -118,6 +118,23 @@ test('exec output strips split terminal sequences and renders final output as li
   assert.equal(output(), 'F\nThere was 1 failure:\n\nActual assertion');
 });
 
+test('long commands keep their entire summary in standalone and grouped RUN cards', () => {
+  const { cards, run } = fixture();
+  const script = `echo ${'a'.repeat(900)}\necho end`;
+  const argv = ['bash', '-lc', script];
+  run(`startTool({ call: 'first', tool: 'host_exec', args_preview: JSON.stringify(${JSON.stringify({ argv })}) });`);
+  const firstSummary = cards[0].children[0];
+  assert.equal(firstSummary.children[0].textContent, 'RUN');
+  assert.equal(firstSummary.children[1].textContent, `bash -lc '${script}'`);
+
+  const secondScript = script.replace('end', 'second');
+  const nextArgs = { argv: ['bash', '-lc', secondScript] };
+  run(`startTool({ call: 'second', tool: 'host_exec', args_preview: JSON.stringify(${JSON.stringify(nextArgs)}) });`);
+  const groupSummary = cards[0].children[0];
+  assert.equal(groupSummary.children[0].textContent, 'RUN');
+  assert.equal(groupSummary.children[1].textContent, `bash -lc '${secondScript}'`);
+});
+
 test('command output filtering does not alter non-command tool results', () => {
   const { run } = fixture();
   const content = '\x1b[31mliteral file content';

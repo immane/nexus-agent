@@ -4863,7 +4863,8 @@ function startTool(detail) {
   summary.append(node('span', 'tool-name', presentation.label));
   let target = null;
   if (presentation.target) {
-    target = node('span', 'tool-target', clip(presentation.target, 500));
+    const summaryText = presentation.kind === 'exec' ? presentation.target : clip(presentation.target, 500);
+    target = node('span', 'tool-target', summaryText);
     target.title = presentation.targetKnown
       ? clip(presentation.target, MAX_TOOL_CHARS)
       : 'The server did not include this call\'s argument preview.';
