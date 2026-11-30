@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use nexus_core::commands::{ApprovalNotice, MAX_SUMMARY_BYTES};
+use nexus_core::commands::{ApprovalNotice, MAX_FULL_APPROVAL_PREVIEW_BYTES, MAX_SUMMARY_BYTES};
 use nexus_core::error::{
     AgentError, CorrelationData, ErrorBuildError, ErrorCategory, MAX_CORRELATION_ENTRIES,
     MAX_CORRELATION_KEY_LEN, MAX_CORRELATION_VALUE_LEN, MAX_MESSAGE_LEN, RetryGuidance,
@@ -696,7 +696,7 @@ fn approval_notice_validate_rechecks_public_fields() {
         notice.validate().is_err(),
         "empty mutated preview is rejected"
     );
-    notice.args_preview = Some("p".repeat(MAX_SUMMARY_BYTES + 1));
+    notice.args_preview = Some("p".repeat(MAX_FULL_APPROVAL_PREVIEW_BYTES + 1));
     assert!(
         notice.validate().is_err(),
         "oversized mutated preview is rejected"

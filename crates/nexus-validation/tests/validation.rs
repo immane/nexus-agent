@@ -452,7 +452,7 @@ fn malformed_schema_text_is_rejected() {
 #[test]
 fn unsupported_or_untyped_schema_nodes_are_rejected() {
     for schema in [
-        r#"{"type":"object","properties":{"v":{"type":"integer"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"int"}}}"#,
         r#"{"type":"object","properties":{"v":{"type":"any"}}}"#,
         r#"{"type":"object","properties":{"v":{"type":42}}}"#,
         r#"{"type":"object","properties":{"v":{}}}"#,
@@ -460,6 +460,23 @@ fn unsupported_or_untyped_schema_nodes_are_rejected() {
     ] {
         assert!(CompiledSchema::compile(schema).is_err(), "{schema}");
     }
+}
+
+#[test]
+fn integer_schema_accepts_whole_numbers_and_enforces_numeric_bounds() {
+    let schema =
+        r#"{"type":"object","properties":{"v":{"type":"integer","minimum":-2,"maximum":3}}}"#;
+    let compiled = compile(schema);
+    for args in [r#"{"v":-2}"#, r#"{"v":0}"#, r#"{"v":1.0}"#, r#"{"v":3}"#] {
+        compiled
+            .validate(args, MAX_ARGS_BYTES)
+            .expect("bounded integer");
+    }
+    for args in [r#"{"v":1.5}"#, r#"{"v":"1"}"#] {
+        assert_invalid(&validate_error(schema, args), "type");
+    }
+    assert_invalid(&validate_error(schema, r#"{"v":-3}"#), "minimum");
+    assert_invalid(&validate_error(schema, r#"{"v":4}"#), "maximum");
 }
 
 #[test]

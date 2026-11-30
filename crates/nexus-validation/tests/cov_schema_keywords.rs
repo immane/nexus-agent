@@ -16,27 +16,29 @@ use nexus_core::{ErrorCategory, Limits, RetryGuidance};
 use nexus_validation::CompiledSchema;
 
 /// Every node type the closed subset accepts.
-const TYPES: [&str; 6] = ["object", "array", "string", "number", "boolean", "null"];
+const TYPES: [&str; 7] = [
+    "object", "array", "string", "number", "integer", "boolean", "null",
+];
 
-/// `(keyword, the only type it belongs to, a member fragment declaring it
+/// `(keyword, the types it belongs to, a member fragment declaring it
 /// with a valid value)` for every keyword except `type`, which is universal.
-const KEYWORD_CLAUSES: &[(&str, &str, &str)] = &[
-    ("properties", "object", r#""properties":{}"#),
-    ("required", "object", r#""required":[]"#),
+const KEYWORD_CLAUSES: &[(&str, &[&str], &str)] = &[
+    ("properties", &["object"], r#""properties":{}"#),
+    ("required", &["object"], r#""required":[]"#),
     (
         "additionalProperties",
-        "object",
+        &["object"],
         r#""additionalProperties":true"#,
     ),
-    ("minProperties", "object", r#""minProperties":0"#),
-    ("maxProperties", "object", r#""maxProperties":0"#),
-    ("items", "array", r#""items":{"type":"null"}"#),
-    ("minItems", "array", r#""minItems":0"#),
-    ("maxItems", "array", r#""maxItems":0"#),
-    ("minLength", "string", r#""minLength":0"#),
-    ("maxLength", "string", r#""maxLength":0"#),
-    ("minimum", "number", r#""minimum":0"#),
-    ("maximum", "number", r#""maximum":0"#),
+    ("minProperties", &["object"], r#""minProperties":0"#),
+    ("maxProperties", &["object"], r#""maxProperties":0"#),
+    ("items", &["array"], r#""items":{"type":"null"}"#),
+    ("minItems", &["array"], r#""minItems":0"#),
+    ("maxItems", &["array"], r#""maxItems":0"#),
+    ("minLength", &["string"], r#""minLength":0"#),
+    ("maxLength", &["string"], r#""maxLength":0"#),
+    ("minimum", &["number", "integer"], r#""minimum":0"#),
+    ("maximum", &["number", "integer"], r#""maximum":0"#),
 ];
 
 const WRONG_TYPE: &str = "schema keyword is not valid for this type";
@@ -91,35 +93,32 @@ fn valid_node(ty: &str) -> String {
 }
 
 #[test]
-fn every_keyword_compiles_on_its_own_type() {
+fn every_keyword_compiles_on_its_allowed_types() {
     for &(_, valid, clause) in KEYWORD_CLAUSES {
-        assert_compiles(&nested(&node_with_clause(valid, clause)));
-    }
-    for &(_, valid, clause) in KEYWORD_CLAUSES {
-        let root = format!(r#"{{"type":"{valid}",{clause}}}"#);
-        if valid == "object" {
-            assert_compiles(&root);
-        } else {
-            // The root gate, not the keyword, owns this rejection.
-            assert_rejected(&root, "schema root type must be object");
+        for &ty in valid {
+            assert_compiles(&nested(&node_with_clause(ty, clause)));
+            let root = format!(r#"{{"type":"{ty}",{clause}}}"#);
+            if ty == "object" {
+                assert_compiles(&root);
+            } else {
+                // The root gate, not the keyword, owns this rejection.
+                assert_rejected(&root, "schema root type must be object");
+            }
         }
     }
 }
 
 #[test]
 fn known_keywords_on_every_wrong_type_are_rejected() {
-    let mut checked = 0;
     for &(_, valid, clause) in KEYWORD_CLAUSES {
         for ty in TYPES {
-            if ty == valid {
+            if valid.contains(&ty) {
                 continue;
             }
             let schema = nested(&node_with_clause(ty, clause));
             assert_rejected(&schema, WRONG_TYPE);
-            checked += 1;
         }
     }
-    assert_eq!(checked, KEYWORD_CLAUSES.len() * (TYPES.len() - 1));
 }
 
 #[test]
@@ -280,7 +279,7 @@ fn arrays_must_declare_a_valid_items_schema() {
             "schema object must declare a type",
         ),
         (
-            r#"{"type":"array","items":{"type":"integer"}}"#,
+            r#"{"type":"array","items":{"type":"int"}}"#,
             "schema type is unsupported",
         ),
         (
@@ -461,12 +460,12 @@ fn number_bounds_must_be_json_numbers() {
 }
 
 #[test]
-fn type_keyword_accepts_exactly_the_six_subset_names() {
+fn type_keyword_accepts_exactly_the_subset_names() {
     for ty in TYPES {
         assert_compiles(&nested(&valid_node(ty)));
     }
     for value in [
-        r#""integer""#,
+        r#""int""#,
         r#""any""#,
         r#""Object""#,
         r#""OBJECT""#,
