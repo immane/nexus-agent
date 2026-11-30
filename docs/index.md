@@ -19,8 +19,9 @@ The repository also contains engineering guidance and the
 [MIT license](../LICENSE). Opt-in OpenAI-compatible live providers and
 root-jailed file reads/writes are now implemented; see
 [QUICKSTART.md](../QUICKSTART.md) for current wiring and limitations.
-External plugins are not implemented, and persistence is an in-memory
-ephemeral store that self-identifies as non-durable. Historical
+External plugins were not implemented at this baseline. The current Web
+command-plugin implementation is documented in the [plugin guide](design/04-tool-plugins.md).
+M0 persistence was an in-memory ephemeral store that self-identifies as non-durable. Historical
 `cargo test --workspace`, `cargo fmt --check`, and clippy runs were recorded
 as passing on macOS and Linux (137 tests at the time, 0 failures); because
 implementation slices are still landing, those checks are pending
@@ -89,7 +90,7 @@ interfaces remain proposed; this link is not a claim of completed implementation
 | [01 - Components](design/01-components.md) | Responsibilities, dependency direction, and extension boundaries | Draft design |
 | [02 - Execution](design/02-execution.md) | Startup, agent loop, state ownership, and shutdown | Draft design |
 | [03 - Model integration](design/03-model-integration.md) | Broad provider coverage without vendor SDK proliferation | Draft design |
-| [04 - Tool plugins](design/04-tool-plugins.md) | Built-in Rust tools and cross-language external plugins | Draft design |
+| [04 - Tool plugins](design/04-tool-plugins.md) | Built-in Rust tools and Web-managed local command plugins | Command v1 implemented; external protocol design deferred |
 | [05 - Performance](design/05-performance.md) | Startup acceptance, resource measurement, and optimization | Draft design; startup goal confirmed |
 | [06 - Security](design/06-security.md) | Trust, authorization, side effects, and separate isolation work | Draft design |
 | [07 - TUI and headless frontends](design/07-tui.md) | Grok Build-style layout, approvals, history, and script entry point | Draft design; product defaults accepted |

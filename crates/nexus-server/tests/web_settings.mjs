@@ -43,7 +43,7 @@ test('settings categories select one panel, retain form drafts and reset scrolli
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const ids = [...html.matchAll(/data-settings-section="([^"]+)"/g)].map((match) => match[1]);
-  assert.equal(ids.length, 7);
+  assert.ok(ids.includes('plugins-block'));
   assert.equal(new Set(ids).size, ids.length);
   const dom = {
     settingsButtons: ids.map((id) => ({
@@ -72,6 +72,38 @@ test('settings categories select one panel, retain form drafts and reset scrolli
   }
   vm.runInContext(`selectSettingsSection('unknown')`, context);
   assert.equal(dom.settingsPanels.find((panel) => !panel.hidden).id, ids.at(-1));
+});
+
+test('plugin settings import manifest data and enable only on explicit action', async () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const element = (text = '') => ({
+    textContent: text, children: [], listeners: {},
+    addEventListener(kind, handler) { this.listeners[kind] = handler; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren() { this.children = []; },
+  });
+  const parts = Object.fromEntries(['file', 'status', 'items'].map(id => [`#plugin-${id}`, element()]));
+  const calls = [];
+  const manifest = { id: 'fixture', version: 1, tools: [
+    { name: 'one', description: '<b>literal</b>', argv: ['/bin/echo', 'one'] },
+  ] };
+  const context = vm.createContext({
+    document: { querySelector: id => parts[id] },
+    node: (_, __, text) => element(text),
+    api: async (path, { body }) => {
+      calls.push({ path, action: body?.action });
+      return { items: [{ manifest, enabled: body?.action === 'enable' }] };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('const pluginFile ='), source.indexOf('dom.openSettings.addEventListener')), context);
+  context.file = manifest;
+  await vm.runInContext(`loadPlugins(async () => ({ action: 'import', manifest: file }))`, context);
+  const [row] = parts['#plugin-items'].children;
+  assert.match(row.children[0].textContent, /Disabled/);
+  assert.equal(row.children[1].textContent, 'one: <b>literal</b>');
+  assert.deepEqual(calls, [{ path: '/plugins', action: 'import' }]);
+  row.children[3].listeners.click();
+  assert.deepEqual(calls.at(-1), { path: '/plugins', action: 'enable' });
 });
 
 function thinkingFixture(config = {}) {

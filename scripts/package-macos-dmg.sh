@@ -48,11 +48,19 @@ for SIZE in 16 32 128 256 512; do
   sips -z "$DOUBLE" "$DOUBLE" "$WEB_ICON" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/NexusAgent.icns"
+codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 mkdir "$STAGING/disk"
 cp -R "$APP" "$STAGING/disk/"
 ln -s /Applications "$STAGING/disk/Applications"
-# LZMA images are smaller than zlib and need macOS 10.15+; the bundle targets
-# macOS 13.0, so every supported Host can mount this image.
-hdiutil create -volname "Nexus Agent" -srcfolder "$STAGING/disk" -ov -format ULMO "$DMG"
+# HFS+ compresses smaller than APFS for this bundle. ULMO requires macOS
+# 10.15 or later; the app targets macOS 13.
+hdiutil create -volname "Nexus Agent" -srcfolder "$STAGING/disk" -fs HFS+ -format ULMO "$STAGING/package.dmg"
+BYTES=$(wc -c < "$STAGING/package.dmg")
+if [ "$BYTES" -ge 1474560 ]; then
+  echo "DMG exceeds the floppy budget: $BYTES bytes (must be < 1474560)." >&2
+  exit 1
+fi
+mv "$STAGING/package.dmg" "$DMG"
 echo "Created $DMG"

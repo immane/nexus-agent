@@ -6537,8 +6537,63 @@ function selectSettingsSection(id) {
 /* Wiring */
 
 for (const button of dom.settingsButtons) {
-  button.addEventListener('click', () => selectSettingsSection(button.dataset.settingsSection));
+  button.addEventListener('click', () => {
+    const id = button.dataset.settingsSection;
+    selectSettingsSection(id);
+    if (id === 'plugins-block') void loadPlugins();
+  });
 }
+
+const pluginFile = document.querySelector('#plugin-file');
+const pluginStatus = document.querySelector('#plugin-status');
+const pluginItems = document.querySelector('#plugin-items');
+let pluginBusy = false;
+
+async function loadPlugins(action) {
+  if (pluginBusy) return;
+  pluginBusy = true;
+  pluginFile.disabled = true;
+  pluginItems.inert = true;
+  pluginStatus.textContent = 'Loading…';
+  try {
+    const body = typeof action === 'function' ? await action() : action;
+    const reply = await api('/plugins', body ? { method: 'POST', body } : {});
+    pluginItems.replaceChildren();
+    for (const { manifest, enabled } of reply.items) {
+      const item = node('details', 'info-box');
+      item.open = !enabled;
+      item.append(node('summary', '', `${manifest.id} · ${enabled ? 'Enabled' : 'Disabled'}`));
+      for (const tool of manifest.tools) {
+        item.append(node('p', '', `${tool.name}: ${tool.description}`));
+        item.append(node('pre', '', JSON.stringify(tool.argv)));
+      }
+      for (const action of enabled ? ['disable'] : ['enable', 'remove']) {
+        const button = node('button', '', action[0].toUpperCase() + action.slice(1));
+        button.type = 'button';
+        button.addEventListener('click', () => void loadPlugins({ action, id: manifest.id }));
+        item.append(button);
+      }
+      pluginItems.append(item);
+    }
+    pluginStatus.textContent = reply.items.length ? '' : 'No plugins imported.';
+  } catch (error) {
+    pluginStatus.textContent = error.message;
+  } finally {
+    pluginBusy = false;
+    pluginFile.disabled = false;
+    pluginItems.inert = false;
+  }
+}
+
+pluginFile.addEventListener('change', () => {
+  const file = pluginFile.files[0];
+  pluginFile.value = '';
+  if (!file) return;
+  void loadPlugins(async () => {
+    if (file.size > 16 * 1024) throw new Error('Plugin manifest exceeds 16 KiB.');
+    return { action: 'import', manifest: JSON.parse(await file.text()) };
+  });
+});
 
 dom.openSettings.addEventListener('click', () => {
   if (!state.connected) selectSettingsSection('connection-form');

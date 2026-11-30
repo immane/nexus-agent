@@ -59,3 +59,4 @@ pub mod fs;
 pub use exec::SandboxedExecutor;
 pub use fs::{ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter};
 pub use project_image::ProjectImageReader;
+pub mod plugins;

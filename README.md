@@ -50,6 +50,9 @@ are from a local build, not necessarily the current release assets.
   at the next safe model-request boundary, or ask a standalone `/btw` question.
   Eligible local sessions can delegate read-only exploration; the TUI collects
   helper results explicitly.
+- **Extend with local tools.** Web and desktop can import a JSON manifest of
+  local commands under Settings → Plugins. Enabled tools keep exact-call
+  approval and run in the existing project sandbox.
 - **Use containers when needed.** Container execution is opt-in and experimental.
   Local execution is the default.
 
@@ -79,8 +82,8 @@ flowchart TB
     Container["Container environment crate<br/>Gateway, worker, lifecycle"]
     Store["nexus-session<br/>TUI default; server opt-in"]
     Builtin["Built-in Rust coding tools"]
-    Bridge["External tool adapter<br/>(planned)"]
-    Plugins["External tool processes<br/>Any language (planned)"]
+    Bridge["Command plugin adapter<br/>Manifest + existing sandbox"]
+    Plugins["User-installed local commands"]
 
     Frontend <-->|Commands / events| Runtime
     Frontend -. "optional composition" .-> Container
@@ -93,7 +96,7 @@ flowchart TB
     Runtime <-->|Store port| Store
     Tools -->|Direct calls| Builtin
     Tools --> Bridge
-    Bridge <-->|stdio| Plugins
+    Bridge -->|Bounded argv execution| Plugins
 ```
 
 <details>
@@ -178,9 +181,9 @@ sequenceDiagram
 
 ### Extensions
 
-Built-in tools run in process. External plugins, including legacy MCP
-compatibility, are planned, not implemented. See the
-[plugin design](docs/design/04-tool-plugins.md).
+Built-in tools run in process. Web and desktop can import local command-tool
+manifests under **Settings → Plugins**. MCP and browser-code plugins are not
+supported. See the [plugin guide](docs/design/04-tool-plugins.md).
 
 ## Tests and evidence
 
@@ -207,7 +210,7 @@ isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.3.0-alpha.** The scoped M0–M4 gates are complete for their recorded reference
+**0.3.1-alpha.** The scoped M0–M4 gates are complete for their recorded reference
 environments. Beta and production/security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 

@@ -1,6 +1,53 @@
 # Tool Plugins
 
-Status: Draft design. A plugin is an independently registered capability, not necessarily a dynamically loaded library.
+Status: Local command plugin v1 is implemented for authenticated Web/desktop
+servers. The external protocol transport and process-lifecycle sections remain
+draft design. A plugin is an independently registered capability, not
+necessarily a dynamically loaded library.
+
+## Local command plugin v1
+
+Authenticated Web servers using local real tools support declarative command
+plugins. Open **Settings → Plugins** and import a JSON manifest:
+
+```json
+{
+  "version": 1,
+  "id": "project-checks",
+  "tools": [
+    {"name":"diff","description":"Check the working diff","argv":["/usr/bin/git","diff","--check"]},
+    {"name":"history","description":"Show recent changes to a path","argv":["/usr/bin/git","log","-5","--",{"arg":"path"}]}
+  ]
+}
+```
+
+Import validates and saves the manifest disabled. Review the command arrays,
+then enable the plugin and start a new session. Disabling revokes new launches
+from older sessions on that server as well; it does not terminate an already running process.
+Re-enabling does not reactivate those old registrations. Remove a disabled
+plugin before importing a replacement. The user catalog lives in `plugins.json`
+beside the default user configuration, outside project discovery. Manage it
+through one server instance; concurrent servers do not synchronize live grants.
+
+Clients can use authenticated `GET /plugins` for inventory and `POST /plugins`
+with `{"action":"import","manifest":…}` or `{"action":"enable|disable|remove","id":"…"}`.
+Each successful reply contains `items`, with a `manifest` and `enabled` per entry.
+There is no frontend code in the manifest and no SDK or MCP requirement.
+
+IDs and tool names are at most 24 characters (lowercase ASCII letters, digits
+and hyphens); the model sees a stable name such as `plugin_project-checks_diff`.
+One catalog supports eight plugins and eight tools per plugin, with a 16 KiB
+limit per manifest. An `argv` starts
+with a fixed absolute path and contains at most 16 elements. An `{"arg":"name"}`
+entry consumes a required string as one argument, not shell source. Empty,
+option-like, and control-bearing substitutions are refused. Use reviewed local
+programs that do not interpret model arguments as code. Fixed arguments must not
+contain credentials. Full commands that cannot be shown in bounded approval
+previews are refused. Every invocation requires exact-call confirmation and
+uses the existing strict project command sandbox, network policy, and output
+limits. Read-only runs cannot invoke these tools. Fake and container modes,
+standalone TUI, UI extensions, and bundled executable uploads are not supported
+by this first version.
 
 ## Two Execution Paths
 
@@ -43,7 +90,7 @@ Restarting a plugin must not automatically replay an uncertain tool call. Recove
 
 ## Initial Coding Tools
 
-The proposed coding distribution registers tools for scoped reading, search, patch application, and command execution. They live outside the core loop and use the same policy and outcome contracts as external tools.
+The coding distribution registers tools for scoped reading, search, patch application, and command execution. They live outside the core loop and use the same policy and outcome contracts as external tools.
 
 Command execution is a high-impact capability, not a safe escape hatch around missing tool permissions. Large command output must remain bounded and visibly report truncation.
 

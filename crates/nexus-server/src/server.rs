@@ -88,6 +88,7 @@ fn important_history_item(item: &nexus_core::ModelContextItem) -> bool {
 
 #[path = "exploration.rs"]
 mod exploration;
+mod plugins;
 
 /// Validates the bearer-token syntax used by the server binary.
 ///
@@ -809,6 +810,7 @@ pub struct Server {
     /// File the configuration is persisted to. `None` keeps every change in
     /// memory: a server without a configured path never writes a file.
     config_path: Option<PathBuf>,
+    plugins: plugins::Catalog,
     /// Finite runtime limits applied to sessions created after startup.
     limits: Limits,
     provider_settings: ProviderSettings,
@@ -924,6 +926,7 @@ impl Server {
             project_picker: Mutex::new(()),
             config: Arc::new(Mutex::new(UserConfig::default_config())),
             config_path: None,
+            plugins: plugins::Catalog::default(),
             limits: nexus_config::SettingsProfile::Server.default_limits(),
             provider_settings: ProviderSettings::default(),
             server_settings: ServerSettings::default(),
@@ -1488,15 +1491,17 @@ impl Server {
                 let root = project_root.unwrap_or(root);
                 let policy = Policy::development(root)
                     .map_err(|_| SessionError::new(500, "tool permissions are invalid"))?;
-                let tools =
+                let mut tools =
                     nexus_tools::development_tools_with_settings(root, &self.tools_settings)
                         .map_err(|_| SessionError::new(500, "tool wiring is invalid"))?;
+                self.register_plugins(root, &mut tools)?;
                 Ok((policy, tools))
             }
             ToolsMode::RealFiles { root } => {
                 let root = project_root.unwrap_or(root);
-                let tools = nexus_tools::strict_tools_with_settings(root, &self.tools_settings)
+                let mut tools = nexus_tools::strict_tools_with_settings(root, &self.tools_settings)
                     .map_err(|_| SessionError::new(500, "tool wiring is invalid"))?;
+                self.register_plugins(root, &mut tools)?;
                 Ok((Policy::m0_test(), tools))
             }
             #[cfg(feature = "container")]
@@ -2070,6 +2075,8 @@ impl Server {
             Route::Projects => Some(json_response(200, &self.projects_body())),
             Route::Skills => Some(self.local_skills(None)),
             Route::PreviewSkill => Some(self.local_skills(Some(body))),
+            Route::Plugins => Some(self.local_plugins(None)),
+            Route::EditPlugins => Some(self.local_plugins(Some(body))),
             Route::BrowseProject { project } => {
                 let root = match &self.tools_mode {
                     ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
@@ -4122,29 +4129,56 @@ enum Route<'a> {
     /// `POST /sessions/project-import`: import previously unknown bindings.
     ImportSessionProjects,
     /// `POST /sessions/{sid}/restore`: open a saved session.
-    RestoreSaved { session: &'a str },
+    RestoreSaved {
+        session: &'a str,
+    },
     /// `GET /sessions/{sid}/history?after=<seq>&limit=<n>` or `before=latest|<seq>`.
-    SavedHistory { session: &'a str },
+    SavedHistory {
+        session: &'a str,
+    },
     /// `POST /sessions/{sid}/project-image` with a project-local image path.
-    ProjectImage { session: &'a str },
+    ProjectImage {
+        session: &'a str,
+    },
     /// `DELETE /sessions/{sid}`.
-    DeleteSaved { session: &'a str },
+    DeleteSaved {
+        session: &'a str,
+    },
     /// `POST /sessions/{sid}/runs`.
-    SubmitRun { session: &'a str },
+    SubmitRun {
+        session: &'a str,
+    },
     /// `POST /sessions/{sid}/attachments`: stage a bounded batch of text files.
-    StageAttachments { session: &'a str },
+    StageAttachments {
+        session: &'a str,
+    },
     /// `POST /sessions/{sid}/side-question`.
-    SideQuestion { session: &'a str },
+    SideQuestion {
+        session: &'a str,
+    },
     /// `GET /sessions/{sid}/inbox`.
-    ListInbox { session: &'a str },
+    ListInbox {
+        session: &'a str,
+    },
     /// `DELETE /sessions/{sid}/inbox/{id}`.
-    RemoveInbox { session: &'a str, id: &'a str },
+    RemoveInbox {
+        session: &'a str,
+        id: &'a str,
+    },
     /// `POST /sessions/{sid}/inbox/{id}/start`.
-    StartInbox { session: &'a str, id: &'a str },
+    StartInbox {
+        session: &'a str,
+        id: &'a str,
+    },
     /// `GET /sessions/{sid}/snapshot?run=<rid>`.
-    Snapshot { session: &'a str },
+    Snapshot {
+        session: &'a str,
+    },
     /// `POST /sessions/{sid}/runs/{rid}/cancel`.
-    Cancel { session: &'a str, run: &'a str },
+    Cancel {
+        session: &'a str,
+        run: &'a str,
+    },
     /// `POST .../approve` or `/deny` with the exact grant identity.
     Decide {
         session: &'a str,
@@ -4152,7 +4186,10 @@ enum Route<'a> {
         decision: Decision,
     },
     /// `GET /sessions/{sid}/runs/{rid}/events`.
-    Events { session: &'a str, run: &'a str },
+    Events {
+        session: &'a str,
+        run: &'a str,
+    },
     /// `GET /config`: the redacted configuration summary.
     Config,
     /// `POST /config/thinking`: update the inherited task-generation default.
@@ -4160,11 +4197,15 @@ enum Route<'a> {
     /// `POST /config/favourites` with `{"id": "<model id>"}`.
     AddFavourite,
     /// `DELETE /config/favourites/{mid}`.
-    RemoveFavourite { model: &'a str },
+    RemoveFavourite {
+        model: &'a str,
+    },
     /// `POST /config/providers`: add or replace one provider.
     UpsertProvider,
     /// `DELETE /config/providers/{provider}`.
-    RemoveProvider { provider: &'a str },
+    RemoveProvider {
+        provider: &'a str,
+    },
     /// `POST /config/models`: add or replace one model entry.
     UpsertModel,
     /// `GET /projects`: startup workspace plus operator projects.
@@ -4173,14 +4214,20 @@ enum Route<'a> {
     Skills,
     /// `POST /skills/preview`: read one user Skill by ID.
     PreviewSkill,
+    Plugins,
+    EditPlugins,
     /// `POST /projects/{id}/files`: list relative names in an admitted project.
-    BrowseProject { project: &'a str },
+    BrowseProject {
+        project: &'a str,
+    },
     /// `POST /projects`: add one validated project root.
     AddProject,
     /// `POST /projects/pick-folder`: native chooser on the server desktop.
     PickProjectFolder,
     /// `DELETE /projects/{id}`.
-    RemoveProject { project: &'a str },
+    RemoveProject {
+        project: &'a str,
+    },
     /// Anything else.
     NotFound,
 }
@@ -4257,6 +4304,8 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("GET", ["", "projects"]) => Route::Projects,
         ("GET", ["", "skills"]) => Route::Skills,
         ("POST", ["", "skills", "preview"]) => Route::PreviewSkill,
+        ("GET", ["", "plugins"]) => Route::Plugins,
+        ("POST", ["", "plugins"]) => Route::EditPlugins,
         ("POST", ["", "projects", project, "files"]) if !project.is_empty() => {
             Route::BrowseProject { project }
         }
@@ -5762,6 +5811,8 @@ mod tests {
         assert_eq!(route_path("GET", "/projects"), Route::Projects);
         assert_eq!(route_path("GET", "/skills"), Route::Skills);
         assert_eq!(route_path("POST", "/skills/preview"), Route::PreviewSkill);
+        assert_eq!(route_path("GET", "/plugins"), Route::Plugins);
+        assert_eq!(route_path("POST", "/plugins"), Route::EditPlugins);
         assert_eq!(route_path("POST", "/projects"), Route::AddProject);
         assert_eq!(
             route_path("DELETE", "/projects/project-1"),

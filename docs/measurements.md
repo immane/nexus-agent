@@ -21,8 +21,16 @@ same server features, including optional container support.
 The [macOS packaging script](../scripts/package-macos-dmg.sh) builds the server
 with `opt-level = "s"`, one codegen unit, and symbol stripping, and strips local
 symbols from the Swift launcher. The DMG uses LZMA (`ULMO`), which needs macOS
-10.15 or later; the bundle targets macOS 13. CLI archives still use the standard
-`release` profile.
+10.15 or later; the bundle targets macOS 13. Current packaging uses HFS+ inside
+the DMG and rejects images of 1,474,560 bytes or more. CLI archives still use
+the standard `release` profile.
+
+The local command-plugin preview measured **1,314,257 bytes** as HFS+/ULMO
+with the unchanged launcher reused from the previous macOS preview. The image
+verified and mounted on macOS 26.3.1 arm64, and the mounted app passed
+strict signature verification. A newly compiled Swift launcher was not
+measured because the local Command Line Tools reported duplicate
+`SwiftBridging` modules.
 
 A `opt-level = "z"` build was also measured: about 90 KB smaller than this one
 on every artifact, but demo-session round trips were 8–20% slower in both fresh
