@@ -46,7 +46,7 @@ local tools; for example, Cargo tests can execute project code.
 | --- | --- | --- |
 | `git-review` | Optional absolute `git` path; defaults to `/usr/bin/git`. | `{"view":"status"}` separates staged, unstaged and untracked files. `{"view":"unstaged","path":"src/lib.rs"}` or `staged` gives a bounded diff for a literal workspace-relative path. |
 | `checks` | Required absolute `cargo` path. The toolchain and offline dependencies must already be available in the sandbox. | `{"check":"format"}` runs the workspace format check. `{"check":"validation"}` runs Nexus's targeted validation integration tests; it is bounded, not a substitute for CI. Builds requiring a cold toolchain or cache may be unavailable or time out. |
-| `lsp` | Required absolute `rustAnalyzer` path to a working language-server executable. | `{"operation":"definition","path":"src/lib.rs","line":10,"column":5}`; `references` is also supported. Coordinates are one-based UTF-16. Only workspace results are returned. Experimental: each call starts a fresh server, so cold indexing may time out. |
+| `lsp` | Configure absolute paths to installed stdio language servers. Starts the server for each file type on demand and reuses it in the Nexus session. | Navigate to definitions, declarations, type definitions, implementations and references; show hover info; list file symbols; search workspace symbols. See below. |
 | `docs-fetch` | Optional `origins` list of exact public HTTPS documentation origins. Defaults to `https://nodejs.org`, `https://doc.rust-lang.org`, and `https://docs.rs`. Requires tool networking. | `{"url":"https://nodejs.org/en/learn"}`; accepts bounded plain text, Markdown, or best-effort HTML-to-text. Redirects are checked before following. No browser, login, or JavaScript execution. |
 | `mcp-bridge` | Required local stdio service configuration and hand-selected tools, described below. | The selected MCP tool's supported typed arguments, or an explicit mapping. Returns bounded text, including textual resource contents, links and structured results; binary blocks are omitted. |
 
@@ -59,6 +59,111 @@ standalone, but failed inside Nexus's strict sandbox because it opens
 `/dev/null` read/write. The `/usr/bin/git` launcher can also fail to locate the
 developer tools under that sandbox. Do not treat a standalone Git test as
 proof that `git-review` works inside Nexus with your Git installation.
+
+### Multi-language code navigation with LSP
+
+#### Detect or install servers
+
+Run this on the machine hosting Nexus, outside the Nexus sandbox. Use a
+trusted `PATH` and run setup with the Node executable you intend Nexus to use.
+By default it only looks for executables; it does not launch servers, contact
+the network, or write files. It writes JSON to stdout and reports missing
+profiles on stderr. Omit `--profile` to detect every supported profile:
+
+```sh
+node /usr/local/share/nexus-plugins/lsp/setup.mjs \
+  --profile typescript --profile python --profile clang > lsp.local.json
+```
+
+To install missing servers, choose an absolute, operator-managed directory
+that Nexus can read while sandboxed. Setup shows the packages and asks before
+installing; `--yes` confirms explicitly for scripts without a terminal.
+
+```sh
+node /usr/local/share/nexus-plugins/lsp/setup.mjs \
+  --profile typescript --profile python \
+  --prefix /absolute/path/to/nexus-language-servers --install > lsp.local.json
+```
+
+The installer uses npm for **TypeScript/JavaScript, Pyright, Bash and YAML**,
+with fixed direct package versions and lifecycle scripts disabled. It reuses
+servers found on `PATH` or previously installed under the given `--prefix`.
+For other profiles, install the listed server separately and rerun setup.
+Missing profiles are omitted from the output; if no server is found or an
+install fails, no JSON is emitted. A failed install leaves its directory for
+inspection; setup does not overwrite it. Detection is not a launch or sandbox
+test: a shim or server may still need a toolchain, configuration, or a
+read-only sandbox grant. Use a new output filename if keeping an old config.
+
+#### Configure manually or review generated JSON
+
+Save a setup file such as `lsp.local.json` with the profiles you want. Each value
+is a fixed argv: an absolute executable path followed by any arguments it needs
+for stdio. Paths below are examples; use your actual installation.
+
+```json
+{
+  "servers": {
+    "rust": ["/usr/local/bin/rust-analyzer"],
+    "typescript": ["/usr/local/bin/typescript-language-server", "--stdio"],
+    "python": ["/usr/local/bin/pyright-langserver", "--stdio"],
+    "go": ["/usr/local/bin/gopls"],
+    "clang": ["/usr/local/bin/clangd"]
+  }
+}
+```
+
+Generate and import the manifest from the installed copy:
+
+```sh
+node /usr/local/share/nexus-plugins/manifest.mjs lsp ./lsp.local.json > lsp.json
+```
+
+| Profiles | Example server executables |
+| --- | --- |
+| `rust`, `typescript` (JS/TS/JSX/TSX), `python`, `go`, `clang` (C/C++/Objective-C) | `rust-analyzer`, `typescript-language-server`, `pyright-langserver` or `basedpyright-langserver`, `gopls`, `clangd` |
+| `java`, `csharp`, `kotlin`, `swift`, `dart`, `zig` | `jdtls`, `csharp-ls`, `kotlin-language-server`, `sourcekit-lsp`, `dart language-server --protocol=lsp`, `zls` |
+| `ruby`, `php`, `lua`, `bash`, `elixir`, `haskell`, `ocaml` | `ruby-lsp`, `intelephense`, `lua-language-server`, `bash-language-server start`, `elixir-ls`, `haskell-language-server-wrapper --lsp`, `ocamllsp` |
+| `vue`, `svelte`, `astro` | `vue-language-server`, `svelteserver`, `astro-ls` |
+| `html`, `css`, `json`, `yaml`, `terraform`, `docker` | `vscode-html-language-server`, `vscode-css-language-server`, `vscode-json-language-server`, `yaml-language-server`, `terraform-ls serve`, `docker-langserver` |
+
+These are routing profiles, not bundled server binaries. Check each installed
+server's stdio flags and runtime requirements. For example, the TypeScript
+server needs a TypeScript installation, normally in the project; a rustup shim
+alone does not install rust-analyzer. JDT LS and other servers with caches or
+runtime dependencies may need a trusted wrapper that uses the private
+`TMPDIR`/`HOME` and selects the toolchain. No project file can supply a launch
+command. The manifest records the fixed argv; LSP calls never install servers
+or change the host sandbox. Configure only trusted servers and projects:
+individual servers can load project configuration or extensions.
+
+The old `{"rustAnalyzer":"/absolute/path/to/rust-analyzer"}` setup still works.
+To replace an imported `lsp` manifest, first disable and remove it; its ID and
+existing tool names have not changed.
+
+| Tool | Example input |
+| --- | --- |
+| `navigate` | `{"operation":"type-definition","path":"src/lib.rs","line":10,"column":5}`. Operations are `definition`, `declaration`, `type-definition`, `implementation`, and `references`. Support depends on what the installed server advertises. |
+| `hover` | `{"path":"src/lib.rs","line":10,"column":5}` for type and documentation text. |
+| `document-symbols` | `{"path":"src/lib.rs"}` for the file outline, including containing symbol names when provided. |
+| `workspace-symbols` | `{"query":"MyType","language":"rust"}` for one profile's index. Omit `language` only when one profile is configured. |
+
+Positions are one-based UTF-16; paths are relative to the selected workspace.
+Navigation and symbol results omit non-workspace locations, including symlinks
+out of the workspace. Results show how many entries were omitted when filtered
+or capped. Hover text is capped separately. These tools do not edit files.
+
+Each server starts on the first approved call that needs it. Document tools
+choose the profile by filename or extension and give the server the latest file
+on disk. Servers receive the Nexus project root; choose a package as your Nexus
+project if its server needs that package as the root in a monorepo. There is no
+unsaved editor state. Up to four servers stay warm per Nexus session; opening a
+fifth evicts the least recently used. A failed server does not reset the other
+servers, and no failed request is replayed. Cold indexes can give incomplete
+results. Available operations depend on the respective server; this plugin does
+not provide background diagnostics. Rust build scripts, proc macros and checks
+on save remain disabled. Add `"lifecycle":"one-shot"` before generating the
+manifest if you want a fresh server for each call instead.
 
 ### Select MCP services and tools
 

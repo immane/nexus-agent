@@ -3,6 +3,7 @@ import { access, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collect, fields, insist, INPUT_LIMIT } from './lib/common.mjs';
+import { configuredProfiles, encodeProfiles } from './lsp/profiles.mjs';
 
 const obj = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 const str = maxLength => ({ type: 'string', minLength: 1, maxLength });
@@ -21,8 +22,8 @@ async function generate(id, cfg) {
   });
   let tools;
   let session_argv;
-  insist(cfg.lifecycle === undefined || (id === 'mcp-bridge' && cfg.lifecycle === 'session'),
-    'Only the MCP bridge supports an explicit session lifecycle.');
+  insist(cfg.lifecycle === undefined || (id === 'mcp-bridge' && cfg.lifecycle === 'session') ||
+    (id === 'lsp' && ['session', 'one-shot'].includes(cfg.lifecycle)), 'Invalid lifecycle for this plugin.');
   switch (id) {
     case 'checks':
       tools = [tool('check', 'Run a fixed Nexus project check: format or validation.',
@@ -32,11 +33,34 @@ async function generate(id, cfg) {
       tools = [tool('review', 'Summarize staged, unstaged and untracked changes (status), or show a staged or unstaged diff for one path.',
         obj({ view: str(16), path: str(2048) }, ['view']), [await executable(cfg.git ?? '/usr/bin/git')])];
       break;
-    case 'lsp':
-      tools = [tool('navigate', 'Find a Rust definition or references in this workspace; use one-based UTF-16 line and column.',
-        obj({ operation: str(16), path: str(2048), line: num(1, 524288), column: num(1, 524288) },
-          ['operation', 'path', 'line', 'column']), [await executable(cfg.rustAnalyzer)])];
+    case 'lsp': {
+      insist(cfg.rustAnalyzer === undefined || cfg.servers === undefined, 'Use either rustAnalyzer or servers, not both.');
+      const legacy = cfg.servers === undefined;
+      const profiles = configuredProfiles(cfg.servers ?? { rust: [cfg.rustAnalyzer] });
+      for (const { command } of profiles.values()) await executable(command[0]);
+      const fixed = legacy ? [profiles.get('rust').command[0]] : encodeProfiles(profiles);
+      const position = { path: str(2048), line: num(1, 524288), column: num(1, 524288) };
+      const specs = [
+        ['navigate', 'Find a definition, declaration, type-definition, implementation, or references. Selects the configured server by file type. Use one-based UTF-16 coordinates.',
+          obj({ operation: str(16), ...position }, ['operation', 'path', 'line', 'column'])],
+        ['hover', 'Show type and documentation at a one-based UTF-16 cursor position. Selects the server by file type.',
+          obj(position, ['path', 'line', 'column'])],
+        ['document-symbols', 'List symbols in a workspace file, with their locations and containing symbols.',
+          obj({ path: str(2048) }, ['path'])],
+        ['workspace-symbols', `Search indexed workspace symbols by name. ${profiles.size > 1 ? 'Set language to ' : 'Configured profile: '}${[...profiles.keys()].join(', ')}.`,
+          obj({ query: str(256), language: str(24) }, profiles.size > 1 ? ['query', 'language'] : ['query'])],
+      ];
+      if (cfg.lifecycle === 'one-shot') {
+        tools = specs.map(spec => tool(...spec, legacy ? [fixed[0], spec[0]] : [spec[0], ...fixed]));
+      } else {
+        const launcher = fileURLToPath(new URL('./lsp/session.mjs', import.meta.url));
+        session_argv = [node, launcher, ...fixed];
+        tools = specs.map(([name, description, input_schema]) => ({
+          name, description, input_schema, exec: { argv: [name], input: 'json-session' },
+        }));
+      }
       break;
+    }
     case 'docs-fetch': {
       const origins = cfg.origins ?? ['https://nodejs.org', 'https://doc.rust-lang.org', 'https://docs.rs'];
       insist(Array.isArray(origins) && origins.length && origins.length <= 8 &&
@@ -68,7 +92,7 @@ async function generate(id, cfg) {
     }
     default: throw new Error('Unknown plugin.');
   }
-  const manifest = JSON.stringify({ version: 2, id: session_argv ? 'mcp-session' : id, session_argv, tools });
+  const manifest = JSON.stringify({ version: 2, id: id === 'mcp-bridge' && session_argv ? 'mcp-session' : id, session_argv, tools });
   const commands = tools.map(({ exec }) => exec.argv);
   if (session_argv) commands.push(session_argv);
   insist(commands.every(argv => argv.length <= 16 && argv.every(arg => arg.length && Buffer.byteLength(arg) <= 256 &&

@@ -4143,12 +4143,14 @@ function appendMarkdownBlocks(parent, lines) {
       }
       const codeBlock = node('div', 'md-code-block');
       const language = fence.info.split(/\s+/)[0];
-      if (language) codeBlock.append(node('div', 'md-code-lang', language));
+      const source = lines.slice(index + 1, end).join('\n');
+      const header = node('div', 'md-code-header');
+      header.append(node('span', 'md-code-lang', language || 'Code block'), copyButton(source, 'Copy code'));
       const pre = node('pre');
       const code = node('code');
-      appendHighlightedCode(code, lines.slice(index + 1, end).join('\n'), language);
+      appendHighlightedCode(code, source, language);
       pre.append(code);
-      codeBlock.append(pre);
+      codeBlock.append(header, pre);
       parent.append(codeBlock);
       index = closed ? end + 1 : lines.length;
       continue;
@@ -6423,23 +6425,25 @@ function fillRows(list, rows) {
   }
 }
 
-function copyButton(text) {
+function copyButton(text, label = 'Copy reply') {
   const button = node('button', 'reply-action');
   button.type = 'button';
-  button.title = 'Copy reply';
-  button.setAttribute('aria-label', 'Copy reply');
-  button.append(icon(ICONS.copy));
+  const show = (paths, description) => {
+    button.replaceChildren(icon(paths));
+    button.title = description;
+    button.setAttribute('aria-label', description);
+  };
+  let reset;
+  show(ICONS.copy, label);
   button.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(text);
-      button.replaceChildren(icon(ICONS.check));
-      button.title = 'Copied';
-      setTimeout(() => {
-        button.replaceChildren(icon(ICONS.copy));
-        button.title = 'Copy reply';
-      }, 1500);
+      clearTimeout(reset);
+      show(ICONS.check, 'Copied');
+      reset = setTimeout(() => show(ICONS.copy, label), 1500);
     } catch {
-      button.title = 'Copy failed: clipboard access was refused';
+      clearTimeout(reset);
+      show(ICONS.copy, 'Copy failed: clipboard access was refused');
     }
   });
   return button;

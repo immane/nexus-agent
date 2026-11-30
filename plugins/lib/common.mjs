@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { open, realpath } from 'node:fs/promises';
 
@@ -63,7 +64,7 @@ export function workspacePath(value) {
 export async function sourceFile(value) {
   const path = await realpath(workspacePath(value));
   workspacePath(relative(await realpath(process.cwd()), path));
-  const file = await open(path, 'r');
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const info = await file.stat();
     insist(info.isFile() && info.size <= 512 * 1024, 'Expected a small source file.');

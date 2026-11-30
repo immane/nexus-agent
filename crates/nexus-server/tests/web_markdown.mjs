@@ -24,7 +24,7 @@ class Element {
     this.parent.children[this.parent.children.indexOf(this)] = element;
     element.parent = this.parent;
   }
-  replaceChildren() { this.children = []; }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   querySelectorAll() { return find(this, 'span').filter(element => element.dataset.projectImage); }
@@ -38,6 +38,8 @@ function fixture(overrides = {}) {
   return vm.runInNewContext(`
   ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
   ${source.slice(source.indexOf('/* Markdown */'), source.indexOf('function assistantWarning('))}
+  ${source.slice(source.indexOf('const SVG_NS'), source.indexOf('function readTeamworkPreference('))}
+  ${source.slice(source.indexOf('function copyButton('), source.indexOf('let popoverSequence'))}
   ({ render: (text, root, session) => renderMarkdown(root, text, session), wait: () => projectImageQueue });
 `, {
     URL,
@@ -58,6 +60,39 @@ const { render } = fixture();
 function find(element, tag) {
   return (element.tagName === tag ? [element] : []).concat(element.children.flatMap(child => find(child, tag)));
 }
+
+test('fenced blocks copy only their own unformatted source', async () => {
+  const copied = [];
+  let reset;
+  let clipboardAllowed = true;
+  const { render } = fixture({
+    navigator: { clipboard: { async writeText(text) {
+      if (!clipboardAllowed) throw new Error('Denied');
+      copied.push(text);
+    } } },
+    clearTimeout: () => { reset = undefined; },
+    setTimeout: (callback) => { reset = callback; return 1; },
+  });
+  const root = new Element('div');
+  const code = '  const value = "<script>";  ';
+  render(`\`\`\`js\n${code}\n\n\`\`\`\n~~~\nplain text\n~~~`, root);
+  const [tagged, plain] = root.children.map((block) => block.children[0]);
+  assert.equal(tagged.children[0].textContent, 'js');
+  assert.equal(plain.children[0].textContent, 'Code block');
+  const button = tagged.children[1];
+  assert.equal(button.type, 'button');
+  assert.equal(button.attributes['aria-label'], 'Copy code');
+  await button.listeners.click();
+  assert.deepEqual(copied, [`${code}\n`]);
+  assert.equal(button.title, 'Copied');
+  reset();
+  assert.equal(button.title, 'Copy code');
+  await plain.children[1].listeners.click();
+  assert.deepEqual(copied, [`${code}\n`, 'plain text']);
+  clipboardAllowed = false;
+  await button.listeners.click();
+  assert.match(button.title, /Copy failed/);
+});
 
 test('Markdown loads same-origin images directly, but external HTTPS only after a click', () => {
   const root = new Element('div');

@@ -130,7 +130,9 @@ font commands, plain `\text{...}`, and `\left...\right` fences. It also supports
 matrix and array variants, `cases`, and multi-line `align`/`gather` variants
 inside display delimiters or as standalone blocks. It does not implement
 macros, packages, document preambles, automatic numbering, or cross-references.
-Unsupported expressions remain text. Footnotes are not implemented.
+Unsupported expressions remain text. Footnotes are not implemented. Fenced
+code blocks have their own copy button, which copies only the code, without
+the Markdown fence or language label.
 
 Successful tool cards collapse after completion; failed or interrupted results
 stay expanded. The path-only `host_read` and `host_list` calls are suppressed
