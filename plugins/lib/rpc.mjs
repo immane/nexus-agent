@@ -2,6 +2,8 @@ import { insist, object, start } from './common.mjs';
 
 const MAX_FRAME = 1024 * 1024;
 
+export class RpcRefused extends Error {}
+
 export async function* messages(stream, framing) {
   let pending = Buffer.alloc(0);
   let length;
@@ -47,10 +49,10 @@ function decode(buffer) {
   return value;
 }
 
-export async function withRpc(argv, framing, signal, use) {
+export function openRpc(argv, framing, signal, handleRequest = () => undefined) {
   const { child, done, stop } = start(argv, signal);
   child.stderr.resume();
-  const send = value => {
+  const send = async value => {
     signal.throwIfAborted();
     const payload = JSON.stringify({ jsonrpc: '2.0', ...value });
     const header = framing === 'lines' ? '' : `Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n`;
@@ -59,33 +61,68 @@ export async function withRpc(argv, framing, signal, use) {
         error ? reject(new Error('Protocol write failed.')) : resolve());
     });
   };
-  const reader = messages(child.stdout, framing);
   let sequence = 0;
-  try {
-    return await use({
-      notify: (method, params) => send({ method, params }),
-      request: async (method, params) => {
-        const id = ++sequence;
-        await send({ id, method, params });
-        for (;;) {
-          const { value, done: ended } = await reader.next();
-          signal.throwIfAborted();
-          insist(!ended, 'Protocol peer closed without a result.');
-          if (typeof value.method === 'string') {
-            if (Object.hasOwn(value, 'id')) {
-              await send({ id: value.id, error: { code: -32601, message: 'Unsupported client method' } });
-            }
-          } else if (value.id === id) {
-            insist(!Object.hasOwn(value, 'error') && Object.hasOwn(value, 'result'),
-              `Protocol peer refused ${method}.`);
-            return value.result;
+  let pending;
+  let failure;
+  // A session peer may send notifications while the host is idle. Keep draining
+  // stdout so a full pipe does not stall its background indexing.
+  const receiving = (async () => {
+    try {
+      for await (const value of messages(child.stdout, framing)) {
+        if (typeof value.method === 'string') {
+          if (Object.hasOwn(value, 'id')) {
+            const result = handleRequest(value.method, value.params);
+            await send(result === undefined
+              ? { id: value.id, error: { code: -32601, message: 'Unsupported client method' } }
+              : { id: value.id, result });
           }
+          continue;
         }
-      },
-    });
+        if (!pending || value.id !== pending.id) continue;
+        const hasResult = Object.hasOwn(value, 'result');
+        const hasError = Object.hasOwn(value, 'error');
+        insist(hasResult !== hasError && (hasResult || object(value.error)), 'Invalid protocol reply.');
+        const { method, resolve, reject } = pending;
+        pending = undefined;
+        if (hasResult && !hasError) resolve(value.result);
+        else reject(new RpcRefused(`Protocol peer refused ${method}.`));
+      }
+      throw new Error('Protocol peer closed without a result.');
+    } catch (error) {
+      failure = error;
+      pending?.reject(error);
+      pending = undefined;
+    }
+  })();
+  return {
+    notify: (method, params) => send({ method, params }),
+    waitForExit: () => done,
+    request: async (method, params) => {
+      signal.throwIfAborted();
+      if (failure) throw failure;
+      insist(!pending, 'Protocol already has a pending request.');
+      const id = ++sequence;
+      const result = new Promise((resolve, reject) => { pending = { id, method, resolve, reject }; });
+      send({ id, method, params }).catch(error => {
+        if (pending?.id !== id) return;
+        pending.reject(error);
+        pending = undefined;
+      });
+      return result;
+    },
+    close: async () => {
+      stop();
+      await receiving;
+      await done.catch(() => {});
+    },
+  };
+}
+
+export async function withRpc(argv, framing, signal, use) {
+  const rpc = openRpc(argv, framing, signal);
+  try {
+    return await use(rpc);
   } finally {
-    stop();
-    await reader.return();
-    await done.catch(() => {});
+    await rpc.close();
   }
 }
