@@ -520,6 +520,7 @@ function queueText(textNode, text) {
 }
 
 function appendNode(element) {
+  closeCommandGroup((state.historyRender?.target || dom.conversation).lastElementChild);
   if (state.historyRender) {
     element.dataset.historySequence = String(state.historyRender.sequence);
     state.historyRender.target.append(element);
@@ -1835,7 +1836,10 @@ async function loadSessionHistory(id) {
       more.hidden = history.cursor <= 1;
       more.textContent = 'Load earlier history and tool details';
       const replacement = anchor && [...content.children].find(element =>
-        element.dataset.historySequence === anchor.dataset.historySequence);
+        element.dataset.historySequence === anchor.dataset.historySequence
+        || (element.dataset.historySequenceEnd
+          && Number(element.dataset.historySequence) <= Number(anchor.dataset.historySequence)
+          && Number(element.dataset.historySequenceEnd) >= Number(anchor.dataset.historySequence)));
       if (replacement) dom.main.scrollTop += replacement.getBoundingClientRect().top - position;
       updateJumpLatest();
     } catch {
@@ -1948,6 +1952,7 @@ function renderHistoryItems(items) {
   for (const item of items) {
     if (!item || typeof item.kind !== 'string') continue;
     state.historyRender.sequence = item.sequence;
+    state.historyRender.run = item.run;
     if (item.kind === 'user' && typeof item.text === 'string') {
       appendUserMessage(item.text);
     } else if (item.kind === 'assistant' && typeof item.text === 'string') {
@@ -2389,12 +2394,13 @@ function inboxImageRetry(item) {
   return typeof item.image_prompt === 'string' ? { text: item.image_prompt, files: [] } : null;
 }
 
-function startDisplayingRun(run, text, imageRetry = null) {
+function startDisplayingRun(run, text, imageRetry = null, pending = null) {
   stopStream();
   resetRunState();
   if (typeof text === 'string') {
     setSessionTitleFromInput(text);
-    appendUserMessage(text);
+    if (pending) pending.status.remove();
+    else appendUserMessage(text);
   }
   state.run = run;
   state.imageRetry = imageRetry;
@@ -2478,8 +2484,17 @@ async function sendMessage({ steer = false } = {}) {
     await askSideQuestion(draft, text.slice(4).trim());
     return;
   }
+  const display = files.length ? [text, `Attached: ${files.map((file) => file.name).join(', ')}`].filter(Boolean).join('\n\n') : text;
+  const queued = state.active || Boolean(state.inbox?.items?.length);
+  const steerRun = steer ? state.run : null;
+  const readOnly = !steer && state.readOnlyNextTask;
+  const attachmentId = state.attachmentDraftId;
   state.submitting = true;
   state.pinned = true;
+  const pending = showPendingSubmission(display, queued, steer);
+  dom.message.value = '';
+  if (skill) selectDraftSkill(null);
+  if (files.length) clearDraftAttachments();
   let submittingRun = false;
   if (!state.active) setRunStatus(state.session ? 'Starting run…' : 'Creating session…', 'busy');
   updateControls();
@@ -2490,16 +2505,15 @@ async function sendMessage({ steer = false } = {}) {
     const options = {
       method: 'POST',
       body: { input: text, delivery: steer ? 'steer' : 'queue', submission_id: crypto.randomUUID(),
-        ...(!steer && state.readOnlyNextTask ? { mode: 'read_only' } : {}),
+        ...(readOnly ? { mode: 'read_only' } : {}),
         ...(skill ? { skill_id: skill.id } : {}),
-        ...(steer ? { run: state.run } : {}) },
+        ...(steerRun ? { run: steerRun } : {}) },
     };
     let upload;
     if (files.length) {
       if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
       const payload = await readDraftAttachments(textFiles);
-      state.attachmentDraftId ||= crypto.randomUUID();
-      upload = { id: state.attachmentDraftId, files: payload };
+      upload = { id: attachmentId || crypto.randomUUID(), files: payload };
       if (imageFiles.length) {
         upload.images = await readDraftImages(imageFiles);
       }
@@ -2532,39 +2546,40 @@ async function sendMessage({ steer = false } = {}) {
       reply = await submit();
     }
     if (reply?.reply === 'queued' || reply?.reply === 'steering') {
-      if (dom.message.value === draft) dom.message.value = '';
-      if (skill && state.skillDraft === skill) selectDraftSkill(null);
-      if (files.length) clearDraftAttachments();
+      pending.status.textContent = reply.reply === 'steering' ? 'Steering queued' : 'Queued';
       await refreshPromptInbox(state.session, { adopt: !state.active });
+      pending.root.remove();
       return;
     }
     if (!reply || reply.reply !== 'accepted' || typeof reply.run !== 'string') {
-      throw new ApiError(200, reply?.reply || 'Server did not accept the run.');
+      throw new Error('Missing or invalid submission acknowledgment.');
     }
 
-    if (dom.message.value === draft) dom.message.value = '';
-    if (skill && state.skillDraft === skill) selectDraftSkill(null);
-    if (files.length) clearDraftAttachments();
-    const display = files.length ? [text, `Attached: ${files.map((file) => file.name).join(', ')}`].filter(Boolean).join('\n\n') : text;
+    if (queued) pending.root.remove();
     startDisplayingRun(reply.run, display, imageFiles.length ? {
       text: draft, files: textFiles,
-    } : null);
+    } : null, queued ? null : pending);
   } catch (error) {
     if (error instanceof ApiError) {
-      addNotice('error', `Request failed: ${error.message}`, null);
+      pending.root.remove();
+      showFailedSubmission(`Request failed: ${error.message}`, { draft, files, skill });
       if (!state.active) setRunStatus(error.status === 401 ? 'Authentication required' : 'Request failed', 'error');
       if (error.status === 401) markUnauthorized();
     } else if (submittingRun) {
       state.inFlightUnknown = true;
-      addNotice(
+      if (queued) pending.root.remove();
+      else pending.status.textContent = 'Submission unknown';
+      const notice = addNotice(
         'error',
         'The submission outcome is unknown. The server may have started a run; this page cannot verify or cancel it. Do not resend blindly.',
         'submit-unknown',
         { label: 'Start new session', run: () => startNewSession({ force: true }) },
       );
+      if (queued) notice?.append(node('div', 'message-body', display));
       setRunStatus('Submission outcome unknown', 'error');
     } else {
-      addNotice('error', files.length ? 'Could not stage attachments. The draft is still available.' : 'Could not create a session. Check the server connection.', null);
+      pending.root.remove();
+      showFailedSubmission(files.length ? 'Could not stage attachments.' : 'Could not create a session. Check the server connection.', { draft, files, skill });
       setRunStatus(files.length ? 'Attachment staging failed' : 'Session creation failed', 'error');
     }
   } finally {
@@ -2574,14 +2589,55 @@ async function sendMessage({ steer = false } = {}) {
   }
 }
 
-function appendUserMessage(text) {
+function showPendingSubmission(text, queued, steer) {
+  const status = node('span', 'submission-status', steer ? 'Sending steer…' : queued ? 'Queueing…' : 'Sending…');
+  status.setAttribute('role', 'status');
+  if (!queued) return { root: appendUserMessage(text, status), status };
+  const root = node('div', 'prompt-inbox');
+  const row = node('div', 'prompt-inbox-row');
+  row.append(node('span', '', text), status);
+  root.append(row);
+  dom.promptInbox.before(root);
+  return { root, status };
+}
+
+function showFailedSubmission(message, { draft, files, skill }) {
+  const notice = addNotice('error', message, null);
+  const restore = node('button', 'notice-action', 'Restore draft');
+  restore.type = 'button';
+  const feedback = node('span', 'notice-text');
+  feedback.setAttribute('role', 'status');
+  restore.addEventListener('click', () => {
+    if (state.submitting || state.inFlightUnknown || state.historyLoading) return;
+    if (dom.message.value || state.attachmentDraft?.length || state.skillDraft) {
+      feedback.textContent = 'Clear your current draft before restoring.';
+      return;
+    }
+    dom.message.value = draft;
+    if (files.length) {
+      state.attachmentDraft = files;
+      state.attachmentDraftId = null;
+      renderDraftAttachments();
+    }
+    if (skill) selectDraftSkill(skill);
+    restore.remove();
+    feedback.textContent = 'Draft restored.';
+    updateControls();
+    dom.message.focus();
+  });
+  notice.append(restore, feedback);
+}
+
+function appendUserMessage(text, status = null) {
   flushText();
   const article = node('article', 'message user');
   const head = node('div', 'message-head');
   head.append(node('span', '', 'YOU'));
+  if (status) head.append(status);
   const body = node('div', 'message-body', text);
   article.append(head, body);
   appendNode(article);
+  return article;
 }
 
 // True when an assistant message already follows the latest user message,
@@ -4288,10 +4344,12 @@ function toolPresentation(tool, preview) {
     // Previews may be truncated; keep the original text available below.
   }
   const kind = tool === 'host_exec' ? 'exec' : tool === 'host_write' ? 'write'
-    : tool === 'host_patch' ? 'patch' : 'generic';
+    : tool === 'host_patch' ? 'patch' : tool === 'host_search' ? 'search' : 'generic';
   const result = {
-    label: kind === 'exec' ? 'RUN' : kind === 'write' ? 'WRITE' : kind === 'patch' ? 'EDIT' : tool,
-    target: kind === 'exec' ? 'Command preview unavailable' : kind !== 'generic' ? 'Preview unavailable' : '',
+    label: kind === 'exec' ? 'RUN' : kind === 'write' ? 'WRITE'
+      : kind === 'patch' ? 'EDIT' : kind === 'search' ? 'SEARCH' : tool,
+    target: kind === 'exec' ? 'Command preview unavailable'
+      : kind === 'search' ? 'Search preview unavailable' : kind !== 'generic' ? 'Preview unavailable' : '',
     targetKnown: false,
     kind, sections: [],
   };
@@ -4299,6 +4357,10 @@ function toolPresentation(tool, preview) {
     return delegatePresentation(tool, args && typeof args === 'object' && !Array.isArray(args) ? args : {});
   }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return result;
+  if (kind === 'search' && typeof args.query === 'string' && typeof args.path === 'string') {
+    result.target = `${JSON.stringify(args.query)} in ${args.path === '.' ? 'project root' : args.path}`;
+    result.targetKnown = true;
+  }
   if (tool === 'host_exec' && Array.isArray(args.argv)
     && args.argv.length && args.argv.every((arg) => typeof arg === 'string')) {
     const command = args.argv.map((arg) => /^[\w./:=@%+,-]+$/.test(arg)
@@ -4532,6 +4594,73 @@ function commandOutputFilter() {
   };
 }
 
+const commandGroups = new WeakMap();
+
+function closeCommandGroup(row) {
+  const group = commandGroups.get(row);
+  if (!group || group.closed) return;
+  group.closed = true;
+  updateCommandGroup(group);
+}
+
+function updateCommandGroup(group) {
+  if (!group.root) return;
+  const { count, running, issues } = group;
+  const showCount = group.closed && !running;
+  group.label.textContent = showCount ? `RUN ${count} commands` : 'RUN';
+  group.target.hidden = showCount;
+  group.root.dataset.state = running ? 'running' : issues ? 'error' : 'ok';
+  const status = [];
+  if (running) status.push(running === 1 ? 'Running' : `${running} running`);
+  if (issues) status.push(`${issues} not completed`);
+  setStatus(group.status, status.join(' · ') || 'Completed', issues ? 'error' : group.root.dataset.state);
+}
+
+function appendCommandCard(card, target) {
+  const history = state.historyRender;
+  const previous = (history?.target || dom.conversation).lastElementChild;
+  let group = commandGroups.get(previous);
+  if (!group || group.closed || group.run !== (history?.run ?? state.run)) {
+    group = { run: history?.run ?? state.run, count: 1, running: 1, issues: 0, closed: false };
+    commandGroups.set(card, group);
+    appendNode(card);
+    return group;
+  }
+
+  if (!group.root) {
+    group.root = node('details', 'command-group');
+    group.root.open = previous.open;
+    const summary = node('summary');
+    group.label = node('span', 'command-group-label');
+    group.target = node('span', 'tool-target');
+    group.status = node('span', 'tool-status');
+    summary.append(group.label, group.target, group.status);
+    group.body = node('div', 'command-group-body');
+    group.root.append(summary, group.body);
+    if (history) group.root.dataset.historySequence = previous.dataset.historySequence;
+    previous.replaceWith(group.root);
+    group.body.append(previous);
+    commandGroups.set(group.root, group);
+  }
+  if (history) group.root.dataset.historySequenceEnd = String(history.sequence);
+  group.target.textContent = target.textContent;
+  group.target.title = target.title;
+  if (target.dataset.unavailable) group.target.dataset.unavailable = 'true';
+  else delete group.target.dataset.unavailable;
+  group.body.append(card);
+  group.count++;
+  group.running++;
+  updateCommandGroup(group);
+  if (!history && state.pinned) scrollToBottomSoon();
+  return group;
+}
+
+function finishCommandCard(group, completed) {
+  group.running--;
+  if (!completed) group.issues++;
+  updateCommandGroup(group);
+}
+
 function startTool(detail) {
   const call = String(detail.call ?? '');
   if (!call || state.tools.has(call)) return;
@@ -4542,7 +4671,7 @@ function startTool(detail) {
     setRunStatus(toolName === 'host_list' ? 'Listing project files…' : 'Reading project file…', 'busy');
     return;
   }
-  setRunStatus(`Running tool: ${toolName}`, 'busy');
+  setRunStatus(toolName === 'host_search' ? 'Searching files…' : `Running tool: ${toolName}`, 'busy');
 
   const root = node('details', 'tool-card');
   root.dataset.state = 'running';
@@ -4596,7 +4725,8 @@ function startTool(detail) {
   const meta = node('div', 'tool-meta');
   body.append(meta);
   root.append(body);
-  appendNode(root);
+  const group = presentation.kind === 'exec' ? appendCommandCard(root, target) : null;
+  if (!group) appendNode(root);
 
   const record = {
     root,
@@ -4604,6 +4734,10 @@ function startTool(detail) {
     target,
     targetKnown: presentation.targetKnown,
     kind: presentation.kind,
+    hasDiff: presentation.kind === 'patch' && presentation.sections.some(
+      (section) => section.rows?.some((row) => row.style === 'added' || row.style === 'removed'),
+    ),
+    group,
     delegate: presentation.delegate || null,
     resultSlot,
     outputSection,
@@ -4622,7 +4756,7 @@ function startTool(detail) {
 function updateToolOutput(detail) {
   const call = String(detail.call ?? '');
   const record = state.tools.get(call);
-  if (!record) return;
+  if (!record || record.finished) return;
   const preview = typeof detail.preview === 'string' ? detail.preview : '';
   const visible = record.filterOutput ? record.filterOutput(preview) : preview;
   if (visible) {
@@ -4647,7 +4781,7 @@ function updateToolOutput(detail) {
 function finishTool(detail) {
   const call = String(detail.call ?? '');
   const record = state.tools.get(call);
-  if (!record) return;
+  if (!record || record.finished) return;
   flushText();
   record.finished = true;
   const outcome = detail.outcome && typeof detail.outcome === 'object' ? detail.outcome : {};
@@ -4681,7 +4815,12 @@ function finishTool(detail) {
     }
   }
   setRunStatus(`Tool finished: ${label}`, tone === 'error' ? 'error' : 'busy');
-  if (!record.userToggled || tone !== 'ok') record.root.open = tone !== 'ok';
+  if (record.group) finishCommandCard(record.group, status === 'Succeeded');
+  else if (record.kind === 'patch') {
+    if (status !== 'Succeeded') record.root.open = false;
+    else if (!record.userToggled) record.root.open = record.hasDiff;
+  }
+  else if (!record.userToggled || tone !== 'ok') record.root.open = tone !== 'ok';
 
   record.meta.replaceChildren();
   if (typeof outcome.effect === 'string') record.meta.append(node('span', '', `Effect: ${outcome.effect}`));
@@ -4695,14 +4834,17 @@ function finishTool(detail) {
 function markUnfinishedTools() {
   for (const record of state.tools.values()) {
     if (!record.finished) {
+      record.finished = true;
       setStatus(record.status, 'No final result received', 'error');
       record.root.dataset.state = 'error';
-      record.root.open = true;
+      if (record.group) finishCommandCard(record.group, false);
+      else record.root.open = record.kind !== 'patch';
       record.meta.append(node('span', '', state.historyRender
         ? 'No result in the loaded history'
         : 'The run finished before this call reported a result'));
     }
   }
+  closeCommandGroup((state.historyRender?.target || dom.conversation).lastElementChild);
 }
 
 /* Approvals */
@@ -4942,8 +5084,8 @@ function appendRunSummary(detail, fromSnapshot) {
   actions.append(time);
   card.append(actions);
   if (detail.error && typeof detail.error === 'object') {
-    const errorBlock = node('div', 'run-detail');
-    errorBlock.append(node('div', '', `${detail.error.category || 'Error'} · ${retryLabel(detail.error.retry)}`));
+    const errorBlock = node('details', 'run-detail');
+    errorBlock.append(node('summary', '', `${detail.error.category || 'Error'} · ${retryLabel(detail.error.retry)}`));
     if (detail.error.message) {
       const message = String(detail.error.message);
       if (detail.error.category === 'ResourceLimit' && message.startsWith('context budget exhausted:')) {

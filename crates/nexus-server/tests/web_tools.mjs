@@ -13,7 +13,16 @@ class Element {
     this.dataset = {};
     this.listeners = {};
   }
-  append(...children) { this.children.push(...children); }
+  append(...children) {
+    for (const child of children) child.parent = this;
+    this.children.push(...children);
+  }
+  get lastElementChild() { return this.children.at(-1) ?? null; }
+  replaceWith(element) {
+    element.parent = this.parent;
+    this.parent.children[this.parent.children.indexOf(this)] = element;
+    this.parent = null;
+  }
   replaceChildren(...children) { this.children = children; }
   setAttribute() {}
   addEventListener(name, callback) { this.listeners[name] = callback; }
@@ -23,17 +32,16 @@ class Element {
 
 function fixture() {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-  const cards = [];
+  const conversation = new Element('div');
   const context = vm.createContext({
     document: {
       createElement: (tag) => new Element(tag),
       createTextNode: (text) => new Element('#text', text),
     },
-    cards,
+    dom: { conversation },
     flushText() {},
     markStreamingDone() {},
     setRunStatus() {},
-    appendNode: (card) => cards.push(card),
     queueText: (node, text) => { node.data += text; },
     renderHelperStatus() {},
     formatCompactTokens: (value) => String(value),
@@ -42,10 +50,15 @@ function fixture() {
     const MAX_TOOL_CHARS = 64000;
     const HIDDEN_TOOL_NAMES = new Set(['host_read', 'host_list']);
     const state = { tools: new Map(), delegateJobs: new Map(), run: 'run-1' };
+    function appendNode(card) {
+      closeCommandGroup(dom.conversation.lastElementChild);
+      if (state.historyRender) card.dataset.historySequence = String(state.historyRender.sequence);
+      dom.conversation.append(card);
+    }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
   `, context);
-  return { cards, run: (code) => vm.runInContext(code, context) };
+  return { cards: conversation.children, run: (code) => vm.runInContext(code, context) };
 }
 
 test('exec starts compact, shows safely quoted argv and keeps complete output', () => {
@@ -124,6 +137,25 @@ test('diff preserves context, handles insertion/deletion and bounds large previe
   assert.equal(run(`toolPresentation('host_patch', undefined).kind`), 'patch');
 });
 
+test('only successful edits with a visible diff open automatically', () => {
+  const { cards, run } = fixture();
+  run(`startTool({ call: 'ok', tool: 'host_patch', args_preview: '{"path":"file","old_text":"old","new_text":"new"}' });
+    finishTool({ call: 'ok', outcome: { status: 'Succeeded' } });
+    startTool({ call: 'failed', tool: 'host_patch' });
+    startTool({ call: 'lost', tool: 'host_patch' });
+    startTool({ call: 'missing', tool: 'host_patch' });
+    finishTool({ call: 'missing', outcome: { status: 'Succeeded' } });
+    startTool({ call: 'unchanged', tool: 'host_patch', args_preview: '{"path":"file","old_text":"same","new_text":"same"}' });
+    finishTool({ call: 'unchanged', outcome: { status: 'Succeeded' } });`);
+  assert.equal(cards[0].open, true);
+  cards[1].open = true;
+  run(`finishTool({ call: 'failed', outcome: { status: 'Failed' } }); markUnfinishedTools();`);
+  assert.equal(cards[1].open, false);
+  assert.equal(cards[2].open, false);
+  assert.equal(cards[3].open, false);
+  assert.equal(cards[4].open, false);
+});
+
 test('withheld write previews explain the limit and show the result instead', () => {
   const { cards, run } = fixture();
   run(`startTool({ call: 'large', tool: 'host_write' });`);
@@ -168,22 +200,89 @@ test('runtime tool-name-prefixed previews produce exec and file summaries', () =
   assert.match(cards[2].textContent, /Command preview unavailable/);
 });
 
-test('manual expansion survives success; failures and missing results stay visible', () => {
+test('host search summarizes the literal query and scope without guessing missing previews', () => {
+  const { cards, run } = fixture();
+  run(`startTool({ call: 'search', tool: 'host_search', args_preview:
+    'host_search ' + JSON.stringify({ query: '<script>\\nneedle', path: 'src/tests' }) });`);
+  const [label, target] = cards[0].children[0].children;
+  assert.equal(label.textContent, 'SEARCH');
+  assert.equal(target.textContent, '"<script>\\nneedle" in src/tests');
+  assert.equal(cards[0].open, false);
+  assert.equal(run(`toolPresentation('host_search', '{"path":".","query":"needle"}').target`),
+    '"needle" in project root');
+  run(`startTool({ call: 'missing', tool: 'host_search', args_preview: '{"query":' });`);
+  assert.equal(cards[1].children[0].children[1].textContent, 'Search preview unavailable');
+});
+
+test('command outcomes never change the user’s disclosure choice', () => {
   const { cards, run } = fixture();
   run(`startTool({ call: 'manual', tool: 'host_exec', args_preview: '{}' });`);
-  cards[0].children[0].listeners.click();
   cards[0].open = true;
   run(`finishTool({ call: 'manual', outcome: { status: 'Succeeded' } });`);
   assert.equal(cards[0].open, true);
-  run(`startTool({ call: 'failed', tool: 'host_exec', args_preview: '{}' });`);
-  cards[1].open = false;
-  cards[1].children[0].listeners.click();
-  run(`finishTool({ call: 'failed', outcome: { status: 'TimedOut' } });`);
-  assert.equal(cards[1].open, true);
-  assert.equal(cards[1].dataset.state, 'busy');
-  run(`startTool({ call: 'lost', tool: 'host_exec', args_preview: '{}' }); markUnfinishedTools();`);
-  assert.equal(cards[2].dataset.state, 'error');
-  assert.equal(cards[2].open, true);
+  run(`state.run = 'run-2'; startTool({ call: 'failed', tool: 'host_exec', args_preview: '{}' });
+    finishTool({ call: 'failed', outcome: { status: 'Failed' } });`);
+  assert.equal(cards[1].open, false);
+  assert.match(cards[1].children[0].textContent, /Failed/);
+});
+
+test('adjacent commands share one collapsed row and summarize running and unsuccessful calls', () => {
+  const { cards, run } = fixture();
+  run(`startTool({ call: 'first', tool: 'host_exec' }); finishTool({ call: 'first', outcome: { status: 'Failed' } });
+    startTool({ call: 'second', tool: 'host_exec', args_preview: '{"argv":["echo","second"]}' });`);
+  assert.equal(cards.length, 1);
+  const [group] = cards;
+  const [summary, body] = group.children;
+  assert.equal(group.className, 'command-group');
+  assert.equal(group.open, false);
+  assert.equal(group.dataset.state, 'running');
+  assert.equal(summary.children[0].textContent, 'RUN');
+  assert.equal(summary.children[1].textContent, 'echo second');
+  assert.equal(summary.children[1].hidden, false);
+  assert.equal(summary.children[2].textContent, 'Running · 1 not completed');
+  assert.equal(body.children[0].open, false);
+  group.open = true;
+  run(`finishTool({ call: 'second', outcome: { status: 'Succeeded' } });`);
+  assert.equal(summary.children[1].hidden, false, 'keep the preview between commands');
+  run(`startTool({ call: 'third', tool: 'host_exec', args_preview: '{"argv":["echo","third"]}' });`);
+  assert.equal(summary.children[1].textContent, 'echo third');
+  run(`markUnfinishedTools(); markUnfinishedTools();`);
+  assert.equal(group.open, true);
+  assert.equal(group.dataset.state, 'error');
+  assert.equal(summary.children[0].textContent, 'RUN 3 commands');
+  assert.equal(summary.children[1].hidden, true);
+  assert.equal(summary.children[2].textContent, '2 not completed');
+  assert.match(body.children[2].children[0].textContent, /No final result received/);
+  assert.equal(body.children[2].open, false);
+  run(`appendNode(node('p', '', 'A progress update')); startTool({ call: 'fourth', tool: 'host_exec' });`);
+  assert.equal(cards.length, 3);
+  assert.equal(cards[2].dataset.kind, 'exec');
+});
+
+test('saved command groups preserve history anchors without crossing runs', () => {
+  const { cards, run } = fixture();
+  run(`state.historyRender = { target: dom.conversation, run: 'saved-1', sequence: 15 };
+    startTool({ call: 'first', tool: 'host_exec' });
+    state.historyRender.sequence = 17;
+    startTool({ call: 'second', tool: 'host_exec' });
+    state.historyRender.run = 'saved-2';
+    state.historyRender.sequence = 21;
+    startTool({ call: 'third', tool: 'host_exec' });`);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].dataset.historySequence, '15');
+  assert.equal(cards[0].dataset.historySequenceEnd, '17');
+  assert.equal(cards[1].dataset.historySequence, '21');
+});
+
+test('a non-command row ends the command sequence before the run ends', () => {
+  const { cards, run } = fixture();
+  run(`for (const call of ['first', 'second']) {
+      startTool({ call, tool: 'host_exec' });
+      finishTool({ call, outcome: { status: 'Succeeded' } });
+    }
+    startTool({ call: 'write', tool: 'host_write' });`);
+  assert.equal(cards[0].children[0].children[0].textContent, 'RUN 2 commands');
+  assert.equal(cards[1].dataset.kind, 'write');
 });
 
 test('helper tools show the delegated task and record the running job', () => {
