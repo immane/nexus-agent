@@ -44,9 +44,9 @@ export async function selectedTools(config) {
     return {
       name: selection.name, input,
       description: selection.description ?? `Call the selected MCP tool ${selection.tool} on ${selection.server}.`,
-      argv: [selection.server, selection.tool, schemaDigest, JSON.stringify(fixed),
-        JSON.stringify(rename), ...requiredFiles(selection.requiredFiles).flatMap(file => [READABLE_FLAG, file]),
-        ...config.servers[selection.server]],
+      fixed: [selection.server, selection.tool, schemaDigest, JSON.stringify(fixed),
+        JSON.stringify(rename), ...requiredFiles(selection.requiredFiles).flatMap(file => [READABLE_FLAG, file])],
+      command: config.servers[selection.server],
     };
   });
 }

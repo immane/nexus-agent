@@ -13,6 +13,8 @@ use nexus_core::{
     ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
+pub(crate) mod session;
+
 pub const HOST_EXEC_TOOL: &str = "host_exec";
 const OUTPUT_LIMIT: usize = 65_536;
 const CLEANUP_GRACE: Duration = Duration::from_millis(250);
@@ -333,38 +335,31 @@ impl SandboxedExecutor {
         })
     }
 
-    fn run_argv(
-        &self,
-        argv: &[&str],
-        write_dir: Option<&Path>,
-        input: Option<&[u8]>,
-        plugin: bool,
-        context: &ToolContext,
-        enabled: impl FnOnce() -> bool,
-    ) -> Result<(String, bool), Failure> {
+    fn check_grant(&self, plugin: bool) -> Result<(), Failure> {
         if let Some(path) = &self.plugin_read_dir
             && (!plugin || path.canonicalize().as_deref().ok() != Some(path) || !path.is_dir())
         {
             return Err(Failure::Permission);
         }
-        self.probe().map_err(Failure::Unavailable)?;
-        context.check_active().map_err(|_| {
-            if context.is_cancelled() {
-                Failure::Cancelled
-            } else {
-                Failure::TimedOut
-            }
-        })?;
-        // Keep ownership through the process/pipe cleanup on every exit path.
+        Ok(())
+    }
+
+    fn prepare_command(
+        &self,
+        argv: &[&str],
+        write_dir: Option<&Path>,
+        mode: CommandMode,
+    ) -> Result<PreparedCommand, Failure> {
         #[cfg(target_os = "macos")]
-        let scratch = plugin
-            .then(PluginScratch::new)
-            .transpose()
-            .map_err(|_| Failure::Scratch)?;
+        let scratch = match mode {
+            CommandMode::Exec => None,
+            CommandMode::Plugin => Some(PluginScratch::new().map_err(|_| Failure::Scratch)?),
+            CommandMode::Session => Some(PluginScratch::session().map_err(|_| Failure::Scratch)?),
+        };
         #[cfg(target_os = "macos")]
         let temp = scratch.as_ref().map(|scratch| scratch.0.as_path());
         #[cfg(target_os = "linux")]
-        let temp = plugin.then(|| {
+        let temp = (!matches!(mode, CommandMode::Exec)).then(|| {
             Path::new(if self.root.starts_with("/tmp") {
                 "/run/nexus-plugin-tmp"
             } else {
@@ -372,10 +367,7 @@ impl SandboxedExecutor {
             })
         });
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let temp = {
-            let _ = plugin;
-            None
-        };
+        let temp = None;
         let mut command = self.command(argv, write_dir, temp);
         #[cfg(unix)]
         {
@@ -386,12 +378,46 @@ impl SandboxedExecutor {
         if let Some(temp) = temp {
             command.env("TMPDIR", temp);
             // Programs expect a writable home for per-user caches and profiles.
-            // Give each invocation a private one instead of the host home.
+            // Use a private home instead of the host home.
             let home = temp.join("home");
-            // Best effort: the sandbox itself also permits creating it.
-            let _ = std::fs::create_dir_all(&home);
+            // On Linux the session's path exists only after bwrap mounts it.
+            if cfg!(target_os = "macos") || matches!(mode, CommandMode::Plugin) {
+                let _ = std::fs::create_dir_all(&home);
+            }
             command.env("HOME", home);
         }
+        Ok(PreparedCommand {
+            command,
+            #[cfg(target_os = "macos")]
+            _scratch: scratch,
+        })
+    }
+
+    fn run_argv(
+        &self,
+        argv: &[&str],
+        write_dir: Option<&Path>,
+        input: Option<&[u8]>,
+        plugin: bool,
+        context: &ToolContext,
+        enabled: impl FnOnce() -> bool,
+    ) -> Result<(String, bool), Failure> {
+        self.check_grant(plugin)?;
+        self.probe().map_err(Failure::Unavailable)?;
+        check_active(context)?;
+        let PreparedCommand {
+            mut command,
+            #[cfg(target_os = "macos")]
+            _scratch,
+        } = self.prepare_command(
+            argv,
+            write_dir,
+            if plugin {
+                CommandMode::Plugin
+            } else {
+                CommandMode::Exec
+            },
+        )?;
         command
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -400,15 +426,8 @@ impl SandboxedExecutor {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // Resolving an external write directory can block on the host
-        // filesystem; cancellation/deadlines may change before spawning.
-        context.check_active().map_err(|_| {
-            if context.is_cancelled() {
-                Failure::Cancelled
-            } else {
-                Failure::TimedOut
-            }
-        })?;
+        // Path resolution may block; re-check immediately before spawning.
+        check_active(context)?;
         if !enabled() {
             return Err(Failure::Disabled);
         }
@@ -649,6 +668,18 @@ impl SandboxedExecutor {
                         profile.push_str("(allow mach-register)\n");
                     }
                 }
+                // A broad development profile or dependency grant must not
+                // expose another session's browser profile.
+                profile.push_str("(deny file-read* file-write* (regex #\"^/private/var/tmp/nexus-mcp-[0-9]+-[0-9]+(/|$)\"))\n");
+                if let Some(temp) = temp.filter(|path| path.starts_with("/private/var/tmp")) {
+                    use std::fmt::Write as _;
+                    let path = sbpl_quote(temp.to_str().expect("canonical UTF-8 scratch path"));
+                    writeln!(
+                        profile,
+                        "(allow file-read* file-write* (subpath \"{path}\"))"
+                    )
+                    .unwrap();
+                }
                 let mut command = Command::new(sandbox);
                 command.arg("-p").arg(profile).arg("--").args(argv);
                 command
@@ -737,25 +768,55 @@ impl SandboxedExecutor {
     }
 }
 
+enum CommandMode {
+    Exec,
+    Plugin,
+    Session,
+}
+
+struct PreparedCommand {
+    command: Command,
+    // Must outlive the process and pipe cleanup.
+    #[cfg(target_os = "macos")]
+    _scratch: Option<PluginScratch>,
+}
+
+fn check_active(context: &ToolContext) -> Result<(), Failure> {
+    context.check_active().map_err(|_| {
+        if context.is_cancelled() {
+            Failure::Cancelled
+        } else {
+            Failure::TimedOut
+        }
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) struct PluginScratch(pub(crate) PathBuf);
 
 #[cfg(target_os = "macos")]
 impl PluginScratch {
     pub(crate) fn new() -> IoResult<Self> {
-        use std::os::unix::fs::DirBuilderExt;
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // Keep Unix-domain socket paths short; /private/tmp is the canonical
-        // macOS point for process scratch. The directory itself remains 0700
-        // and is never shared with other invocations.
         let base = std::fs::canonicalize("/private/tmp")
             .or_else(|_| std::fs::canonicalize(std::env::temp_dir()))?;
+        Self::create(base, "nexus-plugin")
+    }
+
+    fn session() -> IoResult<Self> {
+        // Keep browser profiles outside the general tool temp roots and Unix
+        // socket paths short enough for Chromium.
+        Self::create(std::fs::canonicalize("/private/var/tmp")?, "nexus-mcp")
+    }
+
+    fn create(base: PathBuf, prefix: &str) -> IoResult<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         if base.to_str().is_none() {
             return Err(std::io::Error::other("plugin temp directory is not UTF-8"));
         }
         for _ in 0..32 {
             let path = base.join(format!(
-                "nexus-plugin-{}-{}",
+                "{prefix}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -1034,6 +1095,10 @@ enum Failure {
     Cancelled,
     TimedOut,
     Exit(String, bool),
+    SessionBusy,
+    SessionLost,
+    SessionRevoked,
+    SessionClosed(String),
 }
 fn error(category: ErrorCategory, message: &'static str) -> nexus_core::AgentError {
     nexus_core::AgentError::new(category, message, RetryGuidance::DoNotRetry).expect("static error")
@@ -1069,6 +1134,29 @@ impl SandboxedExecutor {
 
     fn outcome(result: Result<(String, bool), Failure>, context: &ToolContext) -> ToolOutcome {
         let (status, effect, evidence, content, truncated) = match result {
+            Err(Failure::SessionBusy) => (
+                ExecutionStatus::Denied,
+                EffectState::NotStarted,
+                Evidence::HostObserved,
+                "command plugin session is busy or at capacity".to_owned(),
+                false,
+            ),
+            Err(Failure::SessionLost) => (
+                ExecutionStatus::Failed,
+                EffectState::Unknown,
+                Evidence::Uncertain,
+                "command plugin session closed; state was lost and effects may have occurred"
+                    .to_owned(),
+                false,
+            ),
+            Err(Failure::SessionRevoked) => (
+                ExecutionStatus::Cancelled,
+                EffectState::Unknown,
+                Evidence::Uncertain,
+                "command plugin was disabled during execution; effects may have occurred"
+                    .to_owned(),
+                false,
+            ),
             Err(Failure::Disabled) => (
                 ExecutionStatus::Denied,
                 EffectState::NotStarted,
@@ -1110,6 +1198,13 @@ impl SandboxedExecutor {
                 Evidence::HostObserved,
                 output,
                 truncated,
+            ),
+            Err(Failure::SessionClosed(output)) => (
+                ExecutionStatus::Failed,
+                EffectState::Unknown,
+                Evidence::Uncertain,
+                output,
+                false,
             ),
             Err(Failure::Invalid) => (
                 ExecutionStatus::Failed,

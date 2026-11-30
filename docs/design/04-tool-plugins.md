@@ -122,6 +122,33 @@ a string. The Web client sends the original file text, so malformed or
 duplicate keys reach the same strict validator as direct clients. Existing
 v1 manifests keep their positional-argument format and behavior.
 
+### Opt-in session process
+
+A v2 manifest can instead include `session_argv`, a fixed absolute executable
+and argument list shared by its tools, and set every tool's `exec.input` to
+`json-session`. In this mode `exec.argv` holds fixed request arguments, not a
+launch command. Each array permits up to 16 entries of 256 bytes each. Import
+and approval show both the launcher and the fixed request arguments; a call
+still requires exact approval and normal schema validation.
+
+The sandboxed launcher receives UTF-8 lines `[sequence, [fixed, input]]` and
+returns one line `[sequence, status, text]` per request. Status is `ok`,
+`error` (tool failure, keeping the connection), or `closed` (state lost).
+Request and reply lines are bounded to 32 and 64 KiB respectively, and reply
+text to 16 KiB before the normal tool output budget. The bundled MCP bridge
+owns the MCP protocol; this local framing is not MCP or an HTTP listener.
+
+The host starts the process only on an approved invocation, serializes calls
+without allowing a backlog, and caps live or retiring workers at eight per
+host process. A process belongs to one plugin registration in one live
+session. It retains a private temporary directory and home for that lifetime.
+The host closes it on session release, revocation, call interruption, protocol
+failure, or two minutes of inactivity. It allows bounded graceful transport
+shutdown before killing the process group and retaining cleanup ownership.
+In particular, Playwright needs EOF to close a browser in its own process
+group. Restarting does not restore state or replay interrupted operations.
+Existing one-shot manifests keep their previous execution behavior.
+
 ## Two Execution Paths
 
 | Path | Registration and execution | Tradeoff |

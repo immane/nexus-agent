@@ -6565,6 +6565,11 @@ async function loadPlugins(action) {
       const item = node('details', 'info-box');
       item.open = !enabled;
       item.append(node('summary', '', `${manifest.id} · ${enabled ? 'Enabled' : 'Disabled'}`));
+      if (manifest.session_argv) {
+        item.append(node('p', '', 'Session process (starts after approval; reused within this session):'));
+        item.append(node('pre', '', JSON.stringify(manifest.session_argv)));
+        item.append(node('p', '', 'The tool entries below show fixed request arguments, not separate commands.'));
+      }
       for (const tool of manifest.tools) {
         item.append(node('p', '', `${tool.name}: ${tool.description}`));
         item.append(node('pre', '', JSON.stringify(tool.exec ?? tool.argv)));

@@ -115,3 +115,54 @@ test('SDK forwards the caller temporary directory to the stdio service', async (
     tmp, mac: process.platform === 'darwin' ? tmp : null,
   });
 });
+
+test('session mode reuses one MCP process across selected tools, but not between sessions', t => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-mcp-session-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const config = join(root, 'setup.json');
+  const selection = {
+    lifecycle: 'session',
+    servers: { one: [node, peer], two: [node, peer] },
+    tools: [
+      { name: 'search', server: 'one', tool: 'find', fixed: { library: 'engineering' } },
+      { name: 'read', server: 'one', tool: 'read', map: { id: 'uri' },
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        example: { id: 'docs:install' } },
+    ],
+  };
+  writeFileSync(config, JSON.stringify(selection));
+  const gen = [node, generator, 'mcp-bridge', config];
+  const generated = execute(gen);
+  assert.equal(generated.status, 0, generated.stderr);
+  const manifest = JSON.parse(generated.stdout);
+  assert.equal(manifest.id, 'mcp-session');
+  assert.deepEqual(manifest.session_argv.slice(-2), [node, peer]);
+  assert(manifest.tools.every(tool => tool.exec.input === 'json-session'));
+  const [search, read] = manifest.tools.map(tool => tool.exec.argv);
+  const session = frames => {
+    const [bin, ...args] = manifest.session_argv;
+    const input = frames.map((frame, index) => JSON.stringify([index + 1, frame])).join('\n') + '\n';
+    const result = spawnSync(bin, args, { input, encoding: 'utf8', timeout: 8000 });
+    assert.ifError(result.error);
+    return { status: result.status, replies: result.stdout.trim().split('\n').map(JSON.parse) };
+  };
+  const calls = [[search, { query: 'fail' }], [read, { id: 'docs:install' }]];
+  const first = session(calls);
+  const second = session(calls);
+  const pid = reply => JSON.parse(JSON.parse(reply[2]).text).pid;
+  assert.equal(first.status, 0);
+  assert.deepEqual(first.replies.map(reply => reply.slice(0, 2)), [[1, 'error'], [2, 'ok']]);
+  assert.equal(pid(first.replies[0]), pid(first.replies[1]));
+  assert.notEqual(pid(first.replies[0]), pid(second.replies[0]));
+
+  const changed = [...read];
+  changed[2] = 'a'.repeat(64);
+  const closed = session([[changed, { id: 'docs:install' }]]);
+  assert.equal(closed.status, 1);
+  assert.deepEqual(closed.replies[0].slice(0, 2), [1, 'closed']);
+  assert.match(closed.replies[0][2], /schema changed/);
+
+  selection.tools[1].server = 'two';
+  writeFileSync(config, JSON.stringify(selection));
+  assert.match(execute(gen).stderr, /exactly one server/);
+});

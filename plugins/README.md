@@ -130,7 +130,8 @@ has up to 16 argv elements, each up to 256 bytes. Import itself does not start
 any service. At call time, the bridge starts the selected process in the
 existing Nexus sandbox, verifies that the tool and its schema still match,
 makes one call, then closes the connection. Regenerate and re-import if
-the schema changes. Do not include credentials in the configuration.
+the schema changes. This is the default one-shot behavior. Do not include
+credentials in the configuration.
 
 For a service such as Playwright that starts another program, a selected tool
 may list up to four `requiredFiles` as absolute paths (within the same argv
@@ -194,9 +195,55 @@ profiles and socket files do not mix with your personal Chrome data. Verified
 with Chrome 158 and Playwright MCP 0.0.86: navigating to `example.com` returned
 the page title and snapshot inside the Nexus sandbox.
 
+### Keep a browser open across approved calls
+
+Add `"lifecycle": "session"` to the MCP setup JSON and select tools from just
+one server. For example, keep `browser_navigate` from the macOS example and add
+these entries to the `tools` array (keep the Chrome `requiredFiles` probe on
+each entry if you want an early diagnostic whichever tool starts first):
+
+```json
+[
+  {
+    "name": "click",
+    "server": "playwright",
+    "tool": "browser_click",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "target": { "type": "string" } },
+      "required": ["target"],
+      "additionalProperties": false
+    },
+    "example": { "target": "#confirm" }
+  },
+  {
+    "name": "snapshot",
+    "server": "playwright",
+    "tool": "browser_snapshot"
+  }
+]
+```
+
+The explicit click schema exposes only `target` and avoids Playwright MCP
+0.0.86's unsupported optional `enum` fields. Run the same `manifest.mjs
+mcp-bridge` command; it now emits a separate `mcp-session` manifest. Import it,
+set its own Chrome read-only grant while it is disabled, enable it, and start a
+new Nexus session. Disable the one-shot plugin if you no longer need it.
+
+In one Nexus session, approve navigation to a trusted test page, then approve a
+click using a target from its snapshot. A follow-up snapshot sees the same page.
+The bridge launches only on the first approved call. Its private profile is not
+shared across Nexus sessions or restored from chat history. Nexus closes the
+connection when the runtime session is released, the plugin is disabled, the
+call is interrupted, or the process is idle for two minutes. A subsequent call
+can start a fresh browser but will not replay the previous action. The verified
+macOS Playwright setup requires tool networking enabled, even on a `data:` page:
+this Playwright version also connects over a Unix socket. The session plugin
+does not override the host's network setting.
+
 Use reviewed services and tools; the bridge cannot enforce a tool's advertised
 semantics. This version does not implement HTTP transport, authentication,
-standalone `resources/read`, prompts, or persistent server management.
+standalone `resources/read`, prompts, or server persistence across sessions.
 
 ## Test
 

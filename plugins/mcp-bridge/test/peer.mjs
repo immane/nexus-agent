@@ -22,6 +22,6 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => params.nam
   isError: params.arguments.query === 'fail',
   content: [{ type: 'text', text: params.arguments.query === 'large'
     ? '"\\\n'.repeat(10_000)
-    : JSON.stringify(params) }, { type: 'image', data: 'YWJj', mimeType: 'image/png' }],
+    : JSON.stringify({ ...params, pid: process.pid }) }, { type: 'image', data: 'YWJj', mimeType: 'image/png' }],
 }));
 await server.connect(new StdioServerTransport());

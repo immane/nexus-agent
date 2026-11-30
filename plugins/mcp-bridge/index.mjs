@@ -32,7 +32,7 @@ function render(alias, tool, result) {
   return output;
 }
 
-export async function run([alias, tool, expectedSchema, fixedJson, renameJson, ...launch], input, signal) {
+export async function prepare([alias, tool, expectedSchema, fixedJson, renameJson, ...launch], input) {
   text(alias, 24);
   text(tool, 128);
   insist(/^[a-f0-9]{64}$/.test(expectedSchema), 'Missing MCP schema fingerprint; regenerate the manifest.');
@@ -47,12 +47,18 @@ export async function run([alias, tool, expectedSchema, fixedJson, renameJson, .
   checkNumbers(args);
   const { files, command } = launchArguments(launch);
   await checkRequiredFiles(files);
-  return withMcp(command, signal, async (client, options) => {
+  const invoke = async (client, options) => {
     const remote = (await listTools(client, options)).get(tool);
     insist(remote && digest(remote.inputSchema) === expectedSchema,
       'The selected MCP tool is missing or its input schema changed. Run preflight and regenerate the manifest.');
     insist(validator(remote.inputSchema)(args), 'The mapped arguments do not match the selected MCP tool schema.');
     const result = await client.callTool({ name: tool, arguments: args }, CallToolResultSchema, options);
     return render(alias, tool, result);
-  });
+  };
+  return { command, invoke };
+}
+
+export async function run(fixed, input, signal) {
+  const { command, invoke } = await prepare(fixed, input);
+  return withMcp(command, signal, invoke);
 }

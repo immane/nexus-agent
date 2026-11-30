@@ -20,6 +20,9 @@ async function generate(id, cfg) {
     name, description, input_schema, exec: { argv: [node, entry, id, ...fixed], input: 'json-stdin' },
   });
   let tools;
+  let session_argv;
+  insist(cfg.lifecycle === undefined || (id === 'mcp-bridge' && cfg.lifecycle === 'session'),
+    'Only the MCP bridge supports an explicit session lifecycle.');
   switch (id) {
     case 'checks':
       tools = [tool('check', 'Run a fixed Nexus project check: format or validation.',
@@ -47,13 +50,28 @@ async function generate(id, cfg) {
     }
     case 'mcp-bridge': {
       const { selectedTools } = await import('./mcp-bridge/setup.mjs');
-      tools = (await selectedTools(cfg)).map(spec => tool(spec.name, spec.description, spec.input, spec.argv));
+      if (cfg.lifecycle === 'session') {
+        insist(Array.isArray(cfg.tools) && new Set(cfg.tools.map(spec => spec?.server)).size === 1,
+          'A session MCP manifest must select tools from exactly one server.');
+      }
+      const selected = await selectedTools(cfg);
+      if (cfg.lifecycle === 'session') {
+        const bridge = fileURLToPath(new URL('./mcp-bridge/session.mjs', import.meta.url));
+        session_argv = [node, bridge, ...selected[0].command];
+        tools = selected.map(({ name, description, input, fixed }) => ({
+          name, description, input_schema: input, exec: { argv: fixed, input: 'json-session' },
+        }));
+      } else {
+        tools = selected.map(spec => tool(spec.name, spec.description, spec.input, [...spec.fixed, ...spec.command]));
+      }
       break;
     }
     default: throw new Error('Unknown plugin.');
   }
-  const manifest = JSON.stringify({ version: 2, id, tools });
-  insist(tools.every(({ exec }) => exec.argv.length <= 16 && exec.argv.every(arg => arg.length && Buffer.byteLength(arg) <= 256 &&
+  const manifest = JSON.stringify({ version: 2, id: session_argv ? 'mcp-session' : id, session_argv, tools });
+  const commands = tools.map(({ exec }) => exec.argv);
+  if (session_argv) commands.push(session_argv);
+  insist(commands.every(argv => argv.length <= 16 && argv.every(arg => arg.length && Buffer.byteLength(arg) <= 256 &&
     !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(arg))), 'A fixed argv element is invalid or exceeds 256 bytes; shorten paths or MCP selections.');
   insist(Buffer.byteLength(manifest) <= INPUT_LIMIT, 'Manifest exceeds 16 KiB.');
   return manifest;
@@ -64,7 +82,7 @@ try {
   insist(id && !extra.length && (!mode || (id === 'mcp-bridge' && ['--list', '--check'].includes(mode))),
     'Usage: node plugins/manifest.mjs PLUGIN [config.json] [--list|--check (MCP only)]');
   const cfg = path ? JSON.parse((await collect(createReadStream(path), INPUT_LIMIT)).toString()) : {};
-  fields(cfg, ['node', 'cargo', 'git', 'rustAnalyzer', 'servers', 'tools', 'origins']);
+  fields(cfg, ['node', 'cargo', 'git', 'rustAnalyzer', 'servers', 'tools', 'origins', 'lifecycle']);
   if (mode === '--list') {
     const { discover } = await import('./mcp-bridge/setup.mjs');
     console.log(JSON.stringify(await discover(cfg), null, 2));
