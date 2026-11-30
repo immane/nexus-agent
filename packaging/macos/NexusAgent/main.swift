@@ -1,5 +1,7 @@
 import AppKit
+import ImageIO
 import Security
+import UniformTypeIdentifiers
 import WebKit
 
 private final class TitlebarDragView: NSView {
@@ -35,6 +37,222 @@ private final class TitlebarDragHandler: NSObject, WKScriptMessageHandler {
         guard message.frameInfo.isMainFrame,
               let window = message.webView?.window as? WorkspaceWindow else { return }
         window.beginTitlebarDrag()
+    }
+}
+
+@MainActor
+private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownloadDelegate, NSWindowDelegate {
+    static let script = """
+        document.addEventListener('contextmenu', event => {
+            if (!event.isTrusted || !(event.target instanceof Element)) return;
+            const image = event.target.closest('img, canvas.md-image');
+            if (!image) return;
+            let source;
+            if (image instanceof HTMLCanvasElement) {
+                try { source = image.toDataURL('image/png'); } catch { return; }
+            } else {
+                if (!image.complete || !image.naturalWidth) return;
+                source = image.currentSrc || image.src;
+            }
+            if (!source || source.length > 24 * 1024 * 1024) return;
+            const url = new URL(source, location.href);
+            if (!(url.protocol === 'https:' || url.origin === location.origin ||
+                  url.href.startsWith('data:image/'))) return;
+            event.preventDefault();
+            window.webkit.messageHandlers.imageMenu.postMessage(source);
+        }, true);
+        """
+
+    private struct ImageDownload {
+        let directory: URL
+        let save: Bool
+        var name: String
+        var progress: NSKeyValueObservation?
+    }
+
+    nonisolated private static let maxBytes = 16 * 1024 * 1024
+    private let origin: URL
+    private var downloads: [ObjectIdentifier: ImageDownload] = [:]
+    private var previews: [ObjectIdentifier: NSWindow] = [:]
+
+    init(origin: URL) { self.origin = origin }
+
+    private func isLocal(_ url: URL) -> Bool {
+        url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+    }
+
+    private func isImageURL(_ url: URL) -> Bool {
+        guard url.user == nil, url.password == nil else { return false }
+        switch url.scheme {
+        case "https": return url.host != nil
+        case "http": return isLocal(url)
+        case "blob": return url.absoluteString.hasPrefix("blob:\(origin.absoluteString)/")
+        case "data": return url.absoluteString.hasPrefix("data:image/")
+        default: return false
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let frameURL = message.frameInfo.request.url,
+              isLocal(frameURL), let view = message.webView, let window = view.window, window.isVisible,
+              let source = message.body as? String, source.utf8.count <= 24 * 1024 * 1024,
+              let url = URL(string: source), isImageURL(url) else { return }
+        let menu = NSMenu()
+        for (title, action) in [("Open Image in New Window", #selector(openImage(_:))),
+                                ("Download Image…", #selector(saveImage(_:)))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = (view, url)
+            menu.addItem(item)
+        }
+        let point = view.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @objc private func openImage(_ sender: NSMenuItem) { start(sender, save: false) }
+    @objc private func saveImage(_ sender: NSMenuItem) { start(sender, save: true) }
+
+    private func start(_ sender: NSMenuItem, save: Bool) {
+        guard let (view, url) = sender.representedObject as? (WKWebView, URL) else { return }
+        view.startDownload(using: URLRequest(url: url)) { download in
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("nexus-image-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                let id = ObjectIdentifier(download)
+                let progress = download.progress.observe(\.completedUnitCount) { [weak self, weak download] progress, _ in
+                    guard progress.completedUnitCount > Self.maxBytes else { return }
+                    Task { @MainActor in
+                        guard let self, let download, self.downloads[id] != nil else { return }
+                        self.downloads[id]?.progress?.invalidate()
+                        let _ = await download.cancel()
+                        guard self.downloads[id] != nil else { return }
+                        self.removeDownload(id)
+                        self.showError(in: download.webView?.window)
+                    }
+                }
+                self.downloads[id] = ImageDownload(directory: directory, save: save, name: "Image", progress: progress)
+                download.delegate = self
+            } catch {
+                download.cancel(nil)
+                self.showError(in: view.window)
+            }
+        }
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String) async -> URL? {
+        let id = ObjectIdentifier(download)
+        guard var entry = downloads[id] else { return nil }
+        guard let url = response.url, isImageURL(url), response.expectedContentLength <= Self.maxBytes,
+              (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true else {
+            removeDownload(id)
+            showError(in: download.webView?.window)
+            return nil
+        }
+        let leaf = (suggestedFilename as NSString).lastPathComponent
+        if url.scheme == "http" || url.scheme == "https" {
+            entry.name = String(leaf.filter { $0.isASCII && ($0.isLetter || $0.isNumber || " ._-".contains($0)) }.prefix(160))
+        }
+        downloads[id] = entry
+        return entry.directory.appendingPathComponent("image")
+    }
+
+    func download(_ download: WKDownload, decidedPolicyForHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest) async -> WKDownload.RedirectPolicy {
+        guard let from = response.url, let to = request.url else { return .cancel }
+        if isImageURL(to) && (isLocal(from) ? isLocal(to)
+            : to.scheme == "https" && from.host == to.host && from.port == to.port) {
+            return .allow
+        }
+        let id = ObjectIdentifier(download)
+        if downloads[id] != nil {
+            removeDownload(id)
+            showError(in: download.webView?.window,
+                      detail: "The image redirects outside its original site or to an unsupported URL. Try opening or saving it in your browser.")
+        }
+        return .cancel
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let id = ObjectIdentifier(download)
+        guard let entry = downloads[id] else { return }
+        defer { removeDownload(id) }
+        let file = entry.directory.appendingPathComponent("image")
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxBytes,
+              let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let type = CGImageSourceGetType(source), let imageType = UTType(type as String),
+              imageType.conforms(to: .image) else {
+            showError(in: download.webView?.window)
+            return
+        }
+        let stem = (entry.name as NSString).deletingPathExtension
+        let name = stem.isEmpty || stem == "." || stem == ".." ? "Image" : stem
+        if entry.save {
+            guard let data = try? Data(contentsOf: file) else {
+                showError(in: download.webView?.window)
+                return
+            }
+            let owner = download.webView?.window
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [imageType]
+            panel.nameFieldStringValue = name + (imageType.preferredFilenameExtension.map { ".\($0)" } ?? "")
+            let complete: (NSApplication.ModalResponse) -> Void = { result in
+                guard result == .OK, let destination = panel.url else { return }
+                do { try data.write(to: destination, options: .atomic) }
+                catch { self.showError(in: owner) }
+            }
+            if let owner { panel.beginSheetModal(for: owner, completionHandler: complete) }
+            else { panel.begin(completionHandler: complete) }
+            return
+        }
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                       kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: 2400] as CFDictionary
+        guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+            showError(in: download.webView?.window)
+            return
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = name
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        previews[ObjectIdentifier(window)] = window
+        let image = NSImageView(image: NSImage(cgImage: preview, size: .zero))
+        image.imageScaling = .scaleProportionallyUpOrDown
+        window.contentView = image
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        previews.removeValue(forKey: ObjectIdentifier(window))
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+        let id = ObjectIdentifier(download)
+        guard downloads[id] != nil else { return }
+        removeDownload(id)
+        showError(in: download.webView?.window)
+    }
+
+    private func removeDownload(_ id: ObjectIdentifier) {
+        if let entry = downloads.removeValue(forKey: id) {
+            try? FileManager.default.removeItem(at: entry.directory)
+        }
+    }
+
+    private func showError(in window: NSWindow?,
+                           detail: String = "The image may be unavailable, unsupported, or larger than 16 MB.") {
+        let alert = NSAlert()
+        alert.messageText = "Could not open or save this image."
+        alert.informativeText = detail
+        if let window { alert.beginSheetModal(for: window) }
+        else { alert.runModal() }
     }
 }
 
@@ -328,6 +546,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let configuration = WKWebViewConfiguration()
             let controller = configuration.userContentController
             controller.add(TitlebarDragHandler(), contentWorld: .defaultClient, name: "dragTitlebar")
+            let origin = URL(string: "http://127.0.0.1:\(port)")!
+            controller.add(ImageMenuHandler(origin: origin), contentWorld: .defaultClient, name: "imageMenu")
+            controller.addUserScript(WKUserScript(source: ImageMenuHandler.script, injectionTime: .atDocumentEnd,
+                                                  forMainFrameOnly: true, in: .defaultClient))
             controller.addUserScript(WKUserScript(
                 source: """
                     document.documentElement.classList.add('macos-app');
@@ -500,6 +722,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if isWorkspaceURL(url) { return .allow }
         guard action.sourceFrame.isMainFrame, action.navigationType == .linkActivated,
               let source = action.sourceFrame.request.url, isWorkspaceURL(source) else { return .cancel }
+        if url.scheme == "nexus-agent", url.host == "reveal-project", url.path.isEmpty {
+            await revealProjectInFinder(url)
+            return .cancel
+        }
         switch url.absoluteString {
         case "nexus-agent://open-project": chooseProject()
         case "nexus-agent://sign-in":
@@ -509,6 +735,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if url.scheme == "http" || url.scheme == "https" { NSWorkspace.shared.open(url) }
         }
         return .cancel
+    }
+
+    private func revealProjectInFinder(_ actionURL: URL) async {
+        guard let serverToken, let window, window.isVisible,
+              let query = URLComponents(url: actionURL, resolvingAgainstBaseURL: false)?.queryItems,
+              query.count == 1, query[0].name == "id", let id = query[0].value,
+              id == "default" || id.range(of: #"^project-[0-9]{1,20}$"#, options: .regularExpression) != nil
+        else { return }
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/projects")!, timeoutInterval: 4)
+        request.setValue("Bearer \(serverToken)", forHTTPHeaderField: "Authorization")
+        struct Project: Decodable { let id: String; let path: String }
+        struct Inventory: Decodable {
+            let projects: [Project]
+            let `default`: Project?
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let inventory = try JSONDecoder().decode(Inventory.self, from: data)
+            let project = id == "default" ? inventory.default : inventory.projects.first { $0.id == id }
+            guard let path = project?.path, path.hasPrefix("/") else { throw URLError(.fileDoesNotExist) }
+            let folder = URL(fileURLWithPath: path, isDirectory: true)
+            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw URLError(.fileDoesNotExist)
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not reveal this project in Finder."
+            alert.informativeText = "The project folder may no longer be available."
+            _ = await alert.beginSheetModal(for: window)
+        }
     }
 
     func webView(_ view: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

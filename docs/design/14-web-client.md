@@ -116,7 +116,11 @@ HTTPS images require an explicit click and send no referrer. Completed replies
 and restored history also preview project images, for example
 `![Plot](resources/assets/plot.svg)`. Clicking a Markdown image or a project-image
 canvas opens a full-screen dark overlay with the image fitted to the viewport;
-clicking anywhere or pressing Escape closes it. Project-image canvases are
+clicking anywhere or pressing Escape closes it. In the macOS workspace,
+right-click an image to preview it in a separate native window or choose a
+save location. Project-image previews save as PNG; supported raster images
+retain their downloaded format. If a remote image redirects to a different
+origin, open or save it in your browser instead. Project-image canvases are
 rasterized to a PNG data URL for the overlay, so SVG markup is never attached
 as a page link. Math uses the browser's native MathML, with
 no external assets. It supports `$...$` and `\(...\)` inline, and `$$...$$` and `\[...\]` on
@@ -291,9 +295,16 @@ the draft and must not be retried automatically.
 
 Project metadata is persisted in `projects.json` next to the user configuration,
 with owner-only permissions on Unix. A missing configuration path keeps project
-edits in memory only. `DELETE /projects/{id}` refuses the startup project and a
-root still referenced by a retained session; existing sessions otherwise keep
-their already-bound tool registrations. A session's project is fixed when the
+edits in memory only. The sidebar's project actions menu includes **Edit**,
+which sends a name-only `POST /projects/{id}/rename` without changing the
+project's ID, folder, or session bindings. The startup workspace name is saved
+separately in `startup-project-label.json` and only applies to that root.
+In the macOS workspace, **Reveal in Finder** selects the registered folder.
+After confirmation, **Remove** calls `POST /projects/{id}/remove` to delete
+the project's Nexus sessions and catalog entry, without deleting its folder
+or files. The startup workspace cannot be removed; an in-progress session
+blocks removal. The catalog-only `DELETE /projects/{id}` still refuses a
+root referenced by an open session. A session's project is fixed when the
 session is created. The client sends the selected project id in
 `POST /sessions`.
 

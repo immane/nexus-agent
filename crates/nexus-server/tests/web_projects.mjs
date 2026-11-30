@@ -125,3 +125,57 @@ test('picker and project saves cannot overlap or submit twice; errors retain the
   assert.equal(f.dom.projectForm['aria-busy'], 'false');
   assert.equal(f.dom.projectStatus.dataset.state, 'error');
 });
+
+test('sidebar project actions have icons; Finder is desktop-only and startup cannot be removed', () => {
+  function node(tag, cls, text) {
+    return {
+      tag, cls, text, children: [], listeners: {}, attrs: {},
+      append(...items) {
+        for (const item of items) {
+          if (item.parent) item.parent.children.splice(item.parent.children.indexOf(item), 1);
+          item.parent = this;
+          this.children.push(item);
+        }
+      },
+      setAttribute(name, value) { this.attrs[name] = value; },
+      addEventListener(name, listener) { this.listeners[name] = listener; },
+    };
+  }
+  const state = { embedded: true };
+  const body = node('body');
+  let open = false;
+  const context = vm.createContext({
+    node, state, popoverSupported: false,
+    popoverIsOpen: () => open,
+    positionPopover(panel) { assert.equal(panel.parent, body); },
+    document: { body, createElementNS(namespaceURI, tag) { return { ...node(tag), namespaceURI }; } },
+  });
+  vm.runInContext(source.slice(source.indexOf('function projectActionIcon('), source.indexOf('function renderProjectGroup(')), context);
+  const row = (id) => {
+    context.row = node('div');
+    context.project = { id, label: 'Project', path: '/projects/demo' };
+    vm.runInContext('appendProjectMenu(row, project, 1, false)', context);
+    return context.row.children;
+  };
+  let [trigger, panel] = row('project-1');
+  assert.equal(trigger.children[0].tag, 'svg');
+  const labels = (panel) => panel.children.map(item => item.children[1]?.text || item.tag);
+  assert.deepEqual(labels(panel), ['Edit', 'Reveal in Finder', 'hr', 'Remove']);
+  assert.ok(panel.children.filter(item => item.tag !== 'hr').every(item => item.children[0].tag === 'svg'));
+  assert.equal(panel.children[3].cls, 'project-action project-action-danger');
+  assert.equal(panel.children[1].href, 'nexus-agent://reveal-project?id=project-1');
+  open = true;
+  panel.listeners.toggle();
+  assert.equal(body.children[0], panel);
+  assert.equal(trigger.attrs['aria-expanded'], 'true');
+  open = false;
+  panel.listeners.toggle();
+  assert.equal(panel.parent, context.row);
+  assert.equal(body.children.length, 0);
+  assert.equal(trigger.attrs['aria-expanded'], 'false');
+  [, panel] = row('default');
+  assert.deepEqual(labels(panel), ['Edit', 'Reveal in Finder']);
+  state.embedded = false;
+  [, panel] = row('project-1');
+  assert.deepEqual(labels(panel), ['Edit', 'hr', 'Remove']);
+});
