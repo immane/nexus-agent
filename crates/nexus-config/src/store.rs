@@ -180,6 +180,11 @@ pub fn save(config: &UserConfig, path: &Path) -> Result<(), ConfigError> {
     )
 }
 
+/// Saves a host-owned configuration sidecar with the same atomic replacement.
+pub fn save_sidecar(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+    write_atomic(path, contents, "configuration sidecar could not be written")
+}
+
 /// Atomic owner-only replacement shared by the configuration and stored
 /// credentials. Missing parent directories are created on first save. A
 /// uniquely named sibling is written, flushed, restricted, and renamed so

@@ -13,7 +13,9 @@
   project/temp/protected-path rules in `nexus-permissions`. Operations inside
   the project root and temp directories are automatic; other paths need
   approval, and `--strict-tools` restores project-jailed reads with per-call
-  confirmation. No plugins, no durable history.
+  confirmation. Web and desktop also import authenticated local command-tool manifests
+  (Settings → Plugins); each call keeps exact-call approval and runs through the
+  same sandbox. No MCP or browser-code plugins.
   **Scoped M0 acceptance is complete (2026-11-02)**; see
   `docs/tasks/04-m0-gates.md` for first-execution separation, cold-cache deferral,
   and measurement limitations. This does not certify real-provider security or

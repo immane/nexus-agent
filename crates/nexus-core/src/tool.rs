@@ -335,6 +335,12 @@ pub trait ToolPort {
     /// Returns the immutable registered descriptor for this revision.
     fn describe(&self) -> ToolSpec;
 
+    /// Overrides the argument preview when an adapter maps arguments to a
+    /// different operation. The returned text is for display, not authority.
+    fn approval_preview(&self, _call: &ToolCall) -> Result<Option<String>, AgentError> {
+        Ok(None)
+    }
+
     /// Executes one admitted call and returns its actual outcome,
     /// optionally after emitting bounded progress through events.
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome;

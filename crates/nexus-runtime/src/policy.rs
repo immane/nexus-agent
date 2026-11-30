@@ -779,7 +779,7 @@ fn is_secret_key(key: &str) -> bool {
 
 /// Rejects text carrying best-effort secret markers. Callers must not treat a
 /// pass as proof of secret-freedom.
-fn reject_secret_text(text: &str) -> Result<(), AgentError> {
+pub(crate) fn reject_secret_text(text: &str) -> Result<(), AgentError> {
     let lowered = text.to_ascii_lowercase();
     if SECRET_VALUE_MARKERS
         .iter()

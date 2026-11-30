@@ -188,6 +188,7 @@
       <button type="button" data-settings-section="projects-block" aria-controls="projects-block">Projects</button>
       <button type="button" data-settings-section="providers-block" aria-controls="providers-block">Providers</button>
       <button type="button" data-settings-section="models-block" aria-controls="models-block">Models</button>
+      <button type="button" data-settings-section="plugins-block" aria-controls="plugins-block">Plugins</button>
       <button type="button" data-settings-section="about-panel" aria-controls="about-panel">About</button>
     </nav>
     <div class="settings-content">
@@ -469,6 +470,13 @@
         </form>
         <p class="dialog-status status" id="model-status" role="status"></p>
         <p class="hint">Configuration edits apply when a session is created or restored. Select a model in the composer for the next task; switching an existing session requires session storage. Active runs and project tools stay unchanged.</p>
+    </section>
+    <section class="settings-panel" id="plugins-block" aria-labelledby="plugins-title" hidden>
+      <h3 id="plugins-title">Command plugins</h3>
+      <p>Import a local JSON manifest. Review its commands before enabling. Enabled plugins are available in new sessions.</p>
+      <label>Import manifest <input id="plugin-file" type="file" accept=".json,application/json"></label>
+      <p id="plugin-status" role="status"></p>
+      <div id="plugin-items"></div>
     </section>
     <section class="settings-panel info-box" id="about-panel" aria-labelledby="about-title" hidden>
       <h3 id="about-title">About Nexus</h3>

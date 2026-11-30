@@ -3701,10 +3701,18 @@ impl Runtime {
             .policy
             .approval_scope(&queued.call)
             .map_err(Terminal::failed)?;
-        let preview = self
-            .shared
-            .policy
+        let preview = self.shared.tools[queued.call.tool().name()]
+            .port
             .approval_preview(&queued.call)
+            .and_then(|preview| {
+                preview.map_or_else(
+                    || self.shared.policy.approval_preview(&queued.call),
+                    |preview| {
+                        crate::policy::reject_secret_text(&preview)?;
+                        Ok(preview)
+                    },
+                )
+            })
             .map_err(Terminal::failed)?;
         let now_elapsed = active.started.elapsed();
         let expires_at_elapsed = now_elapsed

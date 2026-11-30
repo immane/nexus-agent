@@ -272,6 +272,16 @@ impl SandboxedExecutor {
             }
             None
         };
+        self.run_argv(&strings, write_dir.as_deref(), context, || true)
+    }
+
+    fn run_argv(
+        &self,
+        argv: &[&str],
+        write_dir: Option<&Path>,
+        context: &ToolContext,
+        enabled: impl FnOnce() -> bool,
+    ) -> Result<(String, bool), Failure> {
         self.probe().map_err(Failure::Unavailable)?;
         context.check_active().map_err(|_| {
             if context.is_cancelled() {
@@ -280,7 +290,7 @@ impl SandboxedExecutor {
                 Failure::TimedOut
             }
         })?;
-        let mut command = self.command(&strings, write_dir.as_deref());
+        let mut command = self.command(argv, write_dir);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -300,6 +310,9 @@ impl SandboxedExecutor {
                 Failure::TimedOut
             }
         })?;
+        if !enabled() {
+            return Err(Failure::Disabled);
+        }
         let mut child = command.spawn().map_err(|_| Failure::Spawn)?;
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
@@ -766,6 +779,7 @@ fn find_backend() -> Backend {
 }
 
 enum Failure {
+    Disabled,
     Permission,
     Unavailable(SandboxFailure),
     Invalid,
@@ -785,8 +799,37 @@ impl ToolPort for SandboxedExecutor {
         self.spec.clone()
     }
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
-        let result = self.run(call, context);
+        Self::outcome(self.run(call, context), context)
+    }
+}
+
+impl SandboxedExecutor {
+    pub(crate) fn execute_argv(
+        &self,
+        argv: &[&str],
+        context: &ToolContext,
+        enabled: impl Fn() -> bool,
+    ) -> ToolOutcome {
+        debug_assert!(self.development.is_none());
+        Self::outcome(
+            if enabled() {
+                self.run_argv(argv, None, context, enabled)
+            } else {
+                Err(Failure::Disabled)
+            },
+            context,
+        )
+    }
+
+    fn outcome(result: Result<(String, bool), Failure>, context: &ToolContext) -> ToolOutcome {
         let (status, effect, evidence, content, truncated) = match result {
+            Err(Failure::Disabled) => (
+                ExecutionStatus::Denied,
+                EffectState::NotStarted,
+                Evidence::HostObserved,
+                "command plugin was disabled".to_owned(),
+                false,
+            ),
             Err(Failure::Permission) => (
                 ExecutionStatus::Denied,
                 EffectState::NotStarted,
