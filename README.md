@@ -3,7 +3,7 @@
 **Fast to start. Small on disk. A lean Rust coding agent with real tools.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Stage: Alpha](https://img.shields.io/badge/Stage-0.3.0--alpha-orange.svg)](docs/tasks/08-architecture-migration.md)
+[![Stage: Alpha](https://img.shields.io/badge/Stage-0.3.1--alpha-orange.svg)](docs/tasks/08-architecture-migration.md)
 [![CI](https://github.com/immane/nexus-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/immane/nexus-agent/actions/workflows/ci.yml)
 
 One Rust runtime powers a native terminal, an Apple Silicon desktop app, and an
@@ -12,7 +12,9 @@ saved conversations without adding a separate frontend build.
 
 [Download](https://github.com/immane/nexus-agent/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
-Optional standalone command tools live in [`plugins/`](plugins/README.md).
+Optional standalone command tools for Git review, project checks, documentation
+fetch, multi-language code navigation, and an MCP bridge live in
+[`plugins/`](plugins/README.md).
 
 ## See it in action
 
@@ -31,11 +33,11 @@ Optional standalone command tools live in [`plugins/`](plugins/README.md).
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Size-optimized macOS arm64 desktop build | **1.40 MiB** DMG · **1.59 MiB** App ZIP · **4.03 MiB** installed |
+| Latest macOS arm64 preview build | **1.32 MiB** DMG · **1.75 MiB** App ZIP · **4.44 MiB** installed |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
-The macOS first-execution security scan is reported separately. Desktop sizes
-are from a local build, not necessarily the current release assets.
+The macOS first-execution security scan is reported separately. Package sizes
+are from the [latest macOS preview release](https://github.com/immane/nexus-agent/releases/tag/v0.3.1-alpha).
 [Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
 
 ## What you can do
@@ -52,9 +54,14 @@ are from a local build, not necessarily the current release assets.
   at the next safe model-request boundary, or ask a standalone `/btw` question.
   Eligible local sessions can delegate read-only exploration; the TUI collects
   helper results explicitly.
-- **Extend with local tools.** Web and desktop can import a JSON manifest of
-  local commands under Settings → Plugins. Enabled tools keep exact-call
-  approval and run in the existing project sandbox.
+- **Extend with local tools.** Web and desktop can import JSON manifests of
+  local commands under Settings → Plugins. Enabled tools run in the existing
+  project sandbox; calls require approval by default, and session-based tools
+  can be approved for one task or the live session.
+- **Add code navigation and MCP tools.** Optional Node.js tools add Git review,
+  project checks, documentation fetch, multi-language LSP navigation, and a
+  bridge for selected stdio MCP tools, one-shot or session-based. They are not
+  bundled or loaded automatically.
 - **Use containers when needed.** Container execution is opt-in and experimental.
   Local execution is the default.
 
@@ -62,8 +69,9 @@ are from a local build, not necessarily the current release assets.
 
 - **macOS desktop:** download the Apple Silicon DMG and drag Nexus Agent to
   Applications. The app opens a built-in WebKit workspace using its local server.
-- **Terminal:** install the native CLI archive for your platform, or build from
-  source using the [Quickstart](QUICKSTART.md).
+- **Terminal:** build from source using the [Quickstart](QUICKSTART.md), or
+  install a native CLI archive from a release that provides your platform. The
+  current preview ships a macOS build only.
 - **Browser:** run `nexus-server` and open `http://127.0.0.1:8471/`. Real project
   tools require explicit server configuration. See [Web setup](docs/design/14-web-client.md).
 
@@ -84,8 +92,8 @@ flowchart TB
     Container["Container environment crate<br/>Gateway, worker, lifecycle"]
     Store["nexus-session<br/>TUI default; server opt-in"]
     Builtin["Built-in Rust coding tools"]
-    Bridge["Command plugin adapter<br/>Manifest + existing sandbox"]
-    Plugins["User-installed local commands"]
+    Bridge["Command plugin adapter<br/>Manifest + sandboxed runtime"]
+    Plugins["User-installed local commands<br/>checks, LSP, MCP bridge"]
 
     Frontend <-->|Commands / events| Runtime
     Frontend -. "optional composition" .-> Container
@@ -98,7 +106,7 @@ flowchart TB
     Runtime <-->|Store port| Store
     Tools -->|Direct calls| Builtin
     Tools --> Bridge
-    Bridge -->|Bounded argv execution| Plugins
+    Bridge -->|Bounded argv or stdin| Plugins
 ```
 
 <details>
@@ -184,16 +192,26 @@ sequenceDiagram
 ### Extensions
 
 Built-in tools run in process. Web and desktop can import local command-tool
-manifests under **Settings → Plugins**. MCP and browser-code plugins are not
-supported. See the [plugin guide](docs/design/04-tool-plugins.md).
+manifests under **Settings → Plugins**. v2 manifests receive schema-validated
+JSON on stdin, plugins run with a private `TMPDIR` and `HOME`, and macOS can
+grant a v2 plugin one read-only runtime directory. Session-based tools can be
+approved once, for the task, or for the live session. Grants are scoped to one
+tool and are not restored from history.
+
+The optional Node.js tools in [`plugins/`](plugins/README.md) add Git review,
+project checks, documentation fetch, multi-language LSP navigation, and a
+bridge for selected stdio MCP tools. The core does not implement general MCP
+support, and there is no browser-code plugin API; browser automation is
+available through a selected MCP service. See the
+[plugin guide](docs/design/04-tool-plugins.md).
 
 ## Tests and evidence
 
 - **CI:** workspace tests on macOS and Ubuntu, plus formatting, Clippy, docs,
   and offline benchmark-tool checks.
-- **Separate checks:** Web regressions, offline release-packaging tests, and
-  macOS launcher smoke tests. Docker checks that need a provisioned environment
-  are opt-in. See the [testing guide](docs/testing.md).
+- **Separate checks:** Web regressions, Node command-plugin tests, offline
+  release-packaging tests, and macOS launcher smoke tests. Docker checks that
+  need a provisioned environment are opt-in. See the [testing guide](docs/testing.md).
 - **Measured workloads:** [M0 reference evidence](docs/tasks/04-m0-gates.md),
   [SWE-bench run history](docs/research/agent-benchmarks.md), and the
   [16K context experiment](docs/tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments).
@@ -204,10 +222,11 @@ supported. See the [plugin guide](docs/design/04-tool-plugins.md).
 The server binds to loopback. Configured providers and real tools require
 authentication; local command execution requires an OS sandbox. Development
 mode allows project/temp operations and asks before external access;
-`--strict-tools` also confirms mutations and commands. Tool networking is on
-by default and can be disabled independently of provider access. Cancellation
-is not rollback, and experimental container execution is not an approved
-isolation boundary. See [Security](SECURITY.md) and the
+`--strict-tools` also confirms mutations and commands. Plugin task and session
+approvals are in-memory, scoped to one tool, and never restored from history.
+Tool networking is on by default and can be disabled independently of provider
+access. Cancellation is not rollback, and experimental container execution is
+not an approved isolation boundary. See [Security](SECURITY.md) and the
 [security design](docs/design/06-security.md).
 
 ## Project Status
