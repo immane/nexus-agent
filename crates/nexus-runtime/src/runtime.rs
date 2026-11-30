@@ -155,6 +155,7 @@ struct Shared {
     context_items_bound: usize,
     policy: Policy,
     session_directories: StdMutex<HashMap<SessionId, Vec<std::path::PathBuf>>>,
+    session_tool_grants: StdMutex<HashMap<SessionId, HashMap<ToolId, ApprovedScope>>>,
     has_approval_handler: bool,
     provider: Arc<dyn ProviderPort + Send + Sync>,
     tools: HashMap<String, RegisteredTool>,
@@ -311,6 +312,7 @@ enum ApprovalDecision {
     Once,
     SessionDirectory,
     RunTool,
+    SessionTool,
     Deny,
 }
 
@@ -820,6 +822,7 @@ impl Runtime {
             context_items_bound,
             policy: config.policy,
             session_directories: StdMutex::new(HashMap::new()),
+            session_tool_grants: StdMutex::new(HashMap::new()),
             has_approval_handler: config.has_approval_handler,
             provider,
             tools: registry,
@@ -1390,6 +1393,17 @@ impl Runtime {
         .await
     }
 
+    pub async fn approve_session_tool(&self, command: ApproveCommand) -> CommandResponse {
+        self.resolve_grant(
+            command.request,
+            command.run,
+            command.call,
+            command.approval,
+            ApprovalDecision::SessionTool,
+        )
+        .await
+    }
+
     /// Refuses a live approval without executing its call.
     pub async fn deny(&self, command: DenyCommand) -> CommandResponse {
         self.resolve_grant(
@@ -1433,7 +1447,9 @@ impl Runtime {
         }
         if matches!(
             decision,
-            ApprovalDecision::SessionDirectory | ApprovalDecision::RunTool
+            ApprovalDecision::SessionDirectory
+                | ApprovalDecision::RunTool
+                | ApprovalDecision::SessionTool
         ) {
             if active.cancelled
                 || active.token.is_cancelled()
@@ -1474,14 +1490,31 @@ impl Runtime {
                 );
             }
         }
-        if decision == ApprovalDecision::RunTool {
+        if matches!(
+            decision,
+            ApprovalDecision::RunTool | ApprovalDecision::SessionTool
+        ) {
             let tool = pending.binding.tool();
             if !self.shared.tools[tool.name()].port.allows_run_approval() {
                 return CommandResponse::new(request, CommandReply::Rejected, Some(run));
             }
-            active
-                .run_tool_grants
-                .insert(tool.clone(), pending.binding.scope().clone());
+            let scope = pending.binding.scope().clone();
+            if decision == ApprovalDecision::RunTool {
+                active.run_tool_grants.insert(tool.clone(), scope);
+            } else {
+                let mut grants = self
+                    .shared
+                    .session_tool_grants
+                    .lock()
+                    .expect("session tool permissions lock");
+                if !grants.contains_key(&active.session) && grants.len() >= 128 {
+                    return CommandResponse::new(request, CommandReply::Rejected, Some(run));
+                }
+                grants
+                    .entry(active.session.clone())
+                    .or_default()
+                    .insert(tool.clone(), scope);
+            }
         }
         if decision == ApprovalDecision::SessionDirectory {
             let directory = active
@@ -3802,7 +3835,17 @@ impl Runtime {
             .map_err(Terminal::failed)?
             .map(|path| path.to_string_lossy().into_owned());
         notice.validate().map_err(Terminal::failed)?;
-        if run_tool && active.run_tool_grants.get(binding.tool()) == Some(binding.scope()) {
+        if run_tool
+            && (active.run_tool_grants.get(binding.tool()) == Some(binding.scope())
+                || self
+                    .shared
+                    .session_tool_grants
+                    .lock()
+                    .expect("session tool permissions lock")
+                    .get(&active.session)
+                    .and_then(|grants| grants.get(binding.tool()))
+                    == Some(binding.scope()))
+        {
             active.current = Some(CurrentCall {
                 call: queued.call,
                 item_key: queued.item_key,
@@ -7365,6 +7408,15 @@ mod tests {
 
     #[test]
     fn run_tool_approval_covers_new_arguments_but_not_other_tools_or_next_run() {
+        check_tool_approval_lifetime(false);
+    }
+
+    #[test]
+    fn session_tool_approval_covers_later_runs_but_not_other_tools_or_sessions() {
+        check_tool_approval_lifetime(true);
+    }
+
+    fn check_tool_approval_lifetime(session_grant: bool) {
         let mut first = FakeTool::succeeding("plugin_test_first", nexus_core::M0_REVISION);
         first.run_approval = true;
         let first = Arc::new(first);
@@ -7383,6 +7435,12 @@ mod tests {
                 ]),
                 FakeProvider::stop_turn("done"),
                 FakeProvider::tool_turn(vec![candidate("new", "plugin_test_first", "{}")]),
+                FakeProvider::stop_turn("done"),
+                FakeProvider::tool_turn(vec![candidate(
+                    "other-session",
+                    "plugin_test_first",
+                    "{}",
+                )]),
                 FakeProvider::stop_turn("done"),
             ])),
             vec![
@@ -7413,15 +7471,21 @@ mod tests {
             };
             let notice = next_notice(&mut streams.control).await;
             assert!(notice.run_tool);
-            assert_eq!(
-                runtime.approve_run_tool(command(&notice)).await.reply(),
-                CommandReply::Accepted
-            );
+            let reply = if session_grant {
+                runtime.approve_session_tool(command(&notice)).await
+            } else {
+                runtime.approve_run_tool(command(&notice)).await
+            };
+            assert_eq!(reply.reply(), CommandReply::Accepted);
             let notice = next_notice(&mut streams.control).await;
             assert!(!notice.run_tool);
             assert_eq!(first.executed.load(Ordering::SeqCst), 2);
             assert_eq!(
                 runtime.approve_run_tool(command(&notice)).await.reply(),
+                CommandReply::Rejected
+            );
+            assert_eq!(
+                runtime.approve_session_tool(command(&notice)).await.reply(),
                 CommandReply::Rejected
             );
             assert_eq!(other.executed.load(Ordering::SeqCst), 0);
@@ -7431,9 +7495,26 @@ mod tests {
             );
             collect_until_finished(&mut streams.data, &mut streams.control).await;
             let reply = runtime.submit(submit_cmd("run-tool-second")).await;
+            let reply =
+                if session_grant {
+                    let (events, finished) =
+                        collect_until_finished(&mut streams.data, &mut streams.control).await;
+                    assert_eq!(finished.outcome(), RunOutcome::Completed);
+                    assert!(!events.control.iter().any(|event| {
+                        matches!(event.payload(), EventPayload::ApprovalRequired(_))
+                    }));
+                    let mut other = submit_cmd("run-tool-other-session");
+                    other.session = SessionId::new("sess-other").unwrap();
+                    runtime.submit(other).await
+                } else {
+                    reply
+                };
             let notice = next_notice(&mut streams.control).await;
             assert!(notice.run_tool);
-            assert_eq!(first.executed.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                first.executed.load(Ordering::SeqCst),
+                if session_grant { 3 } else { 2 }
+            );
             runtime
                 .approve(ApproveCommand {
                     request: RequestId::new("run-tool-second-decision").unwrap(),

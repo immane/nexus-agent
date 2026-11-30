@@ -137,7 +137,7 @@ impl Manifest {
                 let run_approval = match entry.get("run_approval") {
                     Some(value) if json_stdin => value.as_bool()?,
                     Some(_) => return None,
-                    None => false,
+                    None => session_argv.is_some(),
                 };
                 if entry.as_object()?.len()
                     != if json_stdin {
@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_requires_explicit_boolean_run_approval() {
+    fn manifest_defaults_task_approval_to_session_tools_and_honors_overrides() {
         let mut value = structured_manifest(&["/bin/cat"]);
         let manifest = Manifest::parse(&value).unwrap();
         assert!(!manifest.tools[0].run_approval);
@@ -428,6 +428,18 @@ mod tests {
         assert!(manifest.tools[0].run_approval);
         value["tools"][0]["run_approval"] = json!("true");
         assert!(Manifest::parse(&value).is_err());
+
+        value["tools"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("run_approval");
+        value["session_argv"] = json!(["/bin/cat"]);
+        value["tools"][0]["exec"]["input"] = json!("json-session");
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(manifest.tools[0].run_approval);
+        value["tools"][0]["run_approval"] = json!(false);
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(!manifest.tools[0].run_approval);
     }
 
     #[test]

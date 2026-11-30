@@ -3985,6 +3985,9 @@ impl Server {
                         .handle
                         .block_on(runtime.approve_session_directory(command)),
                     Some("run-tool") => self.handle.block_on(runtime.approve_run_tool(command)),
+                    Some("session-tool") => {
+                        self.handle.block_on(runtime.approve_session_tool(command))
+                    }
                     _ => {
                         return Some(json_response(
                             400,

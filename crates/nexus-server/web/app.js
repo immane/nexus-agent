@@ -2314,6 +2314,7 @@ function updateControls() {
     const available = connected && !record.attempted && !state.runTerminal;
     record.approve.disabled = !available;
     if (record.approveRun) record.approveRun.disabled = !available;
+    if (record.approveSession) record.approveSession.disabled = !available;
     record.deny.disabled = !available;
     record.actions.hidden = record.attempted || state.runTerminal;
     if (!available && !record.attempted && !connected && !state.runTerminal && !record.result.textContent) {
@@ -5095,11 +5096,13 @@ function showApproval(detail) {
   const result = node('p', 'approval-result', '');
   actions.append(approve);
   const approveRun = detail.run_tool === true ? node('button', '', 'Allow this tool for this task') : null;
+  const approveSession = detail.run_tool === true ? node('button', '', 'Allow this tool for this session') : null;
   if (approveRun) {
     approveRun.type = 'button';
+    approveSession.type = 'button';
     root.append(node('p', 'tool-note approval-run-note',
-      'Later calls to this tool can use different arguments. Stop the task to end the grant.'));
-    actions.append(approveRun);
+      'Later calls may use different arguments and targets. Session approval also covers later tasks in this chat.'));
+    actions.append(approveRun, approveSession);
   }
   actions.append(deny);
   root.append(actions, result);
@@ -5110,6 +5113,7 @@ function showApproval(detail) {
     actions,
     approve,
     approveRun,
+    approveSession,
     deny,
     result,
     directoryChoice,
@@ -5124,6 +5128,7 @@ function showApproval(detail) {
 
   approve.addEventListener('click', () => void decide(record, true));
   approveRun?.addEventListener('click', () => void decide(record, true, 'run-tool'));
+  approveSession?.addEventListener('click', () => void decide(record, true, 'session-tool'));
   deny.addEventListener('click', () => void decide(record, false));
   directoryChoice?.addEventListener('change', () => {
     approve.textContent = directoryChoice.checked ? 'Approve for directory' : 'Approve once';
@@ -5142,6 +5147,7 @@ async function decide(record, approve, requestedScope) {
   record.attempted = true;
   record.approve.disabled = true;
   if (record.approveRun) record.approveRun.disabled = true;
+  if (record.approveSession) record.approveSession.disabled = true;
   record.deny.disabled = true;
   const scope = approve ? requestedScope ?? (record.directoryChoice?.checked ? 'session-directory' : 'once') : 'once';
   const body = { approval: record.approval, call: record.call };
@@ -5163,7 +5169,8 @@ async function decide(record, approve, requestedScope) {
     record.result.textContent = approve
       ? scope === 'session-directory'
         ? 'Approved for the session directory.'
-        : scope === 'run-tool' ? 'This tool is allowed for the rest of this task.' : 'Approved once.'
+        : scope === 'session-tool' ? 'This tool is allowed for this session.'
+          : scope === 'run-tool' ? 'This tool is allowed for the rest of this task.' : 'Approved once.'
       : 'Denied.';
     state.pendingApprovalSeen = false;
     if (state.session === session && state.run === run && !state.runTerminal) {
@@ -5238,6 +5245,7 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   for (const record of state.approvals.values()) {
     record.approve.disabled = true;
     if (record.approveRun) record.approveRun.disabled = true;
+    if (record.approveSession) record.approveSession.disabled = true;
     record.deny.disabled = true;
     if (!record.result.textContent) {
       record.result.textContent = 'Run finished before a decision was sent.';
@@ -6794,7 +6802,8 @@ async function loadPlugins(action) {
         item.append(node('p', '', `${tool.name}: ${tool.description}`));
         item.append(node('pre', '', JSON.stringify(tool.exec ?? tool.argv)));
         if (tool.input_schema) item.append(node('pre', '', JSON.stringify(tool.input_schema, null, 2)));
-        if (tool.run_approval === true) item.append(node('p', '', 'Can be approved for one task at a time.'));
+        const canApproveForTask = tool.run_approval ?? Boolean(manifest.session_argv);
+        if (canApproveForTask) item.append(node('p', '', 'Can be approved for one task at a time.'));
       }
       if (readDirectory) {
         item.append(node('p', '', 'External read-only access (applies to every tool in this plugin):'));

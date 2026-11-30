@@ -75,11 +75,12 @@ test('structured approval exposes the complete input as literal text', () => {
   assert.equal(details.children[1].textContent, preview);
 });
 
-test('task approval is an explicit alternative offered only for eligible tools', async () => {
+test('task and session approvals are explicit alternatives offered only for eligible tools', async () => {
   const { run } = fixture();
   run(`showApproval({ approval: 'once', call: 'first' });
     showApproval({ approval: 'task', call: 'second', run_tool: true });`);
   assert.equal(run(`state.approvals.get('once').approveRun`), null);
+  assert.equal(run(`state.approvals.get('once').approveSession`), null);
   assert.equal(run(`state.approvals.get('task').approve.textContent`), 'Approve once');
   assert.equal(run(`state.approvals.get('task').approveRun.textContent`), 'Allow this tool for this task');
   const body = await run(`(async () => {
@@ -92,6 +93,15 @@ test('task approval is an explicit alternative offered only for eligible tools',
   })()`);
   assert.deepEqual(JSON.parse(body), { approval: 'task', call: 'second', scope: 'run-tool' });
   assert.equal(run(`state.approvals.get('task').root.dataset.decision`), 'approved');
+  const sessionBody = await run(`(async () => {
+    showApproval({ approval: 'session', call: 'third', run_tool: true });
+    let sent;
+    globalThis.api = async (_path, options) => { sent = options.body; return { reply: 'accepted' }; };
+    await decide(state.approvals.get('session'), true, 'session-tool');
+    return JSON.stringify(sent);
+  })()`);
+  assert.deepEqual(JSON.parse(sessionBody), { approval: 'session', call: 'third', scope: 'session-tool' });
+  assert.equal(run(`state.approvals.get('session').result.textContent`), 'This tool is allowed for this session.');
 });
 
 test('tool denial closes the pending approval even when the tool never starts', () => {

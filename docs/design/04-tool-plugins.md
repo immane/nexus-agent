@@ -205,14 +205,17 @@ Command execution is a high-impact capability, not a safe escape hatch around mi
 
 Under the default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
 
-A v2 manifest can mark an individual tool with `run_approval: true`. This
-offers the Web user a separate task-approval action; the annotation does not
-grant approval by itself. An explicit grant is in memory for the active run
-only, keyed by the exact tool identity and policy scope. Subsequent calls may
+V2 session-process tools offer the Web user separate task and session approval actions
+without changing existing manifests. An individual tool can override this with
+`run_approval: false`; one-shot tools require `run_approval: true` to offer
+them. None of these settings grant approval by themselves. An explicit grant
+is held in memory for the active run or live session, keyed by the exact tool
+identity and policy scope. Subsequent calls may
 use different arguments, but each still passes ordinary schema, preview and
 dispatch checks. The grant does not authorize other tools, read-only runs or
-revoked registrations. Stopping the run ends the grant; it is not restored
-from history.
+revoked registrations. Stopping the run ends a task grant; a session grant
+can cover later runs in that session but is lost when its runtime is
+released. Neither type of grant is restored from history.
 
 ## Deferred Mechanisms
 

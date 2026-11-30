@@ -138,6 +138,7 @@ test('session mode reuses one MCP process across selected tools, but not between
   assert.equal(manifest.id, 'mcp-session');
   assert.deepEqual(manifest.session_argv.slice(-2), [node, peer]);
   assert(manifest.tools.every(tool => tool.exec.input === 'json-session'));
+  assert(manifest.tools.every(tool => !Object.hasOwn(tool, 'run_approval')));
   const [search, read] = manifest.tools.map(tool => tool.exec.argv);
   const session = (registration, frames) => {
     const [bin, ...args] = registration.session_argv;
@@ -163,6 +164,12 @@ test('session mode reuses one MCP process across selected tools, but not between
     assert.equal(pid(result.replies[0]), pid(result.replies[1]));
   }
   assert.notEqual(pid(first.replies[0]), pid(second.replies[0]));
+
+  selection.tools[0].runApproval = false;
+  writeFileSync(config, JSON.stringify(selection));
+  const optedOut = execute(gen);
+  assert.equal(optedOut.status, 0, optedOut.stderr);
+  assert.equal(JSON.parse(optedOut.stdout).tools[0].run_approval, false);
 
   const changed = [...read];
   changed[2] = 'a'.repeat(64);

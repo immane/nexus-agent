@@ -97,7 +97,7 @@ async function generate(id, cfg) {
         tools = selected.map(spec => tool(spec.name, spec.description, spec.input, [...spec.fixed, ...spec.command]));
       }
       for (const [index, spec] of selected.entries()) {
-        if (spec.runApproval === true) tools[index].run_approval = true;
+        if (spec.runApproval !== undefined) tools[index].run_approval = spec.runApproval;
       }
       break;
     }

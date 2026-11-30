@@ -386,14 +386,18 @@ can tell which instance to use. Import and enable each instance separately;
 each has its own approval and session state. The normal plugin tool limits
 still apply.
 
-To reduce repeated approvals, set `"runApproval": true` on a selected MCP
-tool in the setup JSON before generating its manifest. This lets a Web user
-explicitly allow that tool for the current task instead of approving every
-call. The grant can cover new arguments for the same tool and policy scope,
-does not authorize other tools, and ends when the task stops. Omit the setting
-for tools that should always require a fresh review. It is off by default;
-enabling the plugin alone does not grant task approval. For a script evaluator,
-this is not limited to the page or origin where approval was first given.
+Session-mode MCP tools offer **Allow this tool for this task** and **Allow this
+tool for this session** at the first Web approval, including in existing
+manifests. **Approve once** remains the
+default; enabling a plugin does not grant task approval. Set
+`"runApproval": false` on a selected tool that should always require a fresh
+review, or `"runApproval": true` to offer task approval for a one-shot tool.
+The grant can cover new arguments for the same tool and policy scope. It
+does not authorize other tools. Task approval ends when the task stops;
+session approval also covers later tasks in the same live chat and is lost
+when the runtime is released or the server restarts. Neither is restored
+from history. For a script evaluator, the grant is not limited to the first
+page or origin.
 
 For example, use IDs `browser-headless` and `browser-headed` for two otherwise
 similar Playwright setups, and pass `--headless` only to the first. The model
