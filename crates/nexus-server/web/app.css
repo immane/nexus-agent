@@ -1734,11 +1734,17 @@ kbd,
   font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-.tool-card[data-kind="exec"] > summary > .tool-target,
-.command-group > summary > .tool-target {
+.tool-card[data-kind="exec"][open] > summary > .tool-target,
+.command-group[open] > summary > .tool-target {
   overflow: visible;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.tool-card[data-kind="exec"]:not([open]) > summary > .tool-name,
+.command-group:not([open]) > summary > .command-group-label {
+  max-width: none;
+  white-space: nowrap;
 }
 
 .tool-target[data-unavailable="true"] {

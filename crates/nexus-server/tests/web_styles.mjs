@@ -8,6 +8,15 @@ const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}
   .map(([, selectors, body]) => ({ selectors: selectors.trim(), body }));
 const rule = (selector) => rules.filter((entry) => entry.selectors === selector).at(-1)?.body ?? '';
 
+test('collapsed command summaries stay on one line and only open summaries wrap', () => {
+  assert.match(rule('.tool-target'), /white-space:\s*nowrap\s*;/);
+  assert.match(rule('.tool-target'), /text-overflow:\s*ellipsis\s*;/);
+  const wrapping = rules.filter(({ selectors, body }) =>
+    selectors.includes('.tool-target') && /white-space:\s*pre-wrap\s*;/.test(body));
+  assert.equal(wrapping.length, 1);
+  assert.ok(wrapping[0].selectors.split(',').every((selector) => selector.includes('[open]')));
+});
+
 test('only dropdown controls render without a border', () => {
   assert.match(rule('select'), /border-color:\s*transparent\s*;/);
   assert.doesNotMatch(css, /border-color:\s*transparent\s*!important/);
