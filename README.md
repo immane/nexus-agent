@@ -12,6 +12,8 @@ saved conversations without adding a separate frontend build.
 
 [Download](https://github.com/immane/nexus-agent/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
+Optional standalone command tools live in [`plugins/`](plugins/README.md).
+
 ## See it in action
 
 <p align="center">
