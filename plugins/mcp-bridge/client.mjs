@@ -11,14 +11,9 @@ export async function withMcp(command, signal, use) {
   // The SDK's POSIX environment allowlist omits TMPDIR. Forward only the
   // absolute directory supplied by the launcher, not the full environment.
   const tmp = process.env.TMPDIR;
-  const tempEnv = tmp && isAbsolute(tmp) ? {
-    TMPDIR: tmp,
-    // Chromium on macOS uses this for its private singleton socket.
-    ...(process.platform === 'darwin' ? { MAC_CHROMIUM_TMPDIR: tmp } : {}),
-  } : undefined;
   const transport = new StdioClientTransport({
     command: command[0], args: command.slice(1), stderr: 'pipe', maxBufferSize: 1024 * 1024,
-    env: tempEnv,
+    env: tmp && isAbsolute(tmp) ? { TMPDIR: tmp } : undefined,
   });
   transport.stderr?.resume(); // Server diagnostics can contain private data.
   const options = { signal };

@@ -111,9 +111,7 @@ test('SDK forwards the caller temporary directory to the stdio service', async (
   const data = await withMcp([node, peer], signal, (client, options) =>
     client.callTool({ name: 'inspect-environment' }, undefined, options));
   const tmp = process.env.TMPDIR?.startsWith('/') ? process.env.TMPDIR : null;
-  assert.deepEqual(JSON.parse(data.content[0].text), {
-    tmp, mac: process.platform === 'darwin' ? tmp : null,
-  });
+  assert.deepEqual(JSON.parse(data.content[0].text), { tmp });
 });
 
 test('session mode reuses one MCP process across selected tools, but not between sessions', t => {
