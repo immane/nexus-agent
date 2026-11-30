@@ -5,7 +5,6 @@ use std::{
     process::{Child, ChildStdin, ChildStdout},
     sync::{
         Arc, Mutex,
-        atomic::AtomicBool,
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     },
 };
@@ -56,13 +55,13 @@ impl PluginSession {
     pub(crate) fn execute(
         &self,
         executor: &Arc<SandboxedExecutor>,
-        enabled: &Arc<AtomicBool>,
+        grant: &Arc<PluginGrant>,
         frame: Vec<u8>,
         context: &ToolContext,
     ) -> ToolOutcome {
         let run = || {
             check_active(context)?;
-            if !enabled.load(Ordering::Acquire) {
+            if !grant.is_enabled() {
                 return Err(Failure::Disabled);
             }
             if frame.len() + 24 > INPUT_FRAME_LIMIT || frame.contains(&b'\n') {
@@ -81,14 +80,14 @@ impl PluginSession {
             {
                 let send = worker.send.as_ref().ok_or(Failure::SessionBusy)?;
                 match send.try_send(request) {
-                    Ok(()) => return await_reply(&mut slot, response, context, enabled),
+                    Ok(()) => return await_reply(&mut slot, response, context, grant),
                     Err(TrySendError::Full(_)) => return Err(Failure::SessionBusy),
                     Err(TrySendError::Disconnected(_)) => return Err(Failure::SessionLost),
                 }
             }
             let permit = WorkerPermit::acquire()?;
             let executor = executor.clone();
-            let enabled_worker = enabled.clone();
+            let worker_grant = grant.clone();
             let argv = self.argv.clone();
             let idle = self.idle;
             let (send, recv) = mpsc::sync_channel(1);
@@ -97,14 +96,14 @@ impl PluginSession {
                 .name("nexus-plugin-session".into())
                 .spawn(move || {
                     let _permit = permit;
-                    serve(&executor, &enabled_worker, &argv, recv, idle);
+                    serve(&executor, &worker_grant, &argv, recv, idle);
                 })
                 .map_err(|_| Failure::Spawn)?;
             *slot = Some(Worker {
                 send: Some(send),
                 thread,
             });
-            await_reply(&mut slot, response, context, enabled)
+            await_reply(&mut slot, response, context, grant)
         };
         SandboxedExecutor::outcome(run(), context)
     }
@@ -114,10 +113,10 @@ fn await_reply(
     slot: &mut Option<Worker>,
     response: Receiver<Reply>,
     context: &ToolContext,
-    enabled: &AtomicBool,
+    grant: &PluginGrant,
 ) -> Reply {
     loop {
-        let revoked = !enabled.load(Ordering::Acquire);
+        let revoked = !grant.is_enabled();
         let interrupted = check_active(context).err();
         if let Some(error) = if revoked {
             Some(Failure::SessionRevoked)
@@ -164,7 +163,7 @@ impl Drop for WorkerPermit {
 
 fn serve(
     executor: &SandboxedExecutor,
-    enabled: &AtomicBool,
+    grant: &PluginGrant,
     argv: &[String],
     requests: Receiver<Request>,
     idle: Duration,
@@ -172,7 +171,7 @@ fn serve(
     let Ok(mut request) = requests.recv() else {
         return;
     };
-    let mut process = match SessionProcess::start(executor, enabled, argv, &request.context) {
+    let mut process = match SessionProcess::start(executor, grant, argv, &request.context) {
         Ok(process) => process,
         Err(error) => {
             let _ = request.reply.send(Err(error));
@@ -183,15 +182,14 @@ fn serve(
         // Revalidate external grants for each call, including reuse.
         let result = executor
             .check_grant(true)
-            .and_then(|()| process.exchange(id, &request.frame, &request.context, enabled));
+            .and_then(|()| process.exchange(id, &request.frame, &request.context, grant));
         let keep = matches!(result, Ok(_) | Err(Failure::Exit(_, _)));
         if request.reply.send(result).is_err() || !keep {
             return;
         }
         let deadline = Instant::now() + idle;
         loop {
-            if !enabled.load(Ordering::Acquire) || Instant::now() >= deadline || !process.is_quiet()
-            {
+            if !grant.is_enabled() || Instant::now() >= deadline || !process.is_quiet() {
                 return;
             }
             match requests
@@ -219,7 +217,7 @@ struct SessionProcess {
 impl SessionProcess {
     fn start(
         executor: &SandboxedExecutor,
-        enabled: &AtomicBool,
+        grant: &PluginGrant,
         argv: &[String],
         context: &ToolContext,
     ) -> Result<Self, Failure> {
@@ -233,11 +231,12 @@ impl SessionProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        check_active(context)?;
-        if !enabled.load(Ordering::Acquire) {
-            return Err(Failure::Disabled);
-        }
-        let mut child = prepared.command.spawn().map_err(|_| Failure::Spawn)?;
+        let mut child = grant
+            .while_enabled(|| {
+                check_active(context)?;
+                prepared.command.spawn().map_err(|_| Failure::Spawn)
+            })
+            .ok_or(Failure::Disabled)??;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         if !both_pipes_nonblocking(set_nonblocking(&stdin), set_nonblocking(&stdout)) {
@@ -265,7 +264,7 @@ impl SessionProcess {
         id: u64,
         request: &[u8],
         context: &ToolContext,
-        enabled: &AtomicBool,
+        grant: &PluginGrant,
     ) -> Reply {
         let mut wire = format!("[{id},").into_bytes();
         wire.extend_from_slice(request);
@@ -277,11 +276,17 @@ impl SessionProcess {
         let mut buffer = [0_u8; 4096];
         loop {
             check_active(context)?;
-            if !enabled.load(Ordering::Acquire) {
+            if !grant.is_enabled() {
                 return Err(Failure::SessionRevoked);
             }
             if !remaining.is_empty() {
-                match stdin.write(remaining) {
+                let write = grant
+                    .while_enabled(|| {
+                        check_active(context)?;
+                        Ok(stdin.write(remaining))
+                    })
+                    .ok_or(Failure::SessionRevoked)??;
+                match write {
                     Ok(n) if n > 0 => remaining = &remaining[n..],
                     Err(error) if would_wait(&error) => {}
                     _ => return Err(Failure::SessionLost),
@@ -407,7 +412,7 @@ mod tests {
                 .unwrap()
                 .with_network_access(false),
         );
-        let enabled = Arc::new(AtomicBool::new(true));
+        let grant = Arc::new(PluginGrant::new(true));
         let mut session = PluginSession::new(vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -428,7 +433,7 @@ mod tests {
             )
             .unwrap()
             .with_control(CancellationToken::new(), Instant::now() + duration);
-            session.execute(&executor, &enabled, input.as_bytes().to_vec(), &context)
+            session.execute(&executor, &grant, input.as_bytes().to_vec(), &context)
         };
         let normal = Duration::from_secs(3);
         let first = invoke("[[],{}]", normal);

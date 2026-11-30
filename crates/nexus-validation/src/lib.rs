@@ -59,10 +59,11 @@
 //! [`CompiledSchema::validate`] returns [`nexus_core::NormalizedArgs`] whose text is the
 //! compact, recursively key-sorted (UTF-8 byte order) serialization of the
 //! validated value. Key order and insignificant whitespace therefore cannot
-//! change an approval binding. Numbers and strings keep exactly the
-//! representation serde_json parses and re-serializes (for example `1.0`
-//! stays `1.0` and `-0.0` stays distinct from `0`); there is no numeric
-//! normalization beyond that round-trip. Duplicate object keys are rejected
+//! change an approval binding. Strings and numbers retain serde_json's
+//! round-trip representation except at nodes typed `integer`: there, whole
+//! numbers are serialized without a decimal point or exponent, in the range
+//! `i64::MIN..=u64::MAX`. Decimal and exponent forms are evaluated as parsed
+//! floats; use plain integer literals for exact large values. Duplicate object keys are rejected
 //! while parsing, in schemas and in arguments, so serde_json's default
 //! last-key-wins behavior is never reached and canonical output cannot
 //! contain duplicates.

@@ -3,7 +3,7 @@
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -11,12 +11,14 @@ use std::{
 use nexus_core::{
     AgentError, EffectState, ErrorCategory, Evidence, ExecutionStatus, RetryGuidance, ToolCall,
     ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec, ids::M0_REVISION,
+    tool::ToolAvailability,
 };
 use serde_json::{Value, json};
 
 use crate::{SandboxedExecutor, exec::session::PluginSession};
 
-const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+/// Maximum compact JSON bytes per command-plugin manifest.
+pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 /// Upper bound on canonical JSON delivered to a command's stdin.
 const MAX_STDIN_BYTES: usize = 16 * 1024;
 
@@ -59,6 +61,37 @@ fn literal(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| {
         !text.is_empty() && text.len() <= 256 && !text.chars().any(escape_preview_char)
     })
+}
+
+/// One enablement generation, shared by every registration made under it.
+/// Revoking a grant is permanent; enabling again creates a new grant.
+pub struct PluginGrant {
+    enabled: AtomicBool,
+    launch: Mutex<()>,
+}
+
+impl PluginGrant {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled: AtomicBool::new(enabled),
+            launch: Mutex::new(()),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    pub fn revoke(&self) {
+        let _launch = self.launch.lock().expect("plugin launch lockable");
+        self.enabled.store(false, Ordering::Release);
+    }
+
+    // Keep the guard through OS process creation, never through execution or I/O.
+    pub(crate) fn while_enabled<T>(&self, launch: impl FnOnce() -> T) -> Option<T> {
+        let _launch = self.launch.lock().expect("plugin launch lockable");
+        self.is_enabled().then(launch)
+    }
 }
 
 impl Manifest {
@@ -171,7 +204,7 @@ impl Manifest {
     pub fn register(
         self,
         executor: Arc<SandboxedExecutor>,
-        enabled: Arc<AtomicBool>,
+        grant: Arc<PluginGrant>,
     ) -> impl Iterator<Item = ToolRegistration> {
         // The caller registers once per runtime session, never per request.
         let session = self
@@ -181,18 +214,22 @@ impl Manifest {
             ToolRegistration::process(Arc::new(PluginTool {
                 tool,
                 executor: executor.clone(),
-                enabled: enabled.clone(),
+                grant: grant.clone(),
                 session: session.clone(),
             }))
         })
+    }
+
+    pub fn tool_count(&self) -> usize {
+        self.tools.len()
     }
 }
 
 struct PluginTool {
     tool: CommandTool,
     executor: Arc<SandboxedExecutor>,
-    enabled: Arc<AtomicBool>,
     session: Option<Arc<PluginSession>>,
+    grant: Arc<PluginGrant>,
 }
 
 impl CommandTool {
@@ -297,6 +334,14 @@ impl ToolPort for PluginTool {
         )
     }
 
+    fn availability(&self) -> ToolAvailability {
+        if self.grant.is_enabled() {
+            ToolAvailability::Revocable
+        } else {
+            ToolAvailability::Revoked
+        }
+    }
+
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
         self.tool
             .with_approved_argv(
@@ -308,11 +353,10 @@ impl ToolPort for PluginTool {
                         let args =
                             serde_json::to_string(argv).expect("string array is serializable");
                         let frame = format!("[{args},{}]", call.args().as_str()).into_bytes();
-                        session.execute(&self.executor, &self.enabled, frame, context)
+                        session.execute(&self.executor, &self.grant, frame, context)
                     } else {
-                        self.executor.execute_argv(argv, input, context, || {
-                            self.enabled.load(Ordering::Acquire)
-                        })
+                        self.executor
+                            .execute_argv(argv, input, context, &self.grant)
                     }
                 },
             )
@@ -392,11 +436,11 @@ mod tests {
                 .unwrap()
                 .with_network_access(false),
         );
-        let enabled = Arc::new(AtomicBool::new(true));
+        let grant = Arc::new(PluginGrant::new(true));
         let register = || {
             Manifest::parse(&value)
                 .unwrap()
-                .register(executor.clone(), enabled.clone())
+                .register(executor.clone(), grant.clone())
                 .collect::<Vec<_>>()
         };
         let call = |registration: &ToolRegistration| {
@@ -452,7 +496,7 @@ mod tests {
         drop(one);
         wait_removed(scratch);
         assert!(Path::new(other_scratch).exists());
-        enabled.store(false, Ordering::Release);
+        grant.revoke();
         wait_removed(other_scratch);
         assert_eq!(call(&two[0]).status(), ExecutionStatus::Denied);
     }
@@ -496,11 +540,11 @@ mod tests {
                 .with_network_access(false),
         );
         assert!(executor.sandbox_available());
-        let enabled = Arc::new(AtomicBool::new(true));
+        let grant = Arc::new(PluginGrant::new(true));
         let invoke = |argv: &[&str], input: Value, duration: Duration| {
             let tool = Manifest::parse(&structured_manifest(argv))
                 .unwrap()
-                .register(executor.clone(), enabled.clone())
+                .register(executor.clone(), grant.clone())
                 .next()
                 .unwrap();
             let port = tool.port();
@@ -515,7 +559,7 @@ mod tests {
             .with_control(CancellationToken::new(), Instant::now() + duration);
             port.execute(&call, &context)
         };
-        let small = json!({"query":"literal ; $(test)","limits":[3]});
+        let small = json!({"query":"literal ; $(test)","limits":[3.0, -4.0]});
         let temp = invoke(
             &[
                 "/bin/sh",
@@ -539,9 +583,11 @@ mod tests {
         );
         let result = invoke(&["/bin/cat"], small.clone(), Duration::from_secs(3));
         assert_eq!(result.status(), ExecutionStatus::Succeeded);
+        let wire: Value = serde_json::from_str(result.content()).unwrap();
+        assert_eq!(wire["query"], small["query"]);
         assert_eq!(
-            serde_json::from_str::<Value>(result.content()).unwrap(),
-            small
+            serde_json::from_value::<Vec<i64>>(wire["limits"].clone()).unwrap(),
+            [3, -4]
         );
         let large = json!({"query":"x".repeat(15_000),"limits":[3]});
         let result = invoke(
@@ -635,7 +681,7 @@ mod tests {
         let invoke = |executor| {
             let registration = Manifest::parse(&manifest)
                 .unwrap()
-                .register(Arc::new(executor), Arc::new(AtomicBool::new(true)))
+                .register(Arc::new(executor), Arc::new(PluginGrant::new(true)))
                 .next()
                 .unwrap();
             let port = registration.port();
@@ -692,8 +738,8 @@ mod tests {
                 .unwrap()
                 .with_network_access(false),
         );
-        let enabled = Arc::new(AtomicBool::new(true));
-        let registration = manifest.register(executor, enabled.clone()).next().unwrap();
+        let grant = Arc::new(PluginGrant::new(true));
+        let registration = manifest.register(executor, grant.clone()).next().unwrap();
         let port = registration.port();
         let call = ToolCall::new(
             RunId::new("run").unwrap(),
@@ -712,7 +758,7 @@ mod tests {
         let outcome = port.execute(&call, &context);
         assert_eq!(outcome.status(), ExecutionStatus::Succeeded);
         assert!(outcome.content().contains("hello ; $(test)"));
-        enabled.store(false, Ordering::Release);
+        grant.revoke();
         let outcome = port.execute(&call, &context);
         assert_eq!(outcome.status(), ExecutionStatus::Denied);
         assert_eq!(outcome.effect(), EffectState::NotStarted);

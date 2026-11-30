@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::plugins::PluginGrant;
 use nexus_core::{
     EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION, RetryGuidance, ToolCall,
     ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
@@ -330,9 +331,7 @@ impl SandboxedExecutor {
             }
             None
         };
-        self.run_argv(&strings, write_dir.as_deref(), None, false, context, || {
-            true
-        })
+        self.run_argv(&strings, write_dir.as_deref(), None, context, None)
     }
 
     fn check_grant(&self, plugin: bool) -> Result<(), Failure> {
@@ -398,10 +397,10 @@ impl SandboxedExecutor {
         argv: &[&str],
         write_dir: Option<&Path>,
         input: Option<&[u8]>,
-        plugin: bool,
         context: &ToolContext,
-        enabled: impl FnOnce() -> bool,
+        grant: Option<&PluginGrant>,
     ) -> Result<(String, bool), Failure> {
+        let plugin = grant.is_some();
         self.check_grant(plugin)?;
         self.probe().map_err(Failure::Unavailable)?;
         check_active(context)?;
@@ -427,11 +426,14 @@ impl SandboxedExecutor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // Path resolution may block; re-check immediately before spawning.
-        check_active(context)?;
-        if !enabled() {
-            return Err(Failure::Disabled);
-        }
-        let mut child = command.spawn().map_err(|_| Failure::Spawn)?;
+        let mut spawn = || {
+            check_active(context)?;
+            command.spawn().map_err(|_| Failure::Spawn)
+        };
+        let mut child = match grant {
+            Some(grant) => grant.while_enabled(spawn).ok_or(Failure::Disabled)??,
+            None => spawn()?,
+        };
         let mut stdin = child.stdin.take();
         let mut remaining = input.unwrap_or_default();
         let mut stdout = child.stdout.take().expect("piped stdout");
@@ -1119,12 +1121,12 @@ impl SandboxedExecutor {
         argv: &[&str],
         input: Option<&[u8]>,
         context: &ToolContext,
-        enabled: impl Fn() -> bool,
+        grant: &PluginGrant,
     ) -> ToolOutcome {
         debug_assert!(self.development.is_none());
         Self::outcome(
-            if enabled() {
-                self.run_argv(argv, None, input, true, context, enabled)
+            if grant.is_enabled() {
+                self.run_argv(argv, None, input, context, Some(grant))
             } else {
                 Err(Failure::Disabled)
             },

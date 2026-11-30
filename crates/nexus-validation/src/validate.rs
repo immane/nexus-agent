@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use nexus_core::{AgentError, NormalizedArgs};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 use crate::schema::{
     ArraySchema, NodeSchema, NumberSchema, ObjectSchema, StringSchema, compare_numbers,
@@ -32,11 +32,11 @@ impl crate::CompiledSchema {
     pub fn validate(&self, args: &str, max_bytes: usize) -> Result<NormalizedArgs, AgentError> {
         check_arg_budget(max_bytes)?;
         let value = parse_object(args, max_bytes)?;
-        let Value::Object(object) = &value else {
+        let Value::Object(mut object) = value else {
             return Err(input_error("arguments must be an object"));
         };
-        validate_object(&self.root, object)?;
-        let canonical = canonical_value(value);
+        validate_object(&self.root, &mut object)?;
+        let canonical = canonical_value(Value::Object(object));
         let serialized = serde_json::to_string(&canonical)
             .map_err(|_| input_error("arguments could not be serialized"))?;
         if serialized.len() > max_bytes {
@@ -46,7 +46,10 @@ impl crate::CompiledSchema {
     }
 }
 
-fn validate_object(schema: &ObjectSchema, object: &Map<String, Value>) -> Result<(), AgentError> {
+fn validate_object(
+    schema: &ObjectSchema,
+    object: &mut Map<String, Value>,
+) -> Result<(), AgentError> {
     let count = object.len() as u64;
     if let Some(min) = schema.min_properties
         && count < min
@@ -69,20 +72,20 @@ fn validate_object(schema: &ObjectSchema, object: &Map<String, Value>) -> Result
         }
     }
     for (name, child) in &schema.properties {
-        if let Some(value) = object.get(name) {
+        if let Some(value) = object.get_mut(name) {
             validate_node(child, value)?;
         }
     }
     Ok(())
 }
 
-fn validate_node(schema: &NodeSchema, value: &Value) -> Result<(), AgentError> {
+fn validate_node(schema: &NodeSchema, value: &mut Value) -> Result<(), AgentError> {
     match schema {
-        NodeSchema::Object(object) => match value.as_object() {
-            Some(value) => validate_object(object, value),
-            None => Err(type_mismatch()),
+        NodeSchema::Object(object) => match value {
+            Value::Object(value) => validate_object(object, value),
+            _ => Err(type_mismatch()),
         },
-        NodeSchema::Array(array) => match value.as_array() {
+        NodeSchema::Array(array) => match value.as_array_mut() {
             Some(items) => validate_array(array, items),
             None => Err(type_mismatch()),
         },
@@ -90,17 +93,16 @@ fn validate_node(schema: &NodeSchema, value: &Value) -> Result<(), AgentError> {
             Some(text) => validate_string(string, text),
             None => Err(type_mismatch()),
         },
-        NodeSchema::Number(number) | NodeSchema::Integer(number) => match value.as_number() {
-            Some(value)
-                if matches!(schema, NodeSchema::Integer(_))
-                    && value.is_f64()
-                    && value.as_f64().is_some_and(|value| value.fract() != 0.0) =>
-            {
-                Err(type_mismatch())
-            }
+        NodeSchema::Number(number) => match value.as_number() {
             Some(value) => validate_number(number, value),
             None => Err(type_mismatch()),
         },
+        NodeSchema::Integer(schema) => {
+            let integer = wire_integer(value.as_number().ok_or_else(type_mismatch)?)?;
+            validate_number(schema, &integer)?;
+            *value = Value::Number(integer);
+            Ok(())
+        }
         NodeSchema::Boolean => {
             if value.is_boolean() {
                 Ok(())
@@ -118,7 +120,7 @@ fn validate_node(schema: &NodeSchema, value: &Value) -> Result<(), AgentError> {
     }
 }
 
-fn validate_array(schema: &ArraySchema, items: &[Value]) -> Result<(), AgentError> {
+fn validate_array(schema: &ArraySchema, items: &mut [Value]) -> Result<(), AgentError> {
     let count = items.len() as u64;
     if let Some(min) = schema.min_items
         && count < min
@@ -134,6 +136,26 @@ fn validate_array(schema: &ArraySchema, items: &[Value]) -> Result<(), AgentErro
         validate_node(&schema.items, item)?;
     }
     Ok(())
+}
+
+fn wire_integer(number: &Number) -> Result<Number, AgentError> {
+    if !number.is_f64() {
+        return Ok(number.clone());
+    }
+    let value = number.as_f64().expect("parsed float is finite");
+    if value.fract() != 0.0 {
+        return Err(type_mismatch());
+    }
+    // Check before casting (Rust saturates). The upper bound is exclusive:
+    // u64::MAX itself rounds to 2^64 as f64, but exact u64s never get here.
+    if !(i64::MIN as f64..18_446_744_073_709_551_616.0).contains(&value) {
+        return Err(input_error("argument integer exceeds the supported range"));
+    }
+    Ok(if value < 0.0 {
+        Number::from(value as i64)
+    } else {
+        Number::from(value as u64)
+    })
 }
 
 fn validate_string(schema: &StringSchema, text: &str) -> Result<(), AgentError> {
@@ -460,15 +482,15 @@ mod cov_validate_private {
 
     #[test]
     fn validate_node_accepts_scalars_of_the_declared_type() {
-        validate_node(&NodeSchema::Boolean, &json!(true)).expect("true is a boolean");
-        validate_node(&NodeSchema::Boolean, &json!(false)).expect("false is a boolean");
-        validate_node(&NodeSchema::Null, &json!(null)).expect("null is null");
+        validate_node(&NodeSchema::Boolean, &mut json!(true)).expect("true is a boolean");
+        validate_node(&NodeSchema::Boolean, &mut json!(false)).expect("false is a boolean");
+        validate_node(&NodeSchema::Null, &mut json!(null)).expect("null is null");
         validate_node(
             &NodeSchema::String(StringSchema {
                 min_length: Some(1),
                 max_length: Some(2),
             }),
-            &json!("é"),
+            &mut json!("é"),
         )
         .expect("string within bounds");
         validate_node(
@@ -476,7 +498,7 @@ mod cov_validate_private {
                 minimum: Some(integer(0)),
                 maximum: Some(integer(1)),
             }),
-            &json!(1),
+            &mut json!(1),
         )
         .expect("number within bounds");
     }
@@ -520,7 +542,7 @@ mod cov_validate_private {
         ];
         for (schema, value) in cases {
             assert_invalid(
-                &validate_node(schema, value).expect_err("type mismatch"),
+                &validate_node(schema, &mut value.clone()).expect_err("type mismatch"),
                 "type",
             );
         }
@@ -533,17 +555,18 @@ mod cov_validate_private {
             min_items: Some(1),
             max_items: Some(2),
         };
-        validate_array(&schema, &[json!(true), json!(false)]).expect("booleans conform");
+        validate_array(&schema, &mut [json!(true), json!(false)]).expect("booleans conform");
         assert_invalid(
-            &validate_array(&schema, &[json!(true), json!(null)]).expect_err("null is not boolean"),
+            &validate_array(&schema, &mut [json!(true), json!(null)])
+                .expect_err("null is not boolean"),
             "type",
         );
         assert_invalid(
-            &validate_array(&schema, &[]).expect_err("empty array is below the bound"),
+            &validate_array(&schema, &mut []).expect_err("empty array is below the bound"),
             "size bound",
         );
         assert_invalid(
-            &validate_array(&schema, &[json!(true), json!(false), json!(true)])
+            &validate_array(&schema, &mut [json!(true), json!(false), json!(true)])
                 .expect_err("three items exceed the bound"),
             "size bound",
         );
@@ -563,21 +586,24 @@ mod cov_validate_private {
         };
         validate_object(
             &schema,
-            &Map::from_iter([
+            &mut Map::from_iter([
                 ("flag".to_owned(), json!(true)),
                 ("note".to_owned(), json!(null)),
             ]),
         )
         .expect("scalar properties conform");
         assert_invalid(
-            &validate_object(&schema, &Map::from_iter([("flag".to_owned(), json!(1))]))
-                .expect_err("number is not boolean"),
+            &validate_object(
+                &schema,
+                &mut Map::from_iter([("flag".to_owned(), json!(1))]),
+            )
+            .expect_err("number is not boolean"),
             "type",
         );
         assert_invalid(
             &validate_object(
                 &schema,
-                &Map::from_iter([
+                &mut Map::from_iter([
                     ("flag".to_owned(), json!(true)),
                     ("extra".to_owned(), json!(null)),
                 ]),
@@ -586,7 +612,7 @@ mod cov_validate_private {
             "undeclared",
         );
         assert_invalid(
-            &validate_object(&schema, &Map::new()).expect_err("required property missing"),
+            &validate_object(&schema, &mut Map::new()).expect_err("required property missing"),
             "required",
         );
     }

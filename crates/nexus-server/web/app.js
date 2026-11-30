@@ -4780,11 +4780,25 @@ function updateToolOutput(detail) {
 
 function finishTool(detail) {
   const call = String(detail.call ?? '');
+  const outcome = detail.outcome && typeof detail.outcome === 'object' ? detail.outcome : {};
+  if (outcome.status === 'Denied' && outcome.effect === 'NotStarted') {
+    for (const approval of state.approvals.values()) {
+      if (approval.call !== call || approval.root.dataset.decision) continue;
+      approval.settled = true;
+      approval.attempted = true;
+      approval.root.dataset.decision = 'denied';
+      approval.result.textContent = outcome.content || 'This call is no longer awaiting approval.';
+      state.pendingApprovalSeen = false;
+      setRunStatus('Tool call denied', 'busy');
+      updateSessionDisplay();
+      updateControls();
+      break;
+    }
+  }
   const record = state.tools.get(call);
   if (!record || record.finished) return;
   flushText();
   record.finished = true;
-  const outcome = detail.outcome && typeof detail.outcome === 'object' ? detail.outcome : {};
   const status = typeof outcome.status === 'string' ? outcome.status : 'Unknown';
   const content = typeof outcome.content === 'string' ? outcome.content : '';
   if (content) {
@@ -4942,6 +4956,7 @@ async function decide(record, approve) {
       `/sessions/${encodeURIComponent(session)}/runs/${encodeURIComponent(run)}/${approve ? 'approve' : 'deny'}`,
       { method: 'POST', body },
     );
+    if (record.settled) return;
     if (reply?.reply !== 'accepted') {
       throw new ApiError(200, reply?.reply || 'Decision was not accepted.');
     }
@@ -4956,6 +4971,7 @@ async function decide(record, approve) {
       setRunStatus(approve ? 'Approved · waiting for run' : 'Denied · waiting for run', 'busy');
     }
   } catch (error) {
+    if (record.settled && !(error instanceof ApiError && error.status === 401)) return;
     record.result.textContent = error instanceof ApiError
       ? `Decision was not accepted: ${error.message}`
       : 'Decision outcome unknown. Do not retry blindly; cancel the run if it remains active.';
@@ -6600,7 +6616,7 @@ async function loadPlugins(action) {
       }
       pluginItems.append(item);
     }
-    pluginStatus.textContent = reply.items.length ? '' : 'No plugins imported.';
+    pluginStatus.textContent = reply.warning ?? (reply.items.length ? '' : 'No plugins imported.');
   } catch (error) {
     pluginStatus.textContent = error.message;
   } finally {

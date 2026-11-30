@@ -37,6 +37,7 @@ use nexus_context::{
     project_archived_outputs, project_bounded_history,
 };
 use nexus_core::commands::{EventSequence, MAX_TEXT_FRAGMENT_BYTES};
+use nexus_core::tool::ToolAvailability;
 use nexus_core::{
     AgentError, ApprovalBinding, ApprovalId, ApprovalNotice, ApproveCommand, AssistantText,
     BackendState, CallCandidate, CallId, CancelCommand, CancellationToken, Command, CommandReply,
@@ -69,6 +70,8 @@ const TOOL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 // Observe an already-started durable write after cancellation without granting
 // new model/tool work or waiting indefinitely on a blocked filesystem.
 const STORE_CLEANUP_GRACE: Duration = Duration::from_millis(250);
+// Recheck only revocable registrations while they have an outstanding approval.
+const APPROVAL_REVOCATION_CHECK: Duration = Duration::from_millis(100);
 
 /// Single-run lifecycle states (design 02-execution baseline).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1407,6 +1410,10 @@ impl Runtime {
         if pending.binding.run() != &run
             || pending.binding.call() != &call
             || pending.binding.is_expired(now)
+            || self.shared.tools[pending.binding.tool().name()]
+                .port
+                .availability()
+                == ToolAvailability::Revoked
         {
             return CommandResponse::new(request, CommandReply::StaleOrUnknownTarget, Some(run));
         }
@@ -3586,6 +3593,10 @@ impl Runtime {
         let Some(mut queued) = active.queue.pop_front() else {
             return Ok(RunState::Preparing);
         };
+        let port = &self.shared.tools[queued.call.tool().name()].port;
+        if port.availability() == ToolAvailability::Revoked {
+            return Ok(deny_queued(active, queued, "tool registration was revoked"));
+        }
         if self.shared.policy.validate().is_err() {
             // An invalid policy can neither authorize an automatic call nor
             // mint a scoped approval. Fail closed with the same recorded
@@ -3701,19 +3712,34 @@ impl Runtime {
             .policy
             .approval_scope(&queued.call)
             .map_err(Terminal::failed)?;
-        let preview = self.shared.tools[queued.call.tool().name()]
-            .port
-            .approval_preview(&queued.call)
-            .and_then(|preview| {
-                preview.map_or_else(
-                    || self.shared.policy.approval_preview(&queued.call),
-                    |preview| {
-                        crate::policy::reject_secret_text(&preview)?;
-                        Ok(preview)
-                    },
-                )
-            })
-            .map_err(Terminal::failed)?;
+        let preview = match port.approval_preview(&queued.call) {
+            Ok(None) => self
+                .shared
+                .policy
+                .approval_preview(&queued.call)
+                .map_err(Terminal::failed)?,
+            Ok(Some(preview)) => {
+                if crate::policy::reject_secret_text(&preview).is_err() {
+                    return Ok(deny_queued(
+                        active,
+                        queued,
+                        "tool arguments may contain secret material",
+                    ));
+                }
+                preview
+            }
+            Err(error)
+                if matches!(
+                    error.category(),
+                    ErrorCategory::InvalidInput
+                        | ErrorCategory::ResourceLimit
+                        | ErrorCategory::PermissionDenied
+                ) =>
+            {
+                return Ok(deny_queued(active, queued, error.message()));
+            }
+            Err(error) => return Err(Terminal::failed(error)),
+        };
         let now_elapsed = active.started.elapsed();
         let expires_at_elapsed = now_elapsed
             .saturating_add(self.shared.limits.approval_expiry)
@@ -3778,7 +3804,7 @@ impl Runtime {
             Forced,
             Cancelled,
             Deadline,
-            Expired,
+            Unavailable(&'static str),
             Decision(bool),
             Wait(Duration),
             NoCurrent,
@@ -3815,8 +3841,11 @@ impl Runtime {
                         .expect("binding checked above");
                     let approval = binding.approval().clone();
                     let now_elapsed = active.started.elapsed();
-                    if binding.is_expired(now_elapsed) {
-                        Wake::Expired
+                    let availability = self.shared.tools[binding.tool().name()].port.availability();
+                    if availability == ToolAvailability::Revoked {
+                        Wake::Unavailable("tool registration was revoked")
+                    } else if binding.is_expired(now_elapsed) {
+                        Wake::Unavailable("approval expired")
                     } else if let Some(decision) = active.decided.get(&approval) {
                         Wake::Decision(*decision)
                     } else {
@@ -3824,7 +3853,12 @@ impl Runtime {
                             active.deadline.saturating_duration_since(StdInstant::now());
                         let approval_remaining =
                             binding.expires_at_elapsed().saturating_sub(now_elapsed);
-                        Wake::Wait(run_remaining.min(approval_remaining))
+                        let remaining = run_remaining.min(approval_remaining);
+                        Wake::Wait(if availability == ToolAvailability::Revocable {
+                            remaining.min(APPROVAL_REVOCATION_CHECK)
+                        } else {
+                            remaining
+                        })
                     }
                 }
             };
@@ -3890,7 +3924,7 @@ impl Runtime {
                     }
                     return Ok(RunState::RecordingResult);
                 }
-                Wake::Expired => {
+                Wake::Unavailable(reason) => {
                     let mut state = self.shared.state.lock().await;
                     if let Some(active) = state.active.as_mut()
                         && &active.run == run
@@ -3902,10 +3936,11 @@ impl Runtime {
                             .map(|binding| binding.approval().clone());
                         if let Some(approval) = approval {
                             active.pending.remove(&approval);
+                            active.decided.remove(&approval);
                         }
                         let call = current_call_id(active);
                         if let Some(call) = call {
-                            active.outcome_slot = Some((call, denied_outcome("approval expired")));
+                            active.outcome_slot = Some((call, denied_outcome(reason)));
                         }
                     }
                     return Ok(RunState::RecordingResult);
@@ -5717,7 +5752,19 @@ fn merge_final_usage(last: Option<Usage>, terminal: Usage) -> Usage {
     Usage::new(input, output, nexus_core::UsageFinality::Final).with_cache(cache_read, cache_write)
 }
 
-fn denied_outcome(message: &'static str) -> ToolOutcome {
+fn deny_queued(active: &mut ActiveRun, queued: QueuedCall, reason: &str) -> RunState {
+    active.outcome_slot = Some((queued.call.call().clone(), denied_outcome(reason)));
+    active.current = Some(CurrentCall {
+        call: queued.call,
+        item_key: queued.item_key,
+        provider_ref: queued.provider_ref,
+        binding: None,
+        dispatched: false,
+    });
+    RunState::RecordingResult
+}
+
+fn denied_outcome(message: &str) -> ToolOutcome {
     ToolOutcome::new(
         ExecutionStatus::Denied,
         EffectState::NotStarted,
@@ -7781,6 +7828,108 @@ mod tests {
             assert_eq!(finished.outcome(), RunOutcome::Completed);
             assert_eq!(bed.write_tool.executed.load(Ordering::SeqCst), 1);
         });
+    }
+
+    struct RevocableTestTool {
+        revoked: AtomicBool,
+    }
+
+    impl ToolPort for RevocableTestTool {
+        fn describe(&self) -> ToolSpec {
+            ToolSpec::new(
+                ToolId::new("plugin_test_command", nexus_core::M0_REVISION).unwrap(),
+                "test command",
+                r#"{"type":"object"}"#,
+            )
+            .unwrap()
+        }
+
+        fn approval_preview(&self, call: &ToolCall) -> Result<Option<String>, AgentError> {
+            if call.args().as_str() == "{}" {
+                Ok(Some(r#"["/bin/true"]"#.to_owned()))
+            } else {
+                Err(runtime_error(
+                    ErrorCategory::InvalidInput,
+                    "invalid invocation",
+                ))
+            }
+        }
+
+        fn availability(&self) -> ToolAvailability {
+            if self.revoked.load(Ordering::Acquire) {
+                ToolAvailability::Revoked
+            } else {
+                ToolAvailability::Revocable
+            }
+        }
+
+        fn execute(&self, _: &ToolCall, _: &ToolContext) -> ToolOutcome {
+            panic!("a refused invocation must not execute")
+        }
+    }
+
+    #[test]
+    fn plugin_denials_continue_the_run_and_revocation_invalidates_pending_approval() {
+        for args in [r#"{"invalid":true}"#, "{}"] {
+            let tool = Arc::new(RevocableTestTool {
+                revoked: AtomicBool::new(false),
+            });
+            let provider = Arc::new(FakeProvider::with_delay(
+                vec![
+                    FakeProvider::tool_turn(vec![candidate("plugin_test_command", args)]),
+                    FakeProvider::stop_turn("recovered"),
+                ],
+                Duration::ZERO,
+            ));
+            let (runtime, mut streams) = Runtime::new(
+                quick_config(),
+                provider,
+                vec![ToolRegistration::process(tool.clone())],
+            );
+            test_rt().block_on(async {
+                let submit = runtime.submit(submit_cmd("plugin-denied")).await;
+                assert_eq!(submit.reply(), CommandReply::Accepted);
+                if args == "{}" {
+                    let pending =
+                        collect_until_approval_or_finished(&mut streams.data, &mut streams.control)
+                            .await;
+                    let (approval, call) = find_approval(&pending);
+                    tool.revoked.store(true, Ordering::Release);
+                    let reply = runtime
+                        .approve(ApproveCommand {
+                            request: RequestId::new("revoked-approval").unwrap(),
+                            approval,
+                            run: submit.run().unwrap().clone(),
+                            call,
+                        })
+                        .await;
+                    assert_eq!(reply.reply(), CommandReply::StaleOrUnknownTarget);
+                }
+                let (collected, finished) =
+                    collect_until_finished(&mut streams.data, &mut streams.control).await;
+                assert_eq!(finished.outcome(), RunOutcome::Completed);
+                assert!(tool_started_calls(&collected).is_empty());
+                assert!(
+                    !collected
+                        .control
+                        .iter()
+                        .any(|event| matches!(event.payload(), EventPayload::ApprovalRequired(_)))
+                );
+                let outcomes = tool_finished_map(&collected);
+                assert_eq!(outcomes.len(), 1);
+                let outcome = outcomes.values().next().unwrap();
+                assert_eq!(outcome.status(), ExecutionStatus::Denied);
+                assert_eq!(outcome.effect(), EffectState::NotStarted);
+                assert_eq!(
+                    outcome.content(),
+                    if args == "{}" {
+                        "tool registration was revoked"
+                    } else {
+                        "invalid invocation"
+                    },
+                );
+            });
+        }
     }
 
     #[test]
