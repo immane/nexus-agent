@@ -210,7 +210,7 @@ isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.3.0-alpha.** The scoped M0–M4 gates are complete for their recorded reference
+**0.3.1-alpha.** The scoped M0–M4 gates are complete for their recorded reference
 environments. Beta and production/security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
