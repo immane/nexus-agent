@@ -238,6 +238,11 @@ makes one call, then closes the connection. Regenerate and re-import if
 the schema changes. This is the default one-shot behavior. Do not include
 credentials in the configuration.
 
+The bridge is service-agnostic: it runs the reviewed command without injecting
+service-specific flags or environment variables. Put those settings in the
+service's configuration or in an operator-managed launcher referenced by the
+setup JSON.
+
 For a service such as Playwright that starts another program, a selected tool
 may list up to four `requiredFiles` as absolute paths (within the same argv
 budget). The bridge checks they can actually be read **inside the sandbox
@@ -268,18 +273,41 @@ private temporary/home directories remain in force. Do not apply this to
 untrusted browsers or services.
 
 For Playwright MCP, configure its `browser.launchOptions.args` and pass the
-file with `--config` in the server command:
+file with `--config` in the server command. Store both the config and launcher
+in a trusted directory already readable inside the sandbox, such as
+`/usr/local/share/nexus-mcp-services/` on macOS:
 
 ```json
 { "browser": { "launchOptions": { "args": ["--no-sandbox"] } } }
+```
+
+For this example, save the following operator-managed launcher as
+`/usr/local/share/nexus-mcp-services/playwright-launch.sh`, outside the MCP
+bridge installation. It
+uses the private `TMPDIR` supplied by Nexus for Chromium's macOS socket
+and for automatically named Playwright artifacts:
+
+```sh
+#!/bin/sh
+case "${TMPDIR:-}" in
+  /*) ;;
+  *) printf '%s\n' 'Playwright MCP requires an absolute TMPDIR.' >&2; exit 1 ;;
+esac
+if [ ! -d "$TMPDIR" ]; then
+  printf '%s\n' 'Playwright MCP TMPDIR does not exist.' >&2
+  exit 1
+fi
+export MAC_CHROMIUM_TMPDIR="$TMPDIR"
+exec "$@" "--output-dir=${TMPDIR%/}/playwright-output"
 ```
 
 ```json
 {
   "servers": {
     "playwright": [
+      "/bin/sh", "/usr/local/share/nexus-mcp-services/playwright-launch.sh",
       "/usr/local/bin/node", "/usr/local/lib/node_modules/@playwright/mcp/cli.js",
-      "--config", "/etc/nexus-playwright.json", "--headless", "--isolated"
+      "--config", "/usr/local/share/nexus-mcp-services/playwright.json", "--headless", "--isolated"
     ]
   },
   "tools": [{
@@ -295,10 +323,25 @@ file with `--config` in the server command:
 
 Then grant this plugin read-only access to `/Applications/Google Chrome.app` in
 **Settings → Plugins**, as described above. Each invocation receives a private
-`TMPDIR` and `HOME`; the bridge forwards them to the MCP service, so browser
-profiles and socket files do not mix with your personal Chrome data. Verified
-with Chrome 158 and Playwright MCP 0.0.86: navigating to `example.com` returned
-the page title and snapshot inside the Nexus sandbox.
+`TMPDIR` and `HOME`; the bridge forwards them to the MCP service. Use an
+installed Chrome channel rather than assuming a bundled browser is available
+in the private `HOME`. Do not point the service at your personal Chrome profile.
+
+The launcher passes `--output-dir` inside the invocation's private `TMPDIR`.
+This keeps automatically named snapshots and logs out of the workspace.
+Without it, Playwright MCP can load the page but fail the tool call when
+resolving `.playwright-mcp/page-*.yml` in the workspace, particularly on macOS
+external volumes. This workaround does not grant workspace writes or change
+Playwright's handling of artifact errors. Scratch files are cleaned up when the
+invocation (or plugin session) ends. Omit `filename` in `browser_snapshot` to
+receive the snapshot inline instead of relying on a scratch file.
+
+Existing Nexus Playwright registrations that relied on the bridge to set
+`MAC_CHROMIUM_TMPDIR` need the launcher too. Add the two launcher entries to the
+service command in the setup JSON, regenerate and re-import the manifest, and
+start a new Nexus session. If running
+`--list` or `--check` outside Nexus, ensure `TMPDIR` is set to an existing
+absolute temporary directory.
 
 ### Keep a browser open across approved calls
 
@@ -334,6 +377,45 @@ The explicit click schema exposes only `target` and avoids Playwright MCP
 mcp-bridge` command; it now emits a separate `mcp-session` manifest. Import it,
 set its own Chrome read-only grant while it is disabled, enable it, and start a
 new Nexus session. Disable the one-shot plugin if you no longer need it.
+
+To register multiple configurations side by side, generate a separate
+manifest for each setup JSON and give each a distinct `"pluginId"` (1–24
+lowercase ASCII letters, digits, or hyphens). If omitted, the ID remains
+`mcp-session`. Set a distinct description on equivalent tools so the model
+can tell which instance to use. Import and enable each instance separately;
+each has its own approval and session state. The normal plugin tool limits
+still apply.
+
+Session-mode MCP tools offer **Allow this tool for this task** and **Allow this
+tool for this session** at the first Web approval, including in existing
+manifests. **Approve once** remains the
+default; enabling a plugin does not grant task approval. Set
+`"runApproval": false` on a selected tool that should always require a fresh
+review, or `"runApproval": true` to offer task approval for a one-shot tool.
+The grant can cover new arguments for the same tool and policy scope. It
+does not authorize other tools. Task approval ends when the task stops;
+session approval also covers later tasks in the same live chat and is lost
+when the runtime is released or the server restarts. Neither is restored
+from history. For a script evaluator, the grant is not limited to the first
+page or origin.
+
+For example, use IDs `browser-headless` and `browser-headed` for two otherwise
+similar Playwright setups, and pass `--headless` only to the first. The model
+selects `plugin_browser-headless_navigate` for background work or
+`plugin_browser-headed_navigate` when the user needs to observe or interact
+with the browser. Follow-up tools must use the same ID; choosing another tool
+set does not switch or transfer an existing browser session.
+
+The three tools in this example are an allowlist, not a Playwright limit.
+Use `--list` to inspect the installed server, then explicitly select the tools
+you want (up to eight in total). In Playwright MCP 0.0.86, `browser_evaluate`,
+`browser_console_messages`, `browser_network_requests`, `browser_press_key`,
+`browser_tabs`, and `browser_take_screenshot` are available without `--caps`.
+For diagnostics, omit `filename` to get console or network output inline.
+The bridge forwards text only; adding `browser_take_screenshot` does not
+make image blocks visible in Nexus.
+Treat page evaluation as code execution in the browser page, and avoid
+exposing signed URLs or credentials in tool output.
 
 In one Nexus session, approve navigation to a trusted test page, then approve a
 click using a target from its snapshot. A follow-up snapshot sees the same page.

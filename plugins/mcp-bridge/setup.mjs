@@ -29,7 +29,9 @@ export async function selectedTools(config) {
     'Explicitly select one to eight MCP tools.');
   const names = new Set();
   for (const selection of config.tools) {
-    fields(selection, ['name', 'server', 'tool', 'description', 'fixed', 'map', 'inputSchema', 'example', 'requiredFiles']);
+    fields(selection, ['name', 'server', 'tool', 'description', 'fixed', 'map', 'inputSchema', 'example', 'requiredFiles', 'runApproval']);
+    insist(selection.runApproval === undefined || typeof selection.runApproval === 'boolean',
+      'runApproval must be a boolean.');
     insist(name(selection.name) && !names.has(selection.name), 'Invalid or duplicate Nexus tool name.');
     names.add(selection.name);
     text(selection.tool, 128);
@@ -42,7 +44,7 @@ export async function selectedTools(config) {
     insist(remote, `Selected MCP tool "${selection.tool}" is not advertised by "${selection.server}".`);
     const { input, fixed, rename, schemaDigest } = prepareSchema(remote.inputSchema, selection);
     return {
-      name: selection.name, input,
+      name: selection.name, input, runApproval: selection.runApproval,
       description: selection.description ?? `Call the selected MCP tool ${selection.tool} on ${selection.server}.`,
       fixed: [selection.server, selection.tool, schemaDigest, JSON.stringify(fixed),
         JSON.stringify(rename), ...requiredFiles(selection.requiredFiles).flatMap(file => [READABLE_FLAG, file])],

@@ -408,6 +408,8 @@ pub struct ApprovalNotice {
     /// Optional canonical external directory offered for session-only read/
     /// write access, including descendants. Absent in strict mode.
     pub session_directory: Option<String>,
+    /// Whether approval may be reused for this tool and scope in the current run.
+    pub run_tool: bool,
     /// Monotonic expiry reading.
     pub expires_at_elapsed: Duration,
 }
@@ -431,6 +433,7 @@ impl ApprovalNotice {
             scope_summary: scope_summary.into(),
             args_preview: None,
             session_directory: None,
+            run_tool: false,
             expires_at_elapsed,
         };
         notice.validate()?;

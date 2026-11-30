@@ -583,6 +583,15 @@ fn notice_json_carries_the_exact_decision_identity_without_a_preview() {
 }
 
 #[test]
+fn notice_json_advertises_task_approval_only_for_eligible_tools() {
+    let mut eligible = notice();
+    eligible.run_tool = true;
+    let mut expected = notice_json(&notice());
+    expected["run_tool"] = json!(true);
+    assert_eq!(notice_json(&eligible), expected);
+}
+
+#[test]
 fn notice_json_carries_an_attached_args_preview_verbatim() {
     let preview = r#"{"path":"src","mode":"read"}"#;
     let with_preview = notice()

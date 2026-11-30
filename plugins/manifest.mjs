@@ -8,6 +8,14 @@ import { configuredProfiles, encodeProfiles } from './lsp/profiles.mjs';
 const obj = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 const str = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const num = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
+function checkPluginId(id, cfg) {
+  if (!Object.hasOwn(cfg, 'pluginId')) return;
+  insist(id === 'mcp-bridge' && cfg.lifecycle === 'session',
+    'pluginId is only supported for session-mode MCP plugins.');
+  insist(typeof cfg.pluginId === 'string' && /^[a-z0-9-]{1,24}$/.test(cfg.pluginId),
+    'pluginId must contain 1–24 lowercase ASCII letters, digits, or hyphens.');
+}
+
 async function executable(path) {
   insist(typeof path === 'string' && isAbsolute(path), 'Use an absolute executable path.');
   await access(path, constants.X_OK);
@@ -88,11 +96,15 @@ async function generate(id, cfg) {
       } else {
         tools = selected.map(spec => tool(spec.name, spec.description, spec.input, [...spec.fixed, ...spec.command]));
       }
+      for (const [index, spec] of selected.entries()) {
+        if (spec.runApproval !== undefined) tools[index].run_approval = spec.runApproval;
+      }
       break;
     }
     default: throw new Error('Unknown plugin.');
   }
-  const manifest = JSON.stringify({ version: 2, id: id === 'mcp-bridge' && session_argv ? 'mcp-session' : id, session_argv, tools });
+  const manifestId = id === 'mcp-bridge' && session_argv ? cfg.pluginId ?? 'mcp-session' : id;
+  const manifest = JSON.stringify({ version: 2, id: manifestId, session_argv, tools });
   const commands = tools.map(({ exec }) => exec.argv);
   if (session_argv) commands.push(session_argv);
   insist(commands.every(argv => argv.length <= 16 && argv.every(arg => arg.length && Buffer.byteLength(arg) <= 256 &&
@@ -106,7 +118,8 @@ try {
   insist(id && !extra.length && (!mode || (id === 'mcp-bridge' && ['--list', '--check'].includes(mode))),
     'Usage: node plugins/manifest.mjs PLUGIN [config.json] [--list|--check (MCP only)]');
   const cfg = path ? JSON.parse((await collect(createReadStream(path), INPUT_LIMIT)).toString()) : {};
-  fields(cfg, ['node', 'cargo', 'git', 'rustAnalyzer', 'servers', 'tools', 'origins', 'lifecycle']);
+  fields(cfg, ['node', 'cargo', 'git', 'rustAnalyzer', 'servers', 'tools', 'origins', 'lifecycle', 'pluginId']);
+  checkPluginId(id, cfg);
   if (mode === '--list') {
     const { discover } = await import('./mcp-bridge/setup.mjs');
     console.log(JSON.stringify(await discover(cfg), null, 2));

@@ -49,6 +49,7 @@ struct CommandTool {
     spec: ToolSpec,
     argv: Vec<Arg>,
     json_stdin: bool,
+    run_approval: bool,
 }
 
 pub struct Manifest {
@@ -133,7 +134,18 @@ impl Manifest {
             let mut tools: Vec<CommandTool> = Vec::with_capacity(entries.len());
             for entry in entries {
                 let json_stdin = version == 2;
-                if entry.as_object()?.len() != if json_stdin { 4 } else { 3 } {
+                let run_approval = match entry.get("run_approval") {
+                    Some(value) if json_stdin => value.as_bool()?,
+                    Some(_) => return None,
+                    None => session_argv.is_some(),
+                };
+                if entry.as_object()?.len()
+                    != if json_stdin {
+                        4 + usize::from(entry.get("run_approval").is_some())
+                    } else {
+                        3
+                    }
+                {
                     return None;
                 }
                 let tool = name(&entry["name"])?;
@@ -190,6 +202,7 @@ impl Manifest {
                     spec: ToolSpec::new(id, description, schema).ok()?,
                     argv,
                     json_stdin,
+                    run_approval,
                 });
             }
             Some(Self {
@@ -325,6 +338,10 @@ impl ToolPort for PluginTool {
         self.tool.spec.clone()
     }
 
+    fn allows_run_approval(&self) -> bool {
+        self.tool.run_approval
+    }
+
     fn approval_preview(&self, call: &ToolCall) -> Result<Option<String>, AgentError> {
         self.tool.with_approved_argv(
             call,
@@ -399,6 +416,30 @@ mod tests {
             tool.id().clone(),
             args,
         ))
+    }
+
+    #[test]
+    fn manifest_defaults_task_approval_to_session_tools_and_honors_overrides() {
+        let mut value = structured_manifest(&["/bin/cat"]);
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(!manifest.tools[0].run_approval);
+        value["tools"][0]["run_approval"] = json!(true);
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(manifest.tools[0].run_approval);
+        value["tools"][0]["run_approval"] = json!("true");
+        assert!(Manifest::parse(&value).is_err());
+
+        value["tools"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("run_approval");
+        value["session_argv"] = json!(["/bin/cat"]);
+        value["tools"][0]["exec"]["input"] = json!("json-session");
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(manifest.tools[0].run_approval);
+        value["tools"][0]["run_approval"] = json!(false);
+        let manifest = Manifest::parse(&value).unwrap();
+        assert!(!manifest.tools[0].run_approval);
     }
 
     #[test]

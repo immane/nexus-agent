@@ -39,10 +39,10 @@ use nexus_context::{
 use nexus_core::commands::{EventSequence, MAX_TEXT_FRAGMENT_BYTES};
 use nexus_core::tool::ToolAvailability;
 use nexus_core::{
-    AgentError, ApprovalBinding, ApprovalId, ApprovalNotice, ApproveCommand, AssistantText,
-    BackendState, CallCandidate, CallId, CancelCommand, CancellationToken, Command, CommandReply,
-    CommandResponse, ContinuationData, DenyCommand, EffectState, ErrorCategory, EventPayload,
-    Evidence, ExecutionStatus, FinishReason, GetSnapshotCommand, ItemKey, Limits,
+    AgentError, ApprovalBinding, ApprovalId, ApprovalNotice, ApproveCommand, ApprovedScope,
+    AssistantText, BackendState, CallCandidate, CallId, CancelCommand, CancellationToken, Command,
+    CommandReply, CommandResponse, ContinuationData, DenyCommand, EffectState, ErrorCategory,
+    EventPayload, Evidence, ExecutionStatus, FinishReason, GetSnapshotCommand, ItemKey, Limits,
     ListSessionsCommand, ModelContextItem, ModelInstructions, ModelRequest, OutcomeSummary,
     PersistenceState, ProviderContext, ProviderEvent, ProviderPort, RequestId,
     RestoreSessionCommand, RetryGuidance, RunEvent, RunFinished, RunId, RunLifecycle, RunOutcome,
@@ -155,6 +155,7 @@ struct Shared {
     context_items_bound: usize,
     policy: Policy,
     session_directories: StdMutex<HashMap<SessionId, Vec<std::path::PathBuf>>>,
+    session_tool_grants: StdMutex<HashMap<SessionId, HashMap<ToolId, ApprovedScope>>>,
     has_approval_handler: bool,
     provider: Arc<dyn ProviderPort + Send + Sync>,
     tools: HashMap<String, RegisteredTool>,
@@ -310,6 +311,8 @@ struct PendingApproval {
 enum ApprovalDecision {
     Once,
     SessionDirectory,
+    RunTool,
+    SessionTool,
     Deny,
 }
 
@@ -413,6 +416,7 @@ struct ActiveRun {
     queue: VecDeque<QueuedCall>,
     current: Option<CurrentCall>,
     dispatched_calls: HashSet<CallId>,
+    run_tool_grants: HashMap<ToolId, ApprovedScope>,
     pending: HashMap<ApprovalId, PendingApproval>,
     decided: HashMap<ApprovalId, bool>,
     outcomes: Vec<OutcomeSummary>,
@@ -818,6 +822,7 @@ impl Runtime {
             context_items_bound,
             policy: config.policy,
             session_directories: StdMutex::new(HashMap::new()),
+            session_tool_grants: StdMutex::new(HashMap::new()),
             has_approval_handler: config.has_approval_handler,
             provider,
             tools: registry,
@@ -1237,6 +1242,7 @@ impl Runtime {
             queue: VecDeque::new(),
             current: None,
             dispatched_calls: HashSet::new(),
+            run_tool_grants: HashMap::new(),
             pending: HashMap::new(),
             decided: HashMap::new(),
             outcomes: Vec::new(),
@@ -1376,6 +1382,28 @@ impl Runtime {
         .await
     }
 
+    pub async fn approve_run_tool(&self, command: ApproveCommand) -> CommandResponse {
+        self.resolve_grant(
+            command.request,
+            command.run,
+            command.call,
+            command.approval,
+            ApprovalDecision::RunTool,
+        )
+        .await
+    }
+
+    pub async fn approve_session_tool(&self, command: ApproveCommand) -> CommandResponse {
+        self.resolve_grant(
+            command.request,
+            command.run,
+            command.call,
+            command.approval,
+            ApprovalDecision::SessionTool,
+        )
+        .await
+    }
+
     /// Refuses a live approval without executing its call.
     pub async fn deny(&self, command: DenyCommand) -> CommandResponse {
         self.resolve_grant(
@@ -1417,7 +1445,12 @@ impl Runtime {
         {
             return CommandResponse::new(request, CommandReply::StaleOrUnknownTarget, Some(run));
         }
-        if decision == ApprovalDecision::SessionDirectory {
+        if matches!(
+            decision,
+            ApprovalDecision::SessionDirectory
+                | ApprovalDecision::RunTool
+                | ApprovalDecision::SessionTool
+        ) {
             if active.cancelled
                 || active.token.is_cancelled()
                 || active.read_only
@@ -1456,6 +1489,34 @@ impl Runtime {
                     Some(run),
                 );
             }
+        }
+        if matches!(
+            decision,
+            ApprovalDecision::RunTool | ApprovalDecision::SessionTool
+        ) {
+            let tool = pending.binding.tool();
+            if !self.shared.tools[tool.name()].port.allows_run_approval() {
+                return CommandResponse::new(request, CommandReply::Rejected, Some(run));
+            }
+            let scope = pending.binding.scope().clone();
+            if decision == ApprovalDecision::RunTool {
+                active.run_tool_grants.insert(tool.clone(), scope);
+            } else {
+                let mut grants = self
+                    .shared
+                    .session_tool_grants
+                    .lock()
+                    .expect("session tool permissions lock");
+                if !grants.contains_key(&active.session) && grants.len() >= 128 {
+                    return CommandResponse::new(request, CommandReply::Rejected, Some(run));
+                }
+                grants
+                    .entry(active.session.clone())
+                    .or_default()
+                    .insert(tool.clone(), scope);
+            }
+        }
+        if decision == ApprovalDecision::SessionDirectory {
             let directory = active
                 .current
                 .as_ref()
@@ -3754,6 +3815,7 @@ impl Runtime {
             expires_at_elapsed,
             self.shared.policy.revision(),
         );
+        let run_tool = port.allows_run_approval();
         let summary = format!("run tool {}", queued.call.tool().name());
         let mut notice = ApprovalNotice::new(
             approval.clone(),
@@ -3765,6 +3827,7 @@ impl Runtime {
         .map_err(Terminal::failed)?
         .with_full_args_preview(preview)
         .map_err(Terminal::failed)?;
+        notice.run_tool = run_tool;
         notice.session_directory = self
             .shared
             .policy
@@ -3772,6 +3835,26 @@ impl Runtime {
             .map_err(Terminal::failed)?
             .map(|path| path.to_string_lossy().into_owned());
         notice.validate().map_err(Terminal::failed)?;
+        if run_tool
+            && (active.run_tool_grants.get(binding.tool()) == Some(binding.scope())
+                || self
+                    .shared
+                    .session_tool_grants
+                    .lock()
+                    .expect("session tool permissions lock")
+                    .get(&active.session)
+                    .and_then(|grants| grants.get(binding.tool()))
+                    == Some(binding.scope()))
+        {
+            active.current = Some(CurrentCall {
+                call: queued.call,
+                item_key: queued.item_key,
+                provider_ref: queued.provider_ref,
+                binding: Some(binding),
+                dispatched: false,
+            });
+            return Ok(RunState::ExecutingTool);
+        }
         active.pending.insert(
             approval.clone(),
             PendingApproval {
@@ -3995,6 +4078,13 @@ impl Runtime {
             if !registered.spec.id().is_compatible_with(call.tool()) {
                 active.outcome_slot =
                     Some((call.call().clone(), denied_outcome("tool revision changed")));
+                return Ok(RunState::RecordingResult);
+            }
+            if registered.port.availability() == ToolAvailability::Revoked {
+                active.outcome_slot = Some((
+                    call.call().clone(),
+                    denied_outcome("tool registration was revoked"),
+                ));
                 return Ok(RunState::RecordingResult);
             }
             if active.cancelled || active.token.is_cancelled() {
@@ -6657,6 +6747,7 @@ mod tests {
         seen_args: StdMutex<Vec<String>>,
         outcome: ToolOutcome,
         delay: Duration,
+        run_approval: bool,
     }
 
     impl FakeTool {
@@ -6687,6 +6778,7 @@ mod tests {
                 seen_args: StdMutex::new(Vec::new()),
                 outcome,
                 delay: Duration::ZERO,
+                run_approval: false,
             }
         }
 
@@ -6700,6 +6792,10 @@ mod tests {
     impl ToolPort for FakeTool {
         fn describe(&self) -> ToolSpec {
             self.spec.clone()
+        }
+
+        fn allows_run_approval(&self) -> bool {
+            self.run_approval
         }
 
         fn execute(&self, call: &ToolCall, _context: &ToolContext) -> ToolOutcome {
@@ -7308,6 +7404,127 @@ mod tests {
             Runtime::try_new(quick_config(), provider, wrong_revision).is_err(),
             "non-M0 revisions fail exact equality"
         );
+    }
+
+    #[test]
+    fn run_tool_approval_covers_new_arguments_but_not_other_tools_or_next_run() {
+        check_tool_approval_lifetime(false);
+    }
+
+    #[test]
+    fn session_tool_approval_covers_later_runs_but_not_other_tools_or_sessions() {
+        check_tool_approval_lifetime(true);
+    }
+
+    fn check_tool_approval_lifetime(session_grant: bool) {
+        let mut first = FakeTool::succeeding("plugin_test_first", nexus_core::M0_REVISION);
+        first.run_approval = true;
+        let first = Arc::new(first);
+        let other = Arc::new(FakeTool::succeeding(
+            "plugin_test_other",
+            nexus_core::M0_REVISION,
+        ));
+        let candidate = |key, tool, args| CallCandidate::new(key, key, tool, args).unwrap();
+        let (runtime, mut streams) = Runtime::new(
+            quick_config(),
+            Arc::new(FakeProvider::new(vec![
+                FakeProvider::tool_turn(vec![
+                    candidate("first", "plugin_test_first", r#"{"value":1}"#),
+                    candidate("again", "plugin_test_first", r#"{"value":2}"#),
+                    candidate("other", "plugin_test_other", "{}"),
+                ]),
+                FakeProvider::stop_turn("done"),
+                FakeProvider::tool_turn(vec![candidate("new", "plugin_test_first", "{}")]),
+                FakeProvider::stop_turn("done"),
+                FakeProvider::tool_turn(vec![candidate(
+                    "other-session",
+                    "plugin_test_first",
+                    "{}",
+                )]),
+                FakeProvider::stop_turn("done"),
+            ])),
+            vec![
+                ToolRegistration::mutation(first.clone()),
+                ToolRegistration::mutation(other.clone()),
+            ],
+        );
+        async fn next_notice(control: &mut mpsc::Receiver<RunEvent>) -> ApprovalNotice {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let event = control.recv().await.unwrap();
+                    if let EventPayload::ApprovalRequired(notice) = event.payload() {
+                        break notice.clone();
+                    }
+                    assert!(!matches!(event.payload(), EventPayload::RunFinished(_)));
+                }
+            })
+            .await
+            .unwrap()
+        }
+        test_rt().block_on(async {
+            let reply = runtime.submit(submit_cmd("run-tool-first")).await;
+            let command = |notice: &ApprovalNotice| ApproveCommand {
+                request: RequestId::new("run-tool-decision").unwrap(),
+                run: reply.run().unwrap().clone(),
+                call: notice.call.clone(),
+                approval: notice.approval.clone(),
+            };
+            let notice = next_notice(&mut streams.control).await;
+            assert!(notice.run_tool);
+            let reply = if session_grant {
+                runtime.approve_session_tool(command(&notice)).await
+            } else {
+                runtime.approve_run_tool(command(&notice)).await
+            };
+            assert_eq!(reply.reply(), CommandReply::Accepted);
+            let notice = next_notice(&mut streams.control).await;
+            assert!(!notice.run_tool);
+            assert_eq!(first.executed.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                runtime.approve_run_tool(command(&notice)).await.reply(),
+                CommandReply::Rejected
+            );
+            assert_eq!(
+                runtime.approve_session_tool(command(&notice)).await.reply(),
+                CommandReply::Rejected
+            );
+            assert_eq!(other.executed.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                runtime.approve(command(&notice)).await.reply(),
+                CommandReply::Accepted
+            );
+            collect_until_finished(&mut streams.data, &mut streams.control).await;
+            let reply = runtime.submit(submit_cmd("run-tool-second")).await;
+            let reply =
+                if session_grant {
+                    let (events, finished) =
+                        collect_until_finished(&mut streams.data, &mut streams.control).await;
+                    assert_eq!(finished.outcome(), RunOutcome::Completed);
+                    assert!(!events.control.iter().any(|event| {
+                        matches!(event.payload(), EventPayload::ApprovalRequired(_))
+                    }));
+                    let mut other = submit_cmd("run-tool-other-session");
+                    other.session = SessionId::new("sess-other").unwrap();
+                    runtime.submit(other).await
+                } else {
+                    reply
+                };
+            let notice = next_notice(&mut streams.control).await;
+            assert!(notice.run_tool);
+            assert_eq!(
+                first.executed.load(Ordering::SeqCst),
+                if session_grant { 3 } else { 2 }
+            );
+            runtime
+                .approve(ApproveCommand {
+                    request: RequestId::new("run-tool-second-decision").unwrap(),
+                    run: reply.run().unwrap().clone(),
+                    call: notice.call,
+                    approval: notice.approval,
+                })
+                .await;
+            collect_until_finished(&mut streams.data, &mut streams.control).await;
+        });
     }
 
     #[cfg(unix)]
@@ -9603,6 +9820,7 @@ mod cov_runtime_private {
             current: None,
             dispatched_calls: HashSet::new(),
             pending: HashMap::new(),
+            run_tool_grants: HashMap::new(),
             decided: HashMap::new(),
             outcomes: Vec::new(),
             outcome_slot: None,
@@ -11515,6 +11733,7 @@ mod cov_runtime_topup_private {
             current: None,
             dispatched_calls: HashSet::new(),
             pending: HashMap::new(),
+            run_tool_grants: HashMap::new(),
             decided: HashMap::new(),
             outcomes: Vec::new(),
             outcome_slot: None,

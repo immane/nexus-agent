@@ -4358,6 +4358,7 @@ mod tests {
             args_preview: None,
             expires_at_elapsed: Duration::from_secs(120),
             session_directory: None,
+            run_tool: false,
         };
         let event = RunEvent::new(session, run, 1, EventPayload::ApprovalRequired(notice));
         assert!(state.apply_event(&event));
@@ -4563,6 +4564,7 @@ mod tests {
             scope_summary: "project scope".to_owned(),
             args_preview: Some(hostile),
             session_directory: None,
+            run_tool: false,
             expires_at_elapsed: Duration::from_secs(120),
         };
         let event = RunEvent::new(session, run, 1, EventPayload::ApprovalRequired(notice));

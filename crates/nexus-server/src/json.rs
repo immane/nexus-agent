@@ -103,14 +103,18 @@ pub fn finished_json(finished: &RunFinished) -> Value {
 // plus the pre-redacted safe text the runtime published.
 #[must_use]
 pub fn notice_json(notice: &ApprovalNotice) -> Value {
-    json!({
+    let mut value = json!({
         "approval": notice.approval.as_str(),
         "call": notice.call.as_str(),
         "summary": notice.summary,
         "scope": notice.scope_summary,
         "args_preview": notice.args_preview,
         "session_directory": notice.session_directory,
-    })
+    });
+    if notice.run_tool {
+        value["run_tool"] = json!(true);
+    }
+    value
 }
 
 /// Encodes one run event. `terminal` is true only for the run's terminal

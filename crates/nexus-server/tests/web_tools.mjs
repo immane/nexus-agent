@@ -60,7 +60,7 @@ function fixture() {
     }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
-    ${source.slice(source.indexOf('function showApproval('), source.indexOf('async function decide('))}
+    ${source.slice(source.indexOf('function showApproval('), source.indexOf('/* Usage */'))}
   `, context);
   return { cards: conversation.children, run: (code) => vm.runInContext(code, context) };
 }
@@ -73,6 +73,35 @@ test('structured approval exposes the complete input as literal text', () => {
   assert.equal(details.open, true);
   assert.equal(details.children[0].textContent, 'Command and complete JSON input');
   assert.equal(details.children[1].textContent, preview);
+});
+
+test('task and session approvals are explicit alternatives offered only for eligible tools', async () => {
+  const { run } = fixture();
+  run(`showApproval({ approval: 'once', call: 'first' });
+    showApproval({ approval: 'task', call: 'second', run_tool: true });`);
+  assert.equal(run(`state.approvals.get('once').approveRun`), null);
+  assert.equal(run(`state.approvals.get('once').approveSession`), null);
+  assert.equal(run(`state.approvals.get('task').approve.textContent`), 'Approve once');
+  assert.equal(run(`state.approvals.get('task').approveRun.textContent`), 'Allow this tool for this task');
+  const body = await run(`(async () => {
+    let sent;
+    globalThis.api = async (_path, options) => { sent = options.body; return { reply: 'accepted' }; };
+    state.connected = true;
+    state.session = 'session-1';
+    await decide(state.approvals.get('task'), true, 'run-tool');
+    return JSON.stringify(sent);
+  })()`);
+  assert.deepEqual(JSON.parse(body), { approval: 'task', call: 'second', scope: 'run-tool' });
+  assert.equal(run(`state.approvals.get('task').root.dataset.decision`), 'approved');
+  const sessionBody = await run(`(async () => {
+    showApproval({ approval: 'session', call: 'third', run_tool: true });
+    let sent;
+    globalThis.api = async (_path, options) => { sent = options.body; return { reply: 'accepted' }; };
+    await decide(state.approvals.get('session'), true, 'session-tool');
+    return JSON.stringify(sent);
+  })()`);
+  assert.deepEqual(JSON.parse(sessionBody), { approval: 'session', call: 'third', scope: 'session-tool' });
+  assert.equal(run(`state.approvals.get('session').result.textContent`), 'This tool is allowed for this session.');
 });
 
 test('tool denial closes the pending approval even when the tool never starts', () => {
@@ -116,6 +145,23 @@ test('exec output strips split terminal sequences and renders final output as li
   const final = '\x1b[41;37mF\x1b[0m\nThere was 1 failure:\n\x1b[31\nActual assertion';
   run(`finishTool({ call: 'exec', outcome: { status: 'Failed', content: ${JSON.stringify(final)} } });`);
   assert.equal(output(), 'F\nThere was 1 failure:\n\nActual assertion');
+});
+
+test('long commands keep their entire summary in standalone and grouped RUN cards', () => {
+  const { cards, run } = fixture();
+  const script = `echo ${'a'.repeat(900)}\necho end`;
+  const argv = ['bash', '-lc', script];
+  run(`startTool({ call: 'first', tool: 'host_exec', args_preview: JSON.stringify(${JSON.stringify({ argv })}) });`);
+  const firstSummary = cards[0].children[0];
+  assert.equal(firstSummary.children[0].textContent, 'RUN');
+  assert.equal(firstSummary.children[1].textContent, `bash -lc '${script}'`);
+
+  const secondScript = script.replace('end', 'second');
+  const nextArgs = { argv: ['bash', '-lc', secondScript] };
+  run(`startTool({ call: 'second', tool: 'host_exec', args_preview: JSON.stringify(${JSON.stringify(nextArgs)}) });`);
+  const groupSummary = cards[0].children[0];
+  assert.equal(groupSummary.children[0].textContent, 'RUN');
+  assert.equal(groupSummary.children[1].textContent, `bash -lc '${secondScript}'`);
 });
 
 test('command output filtering does not alter non-command tool results', () => {

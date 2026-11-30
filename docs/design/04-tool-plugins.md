@@ -137,8 +137,8 @@ A v2 manifest can instead include `session_argv`, a fixed absolute executable
 and argument list shared by its tools, and set every tool's `exec.input` to
 `json-session`. In this mode `exec.argv` holds fixed request arguments, not a
 launch command. Each array permits up to 16 entries of 256 bytes each. Import
-and approval show both the launcher and the fixed request arguments; a call
-still requires exact approval and normal schema validation.
+and approval show both the launcher and the fixed request arguments; calls
+still require normal schema validation and are exact-call by default.
 
 The sandboxed launcher receives UTF-8 lines `[sequence, [fixed, input]]` and
 returns one line `[sequence, status, text]` per request. Status is `ok`,
@@ -203,7 +203,19 @@ The coding distribution registers tools for scoped reading, search, patch applic
 
 Command execution is a high-impact capability, not a safe escape hatch around missing tool permissions. Large command output must remain bounded and visibly report truncation.
 
-Under the accepted default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. Plugin annotations cannot grant exemptions. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
+Under the default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
+
+V2 session-process tools offer the Web user separate task and session approval actions
+without changing existing manifests. An individual tool can override this with
+`run_approval: false`; one-shot tools require `run_approval: true` to offer
+them. None of these settings grant approval by themselves. An explicit grant
+is held in memory for the active run or live session, keyed by the exact tool
+identity and policy scope. Subsequent calls may
+use different arguments, but each still passes ordinary schema, preview and
+dispatch checks. The grant does not authorize other tools, read-only runs or
+revoked registrations. Stopping the run ends a task grant; a session grant
+can cover later runs in that session but is lost when its runtime is
+released. Neither type of grant is restored from history.
 
 ## Deferred Mechanisms
 

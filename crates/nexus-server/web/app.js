@@ -389,6 +389,7 @@ function setStatus(element, text, stateName) {
 function setRunStatus(text, stateName) {
   if (state.historyRender) return;
   setStatus(dom.runStatus, text, stateName);
+  dom.runStatus.title = text;
 }
 
 function setConnectionStatus(text, stateName) {
@@ -2312,6 +2313,8 @@ function updateControls() {
   for (const record of state.approvals.values()) {
     const available = connected && !record.attempted && !state.runTerminal;
     record.approve.disabled = !available;
+    if (record.approveRun) record.approveRun.disabled = !available;
+    if (record.approveSession) record.approveSession.disabled = !available;
     record.deny.disabled = !available;
     record.actions.hidden = record.attempted || state.runTerminal;
     if (!available && !record.attempted && !connected && !state.runTerminal && !record.result.textContent) {
@@ -4863,7 +4866,8 @@ function startTool(detail) {
   summary.append(node('span', 'tool-name', presentation.label));
   let target = null;
   if (presentation.target) {
-    target = node('span', 'tool-target', clip(presentation.target, 500));
+    const summaryText = presentation.kind === 'exec' ? presentation.target : clip(presentation.target, 500);
+    target = node('span', 'tool-target', summaryText);
     target.title = presentation.targetKnown
       ? clip(presentation.target, MAX_TOOL_CHARS)
       : 'The server did not include this call\'s argument preview.';
@@ -5064,6 +5068,7 @@ function showApproval(detail) {
   root.append(node('p', 'approval-summary', typeof detail.summary === 'string' ? detail.summary : 'Review this tool call.'));
 
   let directoryChoice = null;
+  let argumentDetails = null;
   if (typeof detail.args_preview === 'string' && detail.args_preview) {
     const args = node('details', 'approval-args');
     const stdin = detail.args_preview.startsWith('{"argv":') && detail.args_preview.includes(',"stdin":');
@@ -5071,6 +5076,7 @@ function showApproval(detail) {
     args.append(node('summary', '', stdin ? 'Command and complete JSON input' : 'Arguments'));
     args.append(node('pre', '', detail.args_preview));
     root.append(args);
+    argumentDetails = args;
   }
   if (typeof detail.session_directory === 'string' && detail.session_directory) {
     root.append(node('p', 'approval-path', `Directory: ${detail.session_directory}`));
@@ -5088,7 +5094,17 @@ function showApproval(detail) {
   const deny = node('button', 'danger', 'Deny');
   deny.type = 'button';
   const result = node('p', 'approval-result', '');
-  actions.append(approve, deny);
+  actions.append(approve);
+  const approveRun = detail.run_tool === true ? node('button', '', 'Allow this tool for this task') : null;
+  const approveSession = detail.run_tool === true ? node('button', '', 'Allow this tool for this session') : null;
+  if (approveRun) {
+    approveRun.type = 'button';
+    approveSession.type = 'button';
+    root.append(node('p', 'tool-note approval-run-note',
+      'Later calls may use different arguments and targets. Session approval also covers later tasks in this chat.'));
+    actions.append(approveRun, approveSession);
+  }
+  actions.append(deny);
   root.append(actions, result);
   appendNode(root);
 
@@ -5096,9 +5112,12 @@ function showApproval(detail) {
     root,
     actions,
     approve,
+    approveRun,
+    approveSession,
     deny,
     result,
     directoryChoice,
+    argumentDetails,
     approval,
     call,
     busy: false,
@@ -5108,13 +5127,15 @@ function showApproval(detail) {
   updateControls();
 
   approve.addEventListener('click', () => void decide(record, true));
+  approveRun?.addEventListener('click', () => void decide(record, true, 'run-tool'));
+  approveSession?.addEventListener('click', () => void decide(record, true, 'session-tool'));
   deny.addEventListener('click', () => void decide(record, false));
   directoryChoice?.addEventListener('change', () => {
     approve.textContent = directoryChoice.checked ? 'Approve for directory' : 'Approve once';
   });
 }
 
-async function decide(record, approve) {
+async function decide(record, approve, requestedScope) {
   if (record.busy || record.attempted) return;
   if (!state.connected) {
     record.result.textContent = 'Reconnect before deciding.';
@@ -5125,10 +5146,12 @@ async function decide(record, approve) {
   record.busy = true;
   record.attempted = true;
   record.approve.disabled = true;
+  if (record.approveRun) record.approveRun.disabled = true;
+  if (record.approveSession) record.approveSession.disabled = true;
   record.deny.disabled = true;
-  const scope = approve && record.directoryChoice?.checked ? 'session-directory' : 'once';
+  const scope = approve ? requestedScope ?? (record.directoryChoice?.checked ? 'session-directory' : 'once') : 'once';
   const body = { approval: record.approval, call: record.call };
-  if (scope === 'session-directory') body.scope = scope;
+  if (scope !== 'once') body.scope = scope;
   record.result.textContent = approve ? 'Sending approval…' : 'Sending denial…';
   setRunStatus('Sending decision…', 'busy');
 
@@ -5142,10 +5165,12 @@ async function decide(record, approve) {
       throw new ApiError(200, reply?.reply || 'Decision was not accepted.');
     }
     record.root.dataset.decision = approve ? 'approved' : 'denied';
+    if (record.argumentDetails) record.argumentDetails.open = false;
     record.result.textContent = approve
       ? scope === 'session-directory'
         ? 'Approved for the session directory.'
-        : 'Approved once.'
+        : scope === 'session-tool' ? 'This tool is allowed for this session.'
+          : scope === 'run-tool' ? 'This tool is allowed for the rest of this task.' : 'Approved once.'
       : 'Denied.';
     state.pendingApprovalSeen = false;
     if (state.session === session && state.run === run && !state.runTerminal) {
@@ -5219,6 +5244,8 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   removeNotice('run-state-unknown');
   for (const record of state.approvals.values()) {
     record.approve.disabled = true;
+    if (record.approveRun) record.approveRun.disabled = true;
+    if (record.approveSession) record.approveSession.disabled = true;
     record.deny.disabled = true;
     if (!record.result.textContent) {
       record.result.textContent = 'Run finished before a decision was sent.';
@@ -6775,6 +6802,8 @@ async function loadPlugins(action) {
         item.append(node('p', '', `${tool.name}: ${tool.description}`));
         item.append(node('pre', '', JSON.stringify(tool.exec ?? tool.argv)));
         if (tool.input_schema) item.append(node('pre', '', JSON.stringify(tool.input_schema, null, 2)));
+        const canApproveForTask = tool.run_approval ?? Boolean(manifest.session_argv);
+        if (canApproveForTask) item.append(node('p', '', 'Can be approved for one task at a time.'));
       }
       if (readDirectory) {
         item.append(node('p', '', 'External read-only access (applies to every tool in this plugin):'));

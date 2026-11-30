@@ -8,6 +8,15 @@ const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}
   .map(([, selectors, body]) => ({ selectors: selectors.trim(), body }));
 const rule = (selector) => rules.filter((entry) => entry.selectors === selector).at(-1)?.body ?? '';
 
+test('collapsed command summaries stay on one line and only open summaries wrap', () => {
+  assert.match(rule('.tool-target'), /white-space:\s*nowrap\s*;/);
+  assert.match(rule('.tool-target'), /text-overflow:\s*ellipsis\s*;/);
+  const wrapping = rules.filter(({ selectors, body }) =>
+    selectors.includes('.tool-target') && /white-space:\s*pre-wrap\s*;/.test(body));
+  assert.equal(wrapping.length, 1);
+  assert.ok(wrapping[0].selectors.split(',').every((selector) => selector.includes('[open]')));
+});
+
 test('only dropdown controls render without a border', () => {
   assert.match(rule('select'), /border-color:\s*transparent\s*;/);
   assert.doesNotMatch(css, /border-color:\s*transparent\s*!important/);
@@ -23,6 +32,14 @@ test('framed controls keep their normal border', () => {
   assert.match(rule('button,\nselect,\ninput'), /border:\s*1px solid var\(--line\)\s*;/);
   assert.match(rule('.composer'), /border:\s*1px solid var\(--line\)\s*;/);
   assert.match(rule('.composer:focus-within'), /border-color:\s*var\(--accent\)\s*;/);
+});
+
+test('run status uses spare footer space regardless of text length', () => {
+  const status = rule('.composer-context > #run-status');
+  assert.match(status, /flex:\s*1 1 0px\s*;/);
+  assert.match(status, /min-width:\s*0\s*;/);
+  assert.match(status, /white-space:\s*nowrap\s*;/);
+  assert.match(status, /text-overflow:\s*ellipsis\s*;/);
 });
 
 test('conversation results do not blur the backdrop', () => {

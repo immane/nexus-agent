@@ -1686,7 +1686,7 @@ kbd,
 .tool-card > summary,
 .command-group > summary {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 9px;
   padding: 4px 0;
   cursor: pointer;
@@ -1701,6 +1701,7 @@ kbd,
 .tool-card > summary::after,
 .command-group > summary::after {
   content: "›";
+  flex: none;
   color: var(--muted);
   transition: transform 120ms ease;
 }
@@ -1717,9 +1718,7 @@ kbd,
 
 .tool-name,
 .command-group-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 10px;
   font-weight: 600;
@@ -1733,6 +1732,19 @@ kbd,
   white-space: nowrap;
   color: var(--fg);
   font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.tool-card[data-kind="exec"][open] > summary > .tool-target,
+.command-group[open] > summary > .tool-target {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tool-card[data-kind="exec"]:not([open]) > summary > .tool-name,
+.command-group:not([open]) > summary > .command-group-label {
+  max-width: none;
+  white-space: nowrap;
 }
 
 .tool-target[data-unavailable="true"] {
@@ -1754,7 +1766,9 @@ kbd,
 }
 
 .command-group-label {
+  flex: none;
   min-width: 0;
+  max-width: 35%;
 }
 
 .command-group-body {
@@ -2014,8 +2028,9 @@ pre {
   background: transparent;
 }
 
-.approval-card[data-decision] .approval-title {
-  color: var(--muted);
+.approval-card[data-decision] .approval-head,
+.approval-card[data-decision] .approval-run-note {
+  display: none;
 }
 
 /* Notices and run summary */
@@ -2507,9 +2522,9 @@ textarea::placeholder {
   flex: none;
 }
 
-/* Long status text shortens instead of squeezing into a narrow column. */
+/* Status updates must use spare space without pushing the composer up. */
 .composer-context > #run-status {
-  flex: 0 1 auto;
+  flex: 1 1 0px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

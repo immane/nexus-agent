@@ -17,7 +17,7 @@ server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
 });
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => params.name === 'inspect-environment'
   ? { content: [{ type: 'text', text: JSON.stringify({
-    tmp: process.env.TMPDIR ?? null, mac: process.env.MAC_CHROMIUM_TMPDIR ?? null,
+    tmp: process.env.TMPDIR ?? null,
   }) }] } : ({
   isError: params.arguments.query === 'fail',
   content: [{ type: 'text', text: params.arguments.query === 'large'
