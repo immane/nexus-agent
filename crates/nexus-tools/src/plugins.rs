@@ -166,6 +166,15 @@ impl CommandTool {
         call: &ToolCall,
         f: impl FnOnce(&[&str], Option<&[u8]>, String) -> R,
     ) -> Result<R, AgentError> {
+        self.with_approved_argv(call, None, f)
+    }
+
+    fn with_approved_argv<R>(
+        &self,
+        call: &ToolCall,
+        read_dir: Option<&Path>,
+        f: impl FnOnce(&[&str], Option<&[u8]>, String) -> R,
+    ) -> Result<R, AgentError> {
         let input = call.args().as_str();
         let args = if self.json_stdin {
             if input.len() > MAX_STDIN_BYTES {
@@ -202,6 +211,10 @@ impl CommandTool {
                     preview.push(c);
                 }
             }
+            if let Some(dir) = read_dir {
+                preview.push_str(",\"read_only_directory\":");
+                preview.push_str(&serde_json::to_string(dir).map_err(|_| invalid())?);
+            }
             preview.push('}');
             if preview.len() > nexus_core::commands::MAX_FULL_APPROVAL_PREVIEW_BYTES {
                 return Err(invalid());
@@ -232,7 +245,10 @@ impl ToolPort for PluginTool {
     }
 
     fn approval_preview(&self, call: &ToolCall) -> Result<Option<String>, AgentError> {
-        self.tool.with_argv(call, |_, _, preview| Some(preview))
+        self.tool
+            .with_approved_argv(call, self.executor.plugin_read_grant(), |_, _, preview| {
+                Some(preview)
+            })
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
@@ -342,6 +358,27 @@ mod tests {
             port.execute(&call, &context)
         };
         let small = json!({"query":"literal ; $(test)","limits":[3]});
+        let temp = invoke(
+            &[
+                "/bin/sh",
+                "-c",
+                "set -eu; test -d \"$TMPDIR\"; /bin/mkdir \"$TMPDIR/nested\"; /bin/cat > \"$TMPDIR/nested/file\"; printf '%s' \"$TMPDIR\"",
+            ],
+            small.clone(),
+            Duration::from_secs(3),
+        );
+        assert_eq!(
+            temp.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            temp.content()
+        );
+        let path = Path::new(temp.content());
+        assert!(path.is_absolute());
+        assert!(
+            !path.exists(),
+            "plugin scratch must be cleaned after execution"
+        );
         let result = invoke(&["/bin/cat"], small.clone(), Duration::from_secs(3));
         assert_eq!(result.status(), ExecutionStatus::Succeeded);
         assert_eq!(
@@ -396,6 +433,92 @@ mod tests {
             echo.with_argv(&call(&"x".repeat(1024)), |_, _, _| ())
                 .is_err()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_directory_is_read_only_and_only_visible_to_the_granted_plugin() {
+        use crate::exec::PluginScratch;
+        use nexus_core::ApprovedScope;
+        use std::time::Duration;
+
+        // The strict profile can read /private/tmp; use the user cache so the
+        // grant is the only reason the runtime is readable.
+        let base = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap()
+            .join("Library/Caches");
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.join(format!(
+            "nexus-plugin-grant-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let deps = base.join("deps");
+        let ungranted = base.join("secret");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::create_dir_all(&ungranted).unwrap();
+        let runtime = deps.join("runtime");
+        std::fs::write(&runtime, "runtime-marker").unwrap();
+        let secret = ungranted.join("other");
+        std::fs::write(&secret, "other-marker").unwrap();
+        let workspace = PluginScratch::new().unwrap();
+        let manifest = structured_manifest(&[
+            "/bin/sh",
+            "-c",
+            "read -r input || true; cat \"$1\" || exit; if (printf changed > \"$1\"); then exit 2; fi; if cat \"$2\"; then exit 3; fi; exit 0",
+            "test",
+            runtime.to_str().unwrap(),
+            secret.to_str().unwrap(),
+        ]);
+        let invoke = |executor| {
+            let registration = Manifest::parse(&manifest)
+                .unwrap()
+                .register(Arc::new(executor), Arc::new(AtomicBool::new(true)))
+                .next()
+                .unwrap();
+            let port = registration.port();
+            let call = structured_call(&port.describe(), r#"{"query":"x","limits":[]}"#).unwrap();
+            let context = ToolContext::new(
+                4096,
+                Duration::from_secs(3),
+                false,
+                ApprovedScope::new("tool:plugin_fixture_json").unwrap(),
+            )
+            .unwrap();
+            (
+                port.approval_preview(&call).unwrap().unwrap(),
+                port.execute(&call, &context),
+            )
+        };
+        let executor = || {
+            SandboxedExecutor::with_root(&workspace.0)
+                .unwrap()
+                .with_network_access(false)
+        };
+        let (_, denied) = invoke(executor());
+        assert_eq!(denied.status(), ExecutionStatus::Failed);
+        let deps = deps.canonicalize().unwrap();
+        let (preview, allowed) = invoke(executor().with_plugin_read_directory(&deps).unwrap());
+        assert_eq!(
+            serde_json::from_str::<Value>(&preview).unwrap()["read_only_directory"],
+            deps.to_str().unwrap()
+        );
+        assert_eq!(
+            allowed.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            allowed.content()
+        );
+        assert!(
+            allowed.content().contains("runtime-marker")
+                && !allowed.content().contains("other-marker")
+        );
+        assert_eq!(std::fs::read_to_string(runtime).unwrap(), "runtime-marker");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(target_os = "macos")]

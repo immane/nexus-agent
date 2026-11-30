@@ -50,6 +50,7 @@ pub struct SandboxedExecutor {
     development: Option<nexus_permissions::DirectoryPolicy>,
     path: std::ffi::OsString,
     network_access: bool,
+    plugin_read_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -100,8 +101,63 @@ impl SandboxedExecutor {
             spec,
             development: None,
             network_access: true,
+            plugin_read_dir: None,
             path: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".into(),
         })
+    }
+
+    /// Resolve an operator-selected macOS plugin dependency directory.
+    pub fn plugin_read_directory(path: &Path) -> Result<PathBuf, nexus_core::AgentError> {
+        let invalid = || {
+            error(
+                ErrorCategory::InvalidInput,
+                "invalid plugin read-only directory",
+            )
+        };
+        if !cfg!(target_os = "macos") || !path.is_absolute() {
+            return Err(invalid());
+        }
+        let path = path.canonicalize().map_err(|_| invalid())?;
+        let home = std::env::var_os("HOME")
+            .and_then(|home| PathBuf::from(home).canonicalize().ok())
+            .ok_or_else(invalid)?;
+        let policy = nexus_permissions::DirectoryPolicy::new(&home).map_err(|_| invalid())?;
+        let overlaps = |other: &Path| other.starts_with(&path) || path.starts_with(other);
+        if path.components().count() < 3
+            || !path.is_dir()
+            || home.starts_with(&path)
+            || overlaps(&home.join(".config"))
+            || overlaps(&home.join("Library/Application Support/Nexus Agent"))
+            || overlaps(&home.join("Library/Application Support/Google/Chrome"))
+            || policy.protected().iter().any(|other| overlaps(other))
+            || path.to_str().is_none_or(|text| {
+                text.len() > 1024 || text.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(path)
+    }
+
+    /// Bind the stored, canonical grant to this plugin-only executor.
+    pub fn with_plugin_read_directory(
+        mut self,
+        path: &Path,
+    ) -> Result<Self, nexus_core::AgentError> {
+        if Self::plugin_read_directory(path)? != path {
+            return Err(error(
+                ErrorCategory::InvalidInput,
+                "plugin read-only directory has changed",
+            ));
+        }
+        self.plugin_read_dir = Some(path.to_owned());
+        Ok(self)
+    }
+
+    pub(crate) fn plugin_read_grant(&self) -> Option<&Path> {
+        self.plugin_read_dir.as_deref()
     }
 
     /// Development execution keeps the host PATH but never inherits secrets.
@@ -137,7 +193,7 @@ impl SandboxedExecutor {
                     return Err(SandboxFailure::ProbeFailed);
                 };
                 let mut probe_slot = Some(probe_slot);
-                let mut probe = self.command(&["/usr/bin/true"], None);
+                let mut probe = self.command(&["/usr/bin/true"], None, None);
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::CommandExt;
@@ -272,7 +328,9 @@ impl SandboxedExecutor {
             }
             None
         };
-        self.run_argv(&strings, write_dir.as_deref(), None, context, || true)
+        self.run_argv(&strings, write_dir.as_deref(), None, false, context, || {
+            true
+        })
     }
 
     fn run_argv(
@@ -280,9 +338,15 @@ impl SandboxedExecutor {
         argv: &[&str],
         write_dir: Option<&Path>,
         input: Option<&[u8]>,
+        plugin: bool,
         context: &ToolContext,
         enabled: impl FnOnce() -> bool,
     ) -> Result<(String, bool), Failure> {
+        if let Some(path) = &self.plugin_read_dir
+            && (!plugin || path.canonicalize().as_deref().ok() != Some(path) || !path.is_dir())
+        {
+            return Err(Failure::Permission);
+        }
         self.probe().map_err(Failure::Unavailable)?;
         context.check_active().map_err(|_| {
             if context.is_cancelled() {
@@ -291,13 +355,43 @@ impl SandboxedExecutor {
                 Failure::TimedOut
             }
         })?;
-        let mut command = self.command(argv, write_dir);
+        // Keep ownership through the process/pipe cleanup on every exit path.
+        #[cfg(target_os = "macos")]
+        let scratch = plugin
+            .then(PluginScratch::new)
+            .transpose()
+            .map_err(|_| Failure::Scratch)?;
+        #[cfg(target_os = "macos")]
+        let temp = scratch.as_ref().map(|scratch| scratch.0.as_path());
+        #[cfg(target_os = "linux")]
+        let temp = plugin.then(|| {
+            Path::new(if self.root.starts_with("/tmp") {
+                "/run/nexus-plugin-tmp"
+            } else {
+                "/tmp"
+            })
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let temp = {
+            let _ = plugin;
+            None
+        };
+        let mut command = self.command(argv, write_dir, temp);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
         self.configure_environment(&mut command);
+        if let Some(temp) = temp {
+            command.env("TMPDIR", temp);
+            // Programs expect a writable home for per-user caches and profiles.
+            // Give each invocation a private one instead of the host home.
+            let home = temp.join("home");
+            // Best effort: the sandbox itself also permits creating it.
+            let _ = std::fs::create_dir_all(&home);
+            command.env("HOME", home);
+        }
         command
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -497,7 +591,7 @@ impl SandboxedExecutor {
         }
     }
 
-    fn command(&self, argv: &[&str], write_dir: Option<&Path>) -> Command {
+    fn command(&self, argv: &[&str], write_dir: Option<&Path>, temp: Option<&Path>) -> Command {
         match &self.backend {
             #[cfg(target_os = "macos")]
             Backend::MacOs(sandbox) => {
@@ -512,6 +606,48 @@ impl SandboxedExecutor {
                     // Its metadata is sufficient; do not grant the subtree.
                     profile.push_str("(allow network-outbound)\n(allow system-socket)\n(allow file-read-metadata (literal \"/var\"))\n");
                     profile.push_str("(allow file-read* (subpath \"/private/etc/ssl\"))\n(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (literal \"/private/var/run/resolv.conf\") (literal \"/private/etc/services\") (literal \"/private/etc/protocols\") (literal \"/private/var/select/sh\"))\n");
+                }
+                if let Some(temp) = temp {
+                    use std::fmt::Write as _;
+                    for parent in temp.ancestors().skip(1) {
+                        writeln!(
+                            profile,
+                            "(allow file-read-metadata (literal \"{}\"))",
+                            sbpl_quote(parent.to_str().expect("canonical UTF-8 scratch path"))
+                        )
+                        .unwrap();
+                    }
+                    writeln!(
+                        profile,
+                        "(allow file-read* file-write* (subpath \"{}\"))",
+                        sbpl_quote(temp.to_str().expect("canonical UTF-8 scratch path"))
+                    )
+                    .unwrap();
+                    // A private filesystem socket is local IPC, not permission
+                    // to bind TCP ports or access other services' sockets.
+                    writeln!(
+                        profile,
+                        "(allow network-bind (local unix-socket (subpath \"{}\")))",
+                        sbpl_quote(temp.to_str().expect("canonical UTF-8 scratch path"))
+                    )
+                    .unwrap();
+                    if let Some(dir) = &self.plugin_read_dir {
+                        for parent in dir.ancestors().skip(1) {
+                            writeln!(
+                                profile,
+                                "(allow file-read-metadata (literal \"{}\"))",
+                                sbpl_quote(parent.to_str().expect("canonical UTF-8 grant path"))
+                            )
+                            .unwrap();
+                        }
+                        let path = sbpl_quote(dir.to_str().expect("canonical UTF-8 grant path"));
+                        writeln!(profile,
+                            "(allow file-read* (subpath \"{path}\"))\n(deny file-write* (subpath \"{path}\"))").unwrap();
+                        // Native runtimes register private Mach rendezvous
+                        // services. This grant is user-authorized per plugin and
+                        // does not relax filesystem or network authority.
+                        profile.push_str("(allow mach-register)\n");
+                    }
                 }
                 let mut command = Command::new(sandbox);
                 command.arg("-p").arg(profile).arg("--").args(argv);
@@ -559,6 +695,9 @@ impl SandboxedExecutor {
                         command.arg("--bind").arg(path).arg(path);
                     }
                 }
+                if let Some(temp) = temp {
+                    command.arg("--tmpfs").arg(temp);
+                }
                 let mut parents: Vec<_> = self.root.ancestors().collect();
                 parents.reverse();
                 for parent in parents
@@ -594,6 +733,52 @@ impl SandboxedExecutor {
                 command
             }
             Backend::Unavailable(_) => unreachable!("unavailable sandboxes never build commands"),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct PluginScratch(pub(crate) PathBuf);
+
+#[cfg(target_os = "macos")]
+impl PluginScratch {
+    pub(crate) fn new() -> IoResult<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // Keep Unix-domain socket paths short; /private/tmp is the canonical
+        // macOS point for process scratch. The directory itself remains 0700
+        // and is never shared with other invocations.
+        let base = std::fs::canonicalize("/private/tmp")
+            .or_else(|_| std::fs::canonicalize(std::env::temp_dir()))?;
+        if base.to_str().is_none() {
+            return Err(std::io::Error::other("plugin temp directory is not UTF-8"));
+        }
+        for _ in 0..32 {
+            let path = base.join(format!(
+                "nexus-plugin-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::other(
+            "cannot allocate a unique plugin temp directory",
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PluginScratch {
+    fn drop(&mut self) {
+        // Never follow links planted by the plugin while cleaning the tree.
+        if let Err(error) = std::fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("nexus-tools: failed to clean plugin temporary directory");
         }
     }
 }
@@ -841,6 +1026,8 @@ enum Failure {
     Unavailable(SandboxFailure),
     Invalid,
     Spawn,
+    #[cfg(target_os = "macos")]
+    Scratch,
     Wait,
     Output,
     Input,
@@ -872,7 +1059,7 @@ impl SandboxedExecutor {
         debug_assert!(self.development.is_none());
         Self::outcome(
             if enabled() {
-                self.run_argv(argv, None, input, context, enabled)
+                self.run_argv(argv, None, input, true, context, enabled)
             } else {
                 Err(Failure::Disabled)
             },
@@ -945,6 +1132,14 @@ impl SandboxedExecutor {
                 "sandboxed command could not start".to_owned(),
                 false,
             ),
+            #[cfg(target_os = "macos")]
+            Err(Failure::Scratch) => (
+                ExecutionStatus::Failed,
+                EffectState::NotStarted,
+                Evidence::HostObserved,
+                "plugin temporary directory could not be created".to_owned(),
+                false,
+            ),
             Err(Failure::Input) => (
                 ExecutionStatus::Failed,
                 EffectState::Unknown,
@@ -987,6 +1182,85 @@ mod tests {
 
     static TEST_ROOTS: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn plugin_read_grant_is_read_only_and_enables_private_mach_registration() {
+        let base = std::env::temp_dir().join(format!(
+            "nexus-plugin-grant-profile-{}-{}",
+            std::process::id(),
+            TEST_ROOTS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let root = base.join("root");
+        let dependency = base.join("runtime");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&dependency).unwrap();
+        let dependency = dependency.canonicalize().unwrap();
+        assert!(
+            SandboxedExecutor::plugin_read_directory(std::path::Path::new("/Applications"))
+                .is_err()
+        );
+        let executor = SandboxedExecutor::with_root(&root)
+            .unwrap()
+            .with_plugin_read_directory(&dependency)
+            .unwrap();
+        let scratch = std::path::Path::new("/private/tmp/private-plugin-scratch");
+        let command = executor.command(&["/usr/bin/true"], None, Some(scratch));
+        let profile = command.get_args().nth(1).unwrap().to_str().unwrap();
+        let dependency = super::sbpl_quote(dependency.to_str().unwrap());
+        assert!(profile.contains(&format!("(allow file-read* (subpath \"{dependency}\"))")));
+        assert!(profile.contains(&format!("(deny file-write* (subpath \"{dependency}\"))")));
+        assert!(profile.contains("(allow mach-register)"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn plugin_private_socket_rule_is_path_scoped_even_offline() {
+        use std::path::Path;
+        let mut executor = SandboxedExecutor::with_root(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .unwrap()
+            .with_network_access(false);
+        executor.backend = super::Backend::MacOs("/usr/bin/sandbox-exec".into());
+        let scratch = Path::new("/private/tmp/private-plugin-scratch");
+        let command = executor.command(&["/usr/bin/true"], None, Some(scratch));
+        let profile = command.get_args().nth(1).unwrap().to_str().unwrap();
+        assert!(profile.contains("(allow network-bind (local unix-socket (subpath \"/private/tmp/private-plugin-scratch\")))"));
+        assert!(profile.contains(
+            "(allow file-read* file-write* (subpath \"/private/tmp/private-plugin-scratch\"))"
+        ));
+        assert!(!profile.contains("(allow mach-register)"));
+        assert!(!profile.contains("(allow network-outbound)"));
+        let command = executor.command(&["/usr/bin/true"], None, None);
+        assert!(
+            !command
+                .get_args()
+                .nth(1)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("network-bind")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_resolver_metadata_is_granted_only_when_network_is_enabled() {
+        for enabled in [false, true] {
+            let mut executor =
+                SandboxedExecutor::with_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+                    .unwrap()
+                    .with_network_access(enabled);
+            executor.backend = super::Backend::MacOs("/usr/bin/sandbox-exec".into());
+            let command = executor.command(&["/usr/bin/true"], None, None);
+            let profile = command.get_args().nth(1).unwrap().to_str().unwrap();
+            assert_eq!(
+                profile.contains("(allow file-read-metadata (literal \"/var\"))"),
+                enabled
+            );
+            assert!(!profile.contains("(allow file-read* (subpath \"/var\"))"));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn network_selection_only_changes_network_namespace_sharing() {
@@ -998,7 +1272,7 @@ mod tests {
                 .with_network_access(enabled);
             // Command construction can be tested without a provisioned bwrap.
             executor.backend = super::Backend::Linux("/usr/bin/bwrap".into());
-            let command = executor.command(&["/usr/bin/true"], None);
+            let command = executor.command(&["/usr/bin/true"], None, None);
             let args: Vec<_> = command
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -1021,23 +1295,25 @@ mod tests {
         std::fs::remove_dir(root).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
     #[test]
-    fn macos_resolver_metadata_is_granted_only_when_network_is_enabled() {
-        for enabled in [false, true] {
-            let mut executor =
-                SandboxedExecutor::with_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
-                    .unwrap()
-                    .with_network_access(enabled);
-            executor.backend = super::Backend::MacOs("/usr/bin/sandbox-exec".into());
-            let command = executor.command(&["/usr/bin/true"], None);
-            let profile = command.get_args().nth(1).unwrap().to_str().unwrap();
-            assert_eq!(
-                profile.contains("(allow file-read-metadata (literal \"/var\"))"),
-                enabled
-            );
-            assert!(!profile.contains("(allow file-read* (subpath \"/var\"))"));
-        }
+    fn plugin_scratch_uses_a_private_mount_without_replacing_the_project() {
+        let root = std::env::temp_dir().join(format!("nexus-plugin-mount-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut executor = SandboxedExecutor::with_root(&root).unwrap();
+        executor.backend = super::Backend::Linux("/usr/bin/bwrap".into());
+        let scratch = std::path::Path::new("/run/nexus-plugin-tmp");
+        let command = executor.command(&["/usr/bin/true"], None, Some(scratch));
+        let args: Vec<_> = command.get_args().collect();
+        assert!(
+            args.windows(2)
+                .any(|a| a[0] == "--tmpfs" && a[1] == scratch.as_os_str())
+        );
+        assert!(
+            args.windows(3)
+                .any(|a| a[0] == "--bind" && a[1] == root.as_os_str() && a[2] == root.as_os_str())
+        );
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]
