@@ -467,16 +467,42 @@ fn integer_schema_accepts_whole_numbers_and_enforces_numeric_bounds() {
     let schema =
         r#"{"type":"object","properties":{"v":{"type":"integer","minimum":-2,"maximum":3}}}"#;
     let compiled = compile(schema);
-    for args in [r#"{"v":-2}"#, r#"{"v":0}"#, r#"{"v":1.0}"#, r#"{"v":3}"#] {
-        compiled
-            .validate(args, MAX_ARGS_BYTES)
-            .expect("bounded integer");
+    for (args, expected) in [
+        (r#"{"v":-2}"#, r#"{"v":-2}"#),
+        (r#"{"v":-0.0}"#, r#"{"v":0}"#),
+        (r#"{"v":1.0}"#, r#"{"v":1}"#),
+        (r#"{"v":3e0}"#, r#"{"v":3}"#),
+    ] {
+        assert_eq!(
+            compiled.validate(args, MAX_ARGS_BYTES).unwrap().as_str(),
+            expected
+        );
     }
     for args in [r#"{"v":1.5}"#, r#"{"v":"1"}"#] {
         assert_invalid(&validate_error(schema, args), "type");
     }
     assert_invalid(&validate_error(schema, r#"{"v":-3}"#), "minimum");
     assert_invalid(&validate_error(schema, r#"{"v":4}"#), "maximum");
+}
+
+#[test]
+fn integer_wire_range_preserves_exact_integer_literals_and_rejects_overflow() {
+    let schema = r#"{"type":"object","properties":{"v":{"type":"integer"}}}"#;
+    for args in [
+        r#"{"v":18446744073709551615}"#,
+        r#"{"v":-9223372036854775808}"#,
+    ] {
+        assert_eq!(
+            compile(schema)
+                .validate(args, MAX_ARGS_BYTES)
+                .unwrap()
+                .as_str(),
+            args
+        );
+    }
+    for args in [r#"{"v":18446744073709551616}"#, r#"{"v":-1e20}"#] {
+        assert_invalid(&validate_error(schema, args), "supported range");
+    }
 }
 
 #[test]
