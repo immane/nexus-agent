@@ -178,6 +178,8 @@ implicit fallback that silently ignores the setting.
 
 On macOS, add the narrowly required outgoing network permissions to strict and
 development profiles when enabled, including the platform DNS mechanism.
+The Darwin resolver also needs metadata access to the `/var` symlink itself.
+This is an exact metadata permission, not read access to the `/var` subtree.
 Disabled profiles retain the existing denial. Probe initialization with the same
 filesystem/environment policy used for execution. Do not contact a public host
 in the startup probe; functional connectivity tests use local fixtures.

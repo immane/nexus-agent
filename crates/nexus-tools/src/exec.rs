@@ -508,7 +508,9 @@ impl SandboxedExecutor {
                 if self.network_access {
                     // DNS uses the system resolver service; filesystem authority
                     // remains defined by the selected profile above.
-                    profile.push_str("(allow network-outbound)\n(allow system-socket)\n");
+                    // The Darwin resolver inspects the /var symlink itself.
+                    // Its metadata is sufficient; do not grant the subtree.
+                    profile.push_str("(allow network-outbound)\n(allow system-socket)\n(allow file-read-metadata (literal \"/var\"))\n");
                     profile.push_str("(allow file-read* (subpath \"/private/etc/ssl\"))\n(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (literal \"/private/var/run/resolv.conf\") (literal \"/private/etc/services\") (literal \"/private/etc/protocols\") (literal \"/private/var/select/sh\"))\n");
                 }
                 let mut command = Command::new(sandbox);
@@ -1017,6 +1019,25 @@ mod tests {
             );
         }
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_resolver_metadata_is_granted_only_when_network_is_enabled() {
+        for enabled in [false, true] {
+            let mut executor =
+                SandboxedExecutor::with_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+                    .unwrap()
+                    .with_network_access(enabled);
+            executor.backend = super::Backend::MacOs("/usr/bin/sandbox-exec".into());
+            let command = executor.command(&["/usr/bin/true"], None);
+            let profile = command.get_args().nth(1).unwrap().to_str().unwrap();
+            assert_eq!(
+                profile.contains("(allow file-read-metadata (literal \"/var\"))"),
+                enabled
+            );
+            assert!(!profile.contains("(allow file-read* (subpath \"/var\"))"));
+        }
     }
 
     #[test]
