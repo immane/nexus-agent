@@ -2060,7 +2060,7 @@ function renderHistoricalAssistant(text) {
   const article = node('article', 'message assistant');
   if (continuesAssistantReply()) article.dataset.continued = 'true';
   const head = node('div', 'message-head');
-  head.append(node('span', '', 'nxa'));
+  head.append(node('span', 'message-author', 'NXA'));
   const body = node('div', 'message-body');
   const prose = node('div', 'prose');
   renderMarkdown(prose, text, state.session);
@@ -2814,7 +2814,7 @@ function appendUserMessage(text, status = null) {
   flushText();
   const article = node('article', 'message user');
   const head = node('div', 'message-head');
-  head.append(node('span', '', 'YOU'));
+  head.append(node('span', 'message-author', 'YOU'));
   if (status) head.append(status);
   const body = node('div', 'message-body', text);
   article.append(head, body);
@@ -4378,7 +4378,7 @@ function appendAssistantText(detail) {
     if (continuesAssistantReply()) article.dataset.continued = 'true';
     article.dataset.streaming = 'true';
     const head = node('div', 'message-head');
-    head.append(node('span', '', 'nxa'));
+    head.append(node('span', 'message-author', 'NXA'));
     const body = node('div', 'message-body');
     const prose = node('div', 'prose plain-text');
     const textNode = document.createTextNode('');

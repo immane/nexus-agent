@@ -1354,6 +1354,10 @@ kbd,
   letter-spacing: 0.11em;
 }
 
+.message-author {
+  visibility: hidden;
+}
+
 .message.user {
   align-items: flex-end;
 }
