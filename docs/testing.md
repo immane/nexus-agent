@@ -138,6 +138,10 @@ Editor regressions cover separate list/create/edit states, unsaved draft protect
 duplicate-ID refusal, cross-editor save locking, failure preservation, and deletion
 dependency hints. Palette tests cover the radio-card inventory, restored selection,
 immediate application/persistence, system fallback, and unavailable browser storage.
+Connection-liveness tests use an injected clock and fake HTTP responses to cover the
+two-failure threshold, the quiet single failure, recovery that reloads saved
+sessions, a foreground-run snapshot check, timeout abort, and pausing while the
+page is hidden or unloaded. They do not run a live server.
 The opt-in live context-endurance regression starts a real server using the default
 configured provider, grows a saved session past the local 1 MiB byte budget,
 restarts the server, and resumes the same session:
@@ -173,6 +177,15 @@ unavailable desktop tools. Node tests cover read-only folder selection, optional
 names, preserved custom names/drafts, stale replies and overlapping-submit guards.
 Picker tests use injected results and local subprocess fixtures, not interactive
 desktop dialogs; the actual macOS/Linux desktop integration needs manual checking.
+
+To check macOS first-click behavior, leave the nxa workspace visible and make
+another app active. Without first clicking the title bar, click a session, the
+Settings button, a menu trigger, or the composer. Switch away again before each
+check. The first click should activate nxa and perform the action once (or put
+the caret in the composer). Verify that the title bar still drags the window
+and that actions with confirmation still prompt. Browser and Node tests do not
+exercise this native window activation path.
+
 `nxa-openai`'s `runtime_keeps_wire_prefix_stable_as_occupancy_and_calibration_change`
 regression captures loopback HTTP requests from the real runtime and adapter,
 with a known window and usage-driven estimator calibration, rather than using

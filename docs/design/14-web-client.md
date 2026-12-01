@@ -149,15 +149,27 @@ system random source is unavailable. IDs remain opaque and are not credentials;
 legacy counter-based IDs remain valid inputs.
 
 `POST /sessions` is called lazily on the first send. The provider/model choice
-is fixed at session creation, matching the server contract. The page remembers
-the current session id in browser storage and asks `POST /sessions/{id}/restore`
-to reopen it after a reload. Server idle cleanup can later remove the ephemeral
-runtime. If an idle conversation's next prompt is explicitly rejected because
-the runtime no longer exists, Web restores the same saved session and retries
-the prompt once with the same submission ID. If it cannot restore the session,
+is bound to the runtime. The page remembers the current session id in browser
+storage and reopens saved history after a reload. Server idle cleanup can later
+remove the ephemeral runtime. If an idle conversation's next prompt is
+explicitly rejected because the runtime no longer exists, Web restores the same
+saved session and retries the prompt once with the same submission ID. If it cannot restore the session,
 the draft stays in the composer. A network failure does not trigger a retry.
-Reloading or closing the page does not cancel an active run, and an
-active run is not reattached merely by restoring its saved history.
+Reloading or closing the page does not cancel an active run. Reading durable
+history never starts or reattaches a run; the Web client checks for a live run
+after the background runtime restore.
+
+While the window stays open, different sessions can run concurrently. Switching
+conversations keeps each active session's event stream and queue follow-up
+separate from the visible chat. The sidebar indicates background runs and
+pending approvals; reopening the session shows its progress and exact approval
+controls. If a background transcript reaches its in-memory limit, the client
+marks it incomplete but keeps reading approvals and run outcomes. Queue
+tracking resumes when the tab becomes visible again or the session is reopened.
+Sending additional prompts to the same session still queues them.
+Cancelling a run affects only its own session. Different sessions can still
+share the same working directory; parallel changes to the same files are not
+isolated by the conversation switch.
 
 When the server starts with `--session-store DIRECTORY`, the sidebar lists saved
 sessions from `GET /sessions`, reads bounded pages from
@@ -165,11 +177,17 @@ sessions from `GET /sessions`, reads bounded pages from
 delete a saved session with `DELETE /sessions/{id}`. This also closes an open
 runtime if it is idle; a run or attached event stream returns `409` without
 deleting history. Titles come from the first saved user item. The Web client
-initially shows up to 500 saved records in chronological order, anchored at the
-latest message. For longer sessions it reserves the latest 100 records for full
-detail and prioritizes user messages, assistant replies, edits and writes in the
-older portion. Earlier tool details can be loaded in pages without changing
-the saved records or model context. Filesystem effects and old
+shows the latest page (up to 100 records) without waiting for model setup.
+Scrolling near the top loads one earlier page at a time while keeping the
+reading position. The **Load earlier history** button also works when there is
+no scrollable content.
+
+The client calls `POST /sessions/{id}/restore` quietly after a brief pause on
+the selected session. Each window runs at most one background restore at a time
+and only the most recently selected view can queue the next one. If the runtime
+is not ready, sending shows a status or retry action and keeps the draft; it
+does not submit automatically. A failed model restore does not prevent reading
+history. Filesystem effects and old
 approval grants are never replayed. The provider/model/project binding is kept
 in browser storage because the session checkpoint format does not carry Web
 bindings; a different browser must select valid bindings before restoring.
@@ -189,6 +207,14 @@ is also persisted. Same-origin scripts can read the saved token; use only a
 trusted browser profile. Different hostnames, ports, profiles, or isolated app
 storage may require connecting once again.
 
+While connected, the page checks `GET /health` every five seconds and again when
+the window gains focus or the tab becomes visible. Two consecutive failures mark
+the top-bar status as **Server unreachable**; the token, saved-session list, and
+conversation stay in place, and an explicit **Retry now** action is offered. A
+successful check restores the status, reloads the saved-session list, and asks
+the foreground run for its snapshot again. `/health` does not authenticate, so a
+rotated token is still detected by the next authenticated request's `401`.
+
 The server permits one SSE subscriber per session. A second tab or client that
 attaches while another is streaming receives `409`; the UI shows that conflict
 and does not treat it as a run failure. Disconnecting an SSE read does not cancel
@@ -205,10 +231,11 @@ Markdown markers such as `**`, backticks, headings, and link syntax, but keep
 single `*`/`_` characters.
 
 The sidebar follows a flat thread-list layout: a New session row, then projects
-as folder rows with their sessions indented as single-line titles. The current
-session has a filled row, a running session shows a spinner, and a saved
-session whose runtime is still loaded on the server shows a small dot; model and status text stay in the
-row tooltip and accessible name. Add and delete actions appear on hover or focus.
+as folder rows with their sessions indented as single-line titles. Selecting a
+session highlights its row without moving it. A running session shows a spinner,
+and a saved session whose runtime is still loaded on the server shows a small dot.
+Model and status text stay in the row tooltip and accessible name. Add and delete
+actions appear on hover or focus.
 Without projects, sessions are listed directly under a Sessions label. Rows show
 no timestamps because `GET /sessions` does not report one. **Settings** is the
 last row of the sidebar; with the sidebar collapsed it is reached by expanding

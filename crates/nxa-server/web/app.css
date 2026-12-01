@@ -923,8 +923,7 @@ body[data-sidebar="closed"] .sidebar {
   background: var(--sidebar-hover);
 }
 
-.tree-session[data-state="current"],
-.tree-session[data-state="active"] {
+.tree-session[data-current="true"] {
   background: var(--sidebar-active);
 }
 
@@ -945,8 +944,7 @@ body[data-sidebar="closed"] .sidebar {
   padding-left: 10px;
 }
 
-.tree-session[data-state="current"] .tree-session-open,
-.tree-session[data-state="active"] .tree-session-open {
+.tree-session[data-current="true"] .tree-session-open {
   color: var(--fg);
 }
 
@@ -990,6 +988,23 @@ body[data-sidebar="closed"] .sidebar {
   background: var(--line-strong);
 }
 
+.tree-session:is([data-state="approval"], [data-state="interrupted"], [data-state="completed"], [data-state="queued"]) .tree-session-open::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.tree-session:is([data-state="approval"], [data-state="interrupted"]) .tree-session-open::after {
+  background: var(--warning);
+}
+
+.tree-session[data-state="completed"][data-outcome="completed"] .tree-session-open::after {
+  background: var(--accent);
+}
+
 .tree-session-delete {
   flex: none;
   width: 24px;
@@ -1021,6 +1036,14 @@ body[data-sidebar="closed"] .sidebar {
   .tree-session-delete {
     opacity: 1;
   }
+}
+
+/* Disabled row actions should not appear when a run locks the sidebar. */
+.section-add:disabled,
+.tree-project-add:disabled,
+.tree-project-menu:disabled,
+.tree-session-delete:disabled {
+  visibility: hidden;
 }
 
 .tree-note {
@@ -1132,20 +1155,6 @@ body[data-sidebar="closed"] .sidebar {
 }
 
 main { position: relative; }
-
-.session-loading {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  color: var(--muted);
-}
-
-main[data-loading="true"] > .conversation,
-main[data-loading="true"] > .welcome { visibility: hidden; }
 
 .loading-spinner {
   width: 20px;
@@ -1352,6 +1361,10 @@ kbd,
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.11em;
+}
+
+.message-author {
+  visibility: hidden;
 }
 
 .message.user {

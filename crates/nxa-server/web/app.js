@@ -184,7 +184,6 @@ const dom = {
   teamworkInfo: document.querySelector('#teamwork-info'),
   teamworkHelp: document.querySelector('#teamwork-help'),
   main: document.querySelector('#main'),
-  sessionLoading: document.querySelector('#session-loading'),
   welcome: document.querySelector('#welcome'),
   welcomeContext: document.querySelector('#welcome-context'),
   welcomeConnect: document.querySelector('#welcome-connect'),
@@ -214,6 +213,8 @@ const state = {
   savedSessions: [],
   savedPersistence: false,
   historyLoading: false,
+  savedView: null,
+  savedRestore: null,
   session: null,
   sessionProvider: null,
   sessionModel: null,
@@ -228,10 +229,10 @@ const state = {
   askingAside: false,
   runTerminal: false,
   streaming: false,
-  streamController: null,
-  streamGeneration: 0,
-  reconnectTimer: 0,
-  retries: 0,
+  sessionStreams: new Map(),
+  parkedSessions: new Map(),
+  inboxFollowers: new Map(),
+  sessionViewGeneration: 0,
   lastSeq: null,
   assistantItems: new Map(),
   reasoningItems: new Map(),
@@ -252,6 +253,11 @@ const state = {
   sessionDelegationActive: null,
   pinned: true,
   connectGeneration: 0,
+  healthWatching: false,
+  healthTimer: 0,
+  healthFailures: 0,
+  healthChecking: false,
+  serverDown: false,
 };
 
 const pendingText = new Map();
@@ -483,12 +489,13 @@ function scrollToBottom() {
 
 function scrollToBottomSoon() {
   if (!state.pinned) return;
+  const session = state.session;
   scrollToBottom();
   requestAnimationFrame(() => {
-    if (state.pinned) scrollToBottom();
+    if (state.session === session && state.pinned) scrollToBottom();
   });
   setTimeout(() => {
-    if (state.pinned) scrollToBottom();
+    if (state.session === session && state.pinned) scrollToBottom();
   }, 120);
 }
 
@@ -610,7 +617,11 @@ async function api(path, options = {}) {
 }
 
 function markUnauthorized() {
+  stopConnectionWatch();
+  stopAllSessionStreams();
+  clearSavedView({ keepSelection: true });
   state.connected = false;
+  clearServerDown();
   state.savedPersistence = false;
   state.savedSessions = [];
   if (readSavedCredential() === state.credential) saveCredential('');
@@ -622,6 +633,103 @@ function markUnauthorized() {
   setRunStatus('Authentication required', 'error');
   renderSidebarTree();
   updateControls();
+}
+
+/* Connection health */
+
+// /health is unauthenticated, so this detects a stopped service but not a
+// rotated token; the next authenticated request still reports a 401.
+const HEALTH_INTERVAL_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 2_500;
+const HEALTH_FAILURES_TO_LOSE = 2;
+
+function stopConnectionWatch() {
+  state.healthWatching = false;
+  state.healthFailures = 0;
+  if (state.healthTimer) {
+    clearTimeout(state.healthTimer);
+    state.healthTimer = 0;
+  }
+}
+
+function startConnectionWatch() {
+  state.healthWatching = state.connected;
+  state.healthFailures = 0;
+  scheduleConnectionWatch();
+}
+
+function clearServerDown() {
+  if (!state.serverDown) return;
+  state.serverDown = false;
+  removeNotice('server-unreachable');
+}
+
+function scheduleConnectionWatch(delay = HEALTH_INTERVAL_MS) {
+  if (state.healthTimer) {
+    clearTimeout(state.healthTimer);
+    state.healthTimer = 0;
+  }
+  if (!state.healthWatching || !state.connected || document.hidden) return;
+  state.healthTimer = setTimeout(() => {
+    state.healthTimer = 0;
+    void checkServerHealth();
+  }, delay);
+}
+
+async function checkServerHealth() {
+  if (!state.healthWatching || state.healthChecking || state.connecting || !state.connected) return;
+  if (document.hidden) return;
+  const generation = state.connectGeneration;
+  const credential = state.credential;
+  state.healthChecking = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  let healthy = false;
+  try {
+    const health = await api('/health', { credential: '', signal: controller.signal });
+    healthy = health?.status === 'ok';
+  } catch {
+    healthy = false;
+  } finally {
+    clearTimeout(timeout);
+    state.healthChecking = false;
+  }
+  if (!state.healthWatching || generation !== state.connectGeneration
+      || credential !== state.credential) return;
+  if (healthy) {
+    state.healthFailures = 0;
+    await markServerReachable();
+  } else {
+    state.healthFailures += 1;
+    if (state.healthFailures >= HEALTH_FAILURES_TO_LOSE) markServerUnreachable();
+  }
+  scheduleConnectionWatch();
+}
+
+function markServerUnreachable() {
+  if (!state.serverDown) {
+    state.serverDown = true;
+    setConnectionStatus('Server unreachable', 'error');
+    dom.connectionDetail.textContent = 'The local nxa server is not responding. Waiting to reconnect…';
+    if (!state.active && !state.submitting) setRunStatus('Server unreachable', 'error');
+    updateControls();
+  }
+  addNotice(
+    'error',
+    'The local nxa server stopped responding. The page keeps checking and reconnects automatically.',
+    'server-unreachable',
+    { label: 'Retry now', run: () => checkServerHealth() },
+  );
+}
+
+async function markServerReachable() {
+  if (!state.serverDown) return;
+  clearServerDown();
+  setConnectionStatus('Connected', 'ok');
+  updateConnectionDetail();
+  updateControls();
+  await refreshSavedSessions();
+  if (state.active && !state.sessionStreams.has(state.session)) await resumeIfNeeded();
 }
 
 /* Configuration and model choices */
@@ -772,10 +880,9 @@ function plainTitle(text) {
 }
 
 function compareSessionEntries(left, right) {
-  if (left.current !== right.current) return left.current ? -1 : 1;
   const messages = (right.messages || 0) - (left.messages || 0);
   if (messages) return messages;
-  return String(left.title || '').localeCompare(String(right.title || ''));
+  return left.title.localeCompare(right.title) || left.session.localeCompare(right.session);
 }
 
 function buildSessionGroups() {
@@ -800,28 +907,12 @@ function buildSessionGroups() {
     path: '',
     sessions: [],
   };
-  const savedById = new Map();
+  const entries = new Map();
   for (const saved of state.savedSessions) {
-    if (saved && typeof saved.session === 'string') savedById.set(saved.session, saved);
-  }
-  const entries = [];
-  if (state.session) {
-    const saved = savedById.get(state.session);
-    savedById.delete(state.session);
-    entries.push({
-      session: state.session,
-      title: state.sessionTitle || saved?.title || 'New conversation',
-      messages: Number(saved?.messages) || 0,
-      active: state.active,
-      current: true,
-      saved: Boolean(saved),
-      project: enabled ? (state.sessionProjectId || '') : '',
-    });
-  }
-  for (const saved of savedById.values()) {
+    if (!saved || typeof saved.session !== 'string') continue;
     const meta = savedSessionMeta(saved.session) || {};
     const project = Object.hasOwn(saved, 'project') ? saved.project : state.embedded ? null : meta.project;
-    entries.push({
+    entries.set(saved.session, {
       session: saved.session,
       title: plainTitle(saved.title || (typeof meta.title === 'string' ? meta.title : '')) || 'Saved session',
       messages: Number(saved.messages) || 0,
@@ -831,7 +922,30 @@ function buildSessionGroups() {
       project: enabled && typeof project === 'string' ? project : '',
     });
   }
-  for (const entry of entries) {
+  for (const [id, view] of state.parkedSessions || []) {
+    const found = entries.get(id);
+    const activity = view.activity;
+    if (found) Object.assign(found, { activity, outcome: view.outcome });
+    else entries.set(id, {
+      session: id, title: view.fields.sessionTitle || 'New conversation', messages: 0,
+      activity, outcome: view.outcome, active: false, current: false, saved: false,
+      project: enabled ? view.fields.sessionProjectId || '' : '',
+    });
+  }
+  if (state.session) {
+    const listed = entries.get(state.session);
+    entries.set(state.session, {
+      session: state.session,
+      // Keep the sort title stable; the row can display the current view's title.
+      title: listed?.title || state.sessionTitle || 'New conversation',
+      messages: listed?.messages || 0,
+      active: state.active,
+      current: true,
+      saved: listed?.saved === true,
+      project: enabled ? (state.sessionProjectId || '') : '',
+    });
+  }
+  for (const entry of entries.values()) {
     const group = enabled ? byId.get(entry.project) : null;
     (group || unassigned).sessions.push(entry);
   }
@@ -843,36 +957,59 @@ function buildSessionGroups() {
 
 function sessionTreeMeta(entry) {
   if (entry.current) return `${describeModelLabel()} · ${currentSessionStateLabel()}`;
+  if (entry.activity === 'completed') return selectedOutcome(entry.outcome);
+  if (entry.activity) return { active: 'Running', approval: 'Awaiting approval',
+    interrupted: 'Check run status', queued: 'Queued' }[entry.activity];
   return `${entry.messages || 0} items · ${entry.active ? 'open' : 'saved'}`;
 }
 
-function appendSessionTreeItem(panel, entry, savedBusy) {
+function createSessionTreeItem(id) {
   const item = node('div', 'tree-session');
-  item.dataset.session = entry.session;
-  item.dataset.state = entry.current
-    ? state.active ? 'active' : 'current'
-    : entry.active ? 'open' : 'idle';
+  item.dataset.session = id;
   const open = node('button', 'tree-session-open');
   open.type = 'button';
-  open.disabled = savedBusy;
-  const meta = sessionTreeMeta(entry);
-  open.title = `${entry.title || 'Saved session'}\n${meta}`;
-  open.append(node('span', 'tree-session-title', entry.title || 'Saved session'));
-  // Rows stay single-line; the meta text remains available to assistive tech.
-  open.append(node('span', 'tree-session-meta', meta));
-  if (entry.current) open.setAttribute('aria-current', 'true');
-  open.addEventListener('click', () => void openSavedSession(entry.session));
+  open.append(node('span', 'tree-session-title'), node('span', 'tree-session-meta'));
+  open.addEventListener('click', () => void openSavedSession(id));
   item.append(open);
-  if (entry.saved) {
-    const remove = node('button', 'tree-session-delete', '×');
+  return item;
+}
+
+function updateSessionTreeLabel(open, title, meta) {
+  const [titleLabel, metaLabel] = open.children;
+  const tooltip = `${title}\n${meta}`;
+  if (open.title !== tooltip) open.title = tooltip;
+  if (titleLabel.textContent !== title) titleLabel.textContent = title;
+  if (metaLabel.textContent !== meta) metaLabel.textContent = meta;
+}
+
+function updateSessionTreeItem(item, entry, savedBusy) {
+  if (entry.current) item.dataset.current = 'true';
+  else delete item.dataset.current;
+  if (entry.outcome) item.dataset.outcome = entry.outcome;
+  else delete item.dataset.outcome;
+  item.dataset.state = entry.current
+    ? state.active ? 'active' : 'current'
+    : entry.activity || (entry.active ? 'open' : 'idle');
+  const [open, oldRemove] = item.children;
+  open.disabled = savedBusy;
+  const title = (entry.current && state.sessionTitle) || entry.title;
+  updateSessionTreeLabel(open, title, sessionTreeMeta(entry));
+  if (entry.current) open.setAttribute('aria-current', 'true');
+  else open.removeAttribute('aria-current');
+  if (!entry.saved) {
+    oldRemove?.remove();
+    return;
+  }
+  const remove = oldRemove || node('button', 'tree-session-delete', '×');
+  if (!oldRemove) {
     remove.type = 'button';
+    remove.dataset.session = entry.session;
     remove.title = 'Delete saved session';
     remove.setAttribute('aria-label', 'Delete saved session');
-    remove.disabled = savedBusy;
     remove.addEventListener('click', () => void deleteSavedSession(entry.session));
     item.append(remove);
   }
-  panel.append(item);
+  remove.disabled = savedBusy || state.historyLoading || sessionDeleteLocked(entry.session);
 }
 
 function projectActionIcon(kind) {
@@ -1061,20 +1198,18 @@ function appendProjectMenu(row, project, index, disabled) {
   row.append(trigger, panel);
 }
 
-function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }) {
-  const expanded = !state.collapsedProjects.has(projectCollapseKey(group.id));
-  const panelId = `project-sessions-${index}`;
+function createProjectGroup(group) {
+  const key = encodeURIComponent(group.id);
+  const panelId = `project-sessions-${key}`;
   const section = node('section', 'tree-project');
   section.dataset.project = group.id;
+  section.dataset.label = group.label;
+  section.dataset.path = group.path;
+  section.dataset.embedded = String(Boolean(state.embedded));
   const row = node('div', 'tree-project-row');
-  const current = Boolean(state.session) && group.id === currentProject;
-  const selected = !state.session && group.id === (state.projectSelection?.id || '');
-  row.dataset.state = current ? 'current' : selected ? 'selected' : 'idle';
 
   const toggle = node('button', 'tree-project-toggle');
   toggle.type = 'button';
-  toggle.disabled = !state.connected || projectBusy;
-  toggle.setAttribute('aria-expanded', String(expanded));
   toggle.setAttribute('aria-controls', panelId);
   if (group.path) toggle.title = group.path;
   const folder = node('span', 'tree-folder');
@@ -1085,10 +1220,9 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
   row.append(toggle);
 
   if (group.id) {
-    appendProjectMenu(row, group, index, !state.connected || projectBusy);
+    appendProjectMenu(row, group, key, false);
     const add = node('button', 'tree-project-add');
     add.type = 'button';
-    add.disabled = !state.connected || projectBusy;
     add.title = `New session in ${group.label}`;
     add.setAttribute('aria-label', `New session in ${group.label}`);
     add.addEventListener('click', () => startSessionInProject(group.id));
@@ -1099,68 +1233,108 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
   panel.id = panelId;
   panel.setAttribute('role', 'group');
   panel.setAttribute('aria-label', `Sessions in ${group.label}`);
-  panel.hidden = !expanded;
-  if (!group.sessions.length) {
-    panel.append(node('p', 'tree-empty', 'No sessions yet.'));
-  } else {
-    for (const entry of group.sessions) appendSessionTreeItem(panel, entry, savedBusy);
-  }
   section.append(row, panel);
   return section;
 }
 
-function renderSidebarTree() {
-  if (openFallbackProjectMenu) hidePopoverIfOpen(openFallbackProjectMenu);
-  dom.sidebarTree.replaceChildren();
-  const projectsEnabled = Boolean(state.projects?.enabled);
-  dom.treeLabel.textContent = state.connected && !projectsEnabled ? 'Sessions' : 'Projects';
-  if (!state.connected) {
-    dom.sidebarTree.append(node('p', 'sidebar-empty', 'Connect to load projects.'));
-    return;
+// Unchanged buttons stay attached so a refresh cannot interrupt a click or
+// discard keyboard focus.
+function syncListChildren(parent, children) {
+  const wanted = new Set(children);
+  for (const child of [...parent.children]) {
+    if (!wanted.has(child)) child.remove();
   }
-  const { groups, unassigned, currentProject } = buildSessionGroups();
-  const visible = [...groups];
-  if (unassigned.sessions.length) visible.push(unassigned);
-
-  const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading;
-  const projectBusy = state.active || state.submitting || state.connecting || state.projectSaving;
-  if (projectsEnabled) {
-    visible.forEach((group, index) => {
-      dom.sidebarTree.append(renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }));
-    });
-  } else {
-    // Without projects there is only one group, so its header adds nothing.
-    const list = node('div', 'tree-sessions tree-flat');
-    list.setAttribute('role', 'group');
-    list.setAttribute('aria-label', 'Sessions');
-    for (const entry of unassigned.sessions) appendSessionTreeItem(list, entry, savedBusy);
-    if (unassigned.sessions.length) dom.sidebarTree.append(list);
-  }
-  if (!visible.length) {
-    dom.sidebarTree.append(node(
-      'p',
-      'sidebar-empty',
-      projectsEnabled ? 'No projects available.' : 'Sessions will appear here after you start one.',
-    ));
-  }
-  if (!state.savedPersistence) {
-    const note = node('p', 'tree-note', 'History is off. Start the server with ');
-    note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
-    dom.sidebarTree.append(note);
+  for (const [index, child] of children.entries()) {
+    const current = parent.children[index];
+    if (current !== child) parent.insertBefore(child, current || null);
   }
 }
 
+function renderSessionTreeList(panel, entries, savedBusy, showEmpty = false) {
+  const existing = new Map([...panel.children].map(item => [item.dataset.session, item]));
+  const items = entries.map(entry => {
+    const item = existing.get(entry.session) || createSessionTreeItem(entry.session);
+    updateSessionTreeItem(item, entry, savedBusy);
+    return item;
+  });
+  if (showEmpty && !items.length) items.push(existing.get(undefined) || node('p', 'tree-empty', 'No sessions yet.'));
+  syncListChildren(panel, items);
+}
+
+function renderProjectGroup(group, section, savedBusy, currentProject) {
+  if (!section || section.dataset.label !== group.label || section.dataset.path !== group.path
+    || section.dataset.embedded !== String(Boolean(state.embedded))) {
+    section = createProjectGroup(group);
+  }
+  const [row, panel] = section.children;
+  const [toggle] = row.children;
+  const expanded = !state.collapsedProjects.has(projectCollapseKey(group.id));
+  const current = Boolean(state.session) && group.id === currentProject;
+  const selected = !state.session && group.id === (state.projectSelection?.id || '');
+  row.dataset.state = current ? 'current' : selected ? 'selected' : 'idle';
+  toggle.setAttribute('aria-expanded', String(expanded));
+  panel.hidden = !expanded;
+  renderSessionTreeList(panel, group.sessions, savedBusy, true);
+  return section;
+}
+
+function renderSidebarTree() {
+  const projectsEnabled = Boolean(state.projects?.enabled);
+  dom.treeLabel.textContent = state.connected && !projectsEnabled ? 'Sessions' : 'Projects';
+  const previous = [...dom.sidebarTree.children];
+  const existing = new Map(previous.map(child => [child.dataset.project ?? child.className, child]));
+  const children = [];
+  if (!state.connected) {
+    children.push(node('p', 'sidebar-empty', 'Connect to load projects.'));
+  } else {
+    const { groups, unassigned, currentProject } = buildSessionGroups();
+    const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
+    if (projectsEnabled) {
+      if (unassigned.sessions.length) groups.push(unassigned);
+      for (const group of groups) {
+        children.push(renderProjectGroup(group, existing.get(group.id), savedBusy, currentProject));
+      }
+    } else if (unassigned.sessions.length) {
+      const list = existing.get('tree-sessions tree-flat') || node('div', 'tree-sessions tree-flat');
+      list.setAttribute('role', 'group');
+      list.setAttribute('aria-label', 'Sessions');
+      renderSessionTreeList(list, unassigned.sessions, savedBusy);
+      children.push(list);
+    }
+    if (!children.length) {
+      children.push(node('p', 'sidebar-empty',
+        projectsEnabled ? 'No projects available.' : 'Sessions will appear here after you start one.'));
+    }
+    if (!state.savedPersistence) {
+      let note = existing.get('tree-note');
+      if (!note) {
+        note = node('p', 'tree-note', 'History is off. Start the server with ');
+        note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
+      }
+      children.push(note);
+    }
+  }
+  if (openFallbackProjectMenu && (children.length !== previous.length
+    || children.some((child, index) => child !== previous[index]))) hidePopoverIfOpen(openFallbackProjectMenu);
+  syncListChildren(dom.sidebarTree, children);
+  updateSidebarProjectControls();
+}
+
 function updateSidebarProjectControls() {
-  const busy = state.active || state.submitting || state.connecting;
+  const switchLocked = sessionSwitchLocked();
+  const menuLocked = !state.connected || switchLocked || anyRunningSession() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-toggle')) {
-    button.disabled = !state.connected || busy;
+    button.disabled = !state.connected || state.connecting;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-add')) {
-    button.disabled = !state.connected || busy;
+    button.disabled = !state.connected || switchLocked;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-menu')) {
-    button.disabled = !state.connected || busy || Boolean(state.projectSaving);
-    if (button.disabled) hidePopoverIfOpen(document.getElementById(button.getAttribute('popovertarget')));
+    button.disabled = menuLocked;
+    if (button.disabled) {
+      const menu = document.getElementById(button.getAttribute('popovertarget'));
+      if (menu) hidePopoverIfOpen(menu);
+    }
   }
   dom.addProjectSidebar.disabled = !state.connected || !state.projects?.enabled;
   dom.addProjectSidebar.hidden = state.connected && !state.projects?.enabled;
@@ -1175,7 +1349,7 @@ function selectProjectChoice(id) {
 }
 
 function toggleProjectGroup(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting) return;
+  if (!state.connected || state.connecting) return;
   const key = projectCollapseKey(id);
   const collapsed = !state.collapsedProjects.has(key);
   if (collapsed) state.collapsedProjects.add(key);
@@ -1193,7 +1367,7 @@ function toggleProjectGroup(id) {
 }
 
 function startSessionInProject(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting) return;
+  if (!state.connected || sessionSwitchLocked()) return;
   const choice = state.projectChoices.find((entry) => entry.id === id);
   if (!choice) return;
   if (state.session) {
@@ -1776,7 +1950,7 @@ async function connect(candidate) {
     dom.connectionDetail.textContent = 'Expected exactly 64 hexadecimal characters.';
     return false;
   }
-  if (state.connecting) return false;
+  if (state.connecting || (state.connected && anyRunningSession())) return false;
 
   const generation = ++state.connectGeneration;
   const previous = { connected: state.connected, credential: state.credential };
@@ -1813,6 +1987,8 @@ async function connect(candidate) {
     dom.token.value = '';
     setConnectionStatus('Connected', 'ok');
     updateConnectionDetail();
+    clearServerDown();
+    startConnectionWatch();
     if (!saveCredential(candidate)) {
       dom.connectionDetail.textContent += ' Browser storage is unavailable; this connection will not be remembered.';
     }
@@ -1867,18 +2043,32 @@ async function connect(candidate) {
     clearTimeout(timeout);
     if (generation === state.connectGeneration) {
       state.connecting = false;
+      if (state.connected) {
+        if (!state.healthWatching) startConnectionWatch();
+      } else {
+        stopConnectionWatch();
+      }
       updateControls();
+      if (state.connected && state.savedView && !currentSavedView(state.savedView)) {
+        void openSavedSession(state.savedView.id);
+      }
     }
   }
 }
 
 function disconnect() {
-  if (state.active || state.submitting || state.connecting) return;
+  if (anyRunningSession() || state.submitting || state.connecting) return;
+  stopConnectionWatch();
+  stopAllSessionStreams();
+  state.parkedSessions.clear();
+  clearSavedView({ keepSelection: true });
   state.connectGeneration += 1;
   state.connected = false;
   state.credential = '';
+  state.serverDown = false;
   state.savedPersistence = false;
   state.savedSessions = [];
+  removeNotice('server-unreachable');
   const forgotten = saveCredential('');
   setConnectionStatus('Not connected', '');
   setRunStatus('Not connected', '');
@@ -1903,11 +2093,28 @@ function syncCurrentSessionTree() {
   for (const item of dom.sidebarTree.querySelectorAll('.tree-session')) {
     if (item.dataset.session !== state.session) continue;
     item.dataset.state = state.active ? 'active' : 'current';
-    const [title] = item.querySelectorAll('.tree-session-title');
-    if (title) title.textContent = state.sessionTitle || 'New conversation';
-    const [meta] = item.querySelectorAll('.tree-session-meta');
-    if (meta) meta.textContent = `${describeModelLabel()} · ${currentSessionStateLabel()}`;
+    const [open] = item.children;
+    updateSessionTreeLabel(open, state.sessionTitle || open.children[0].textContent,
+      `${describeModelLabel()} · ${currentSessionStateLabel()}`);
   }
+}
+
+function sessionSwitchLocked() {
+  return Boolean(state.submitting || state.connecting || state.inFlightUnknown
+    || state.cancelInFlight || state.deciding || state.askingAside);
+}
+
+function anyRunningSession() {
+  return state.active || [...(state.parkedSessions?.values() || [])]
+    .some(view => view.activity !== 'completed');
+}
+
+function sessionDeleteLocked(id) {
+  const parked = state.parkedSessions?.get(id);
+  return Boolean((id === state.session && (state.active || state.inFlightUnknown))
+    || state.inboxFollowers?.has(id)
+    || (parked && (parked.activity !== 'completed' || state.sessionStreams?.has(id) || parked.inbox?.items?.length))
+    || savedRestorePending(id));
 }
 
 function updateProjectTreeState() {
@@ -1948,6 +2155,7 @@ async function refreshSavedSessions() {
     state.savedPersistence = reply?.enabled === true;
     state.savedProjectBindings = reply?.project_bindings === true;
     state.savedSessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
+    trimCompletedSessionViews();
   } catch (error) {
     state.savedPersistence = false;
     state.savedProjectBindings = false;
@@ -1958,13 +2166,14 @@ async function refreshSavedSessions() {
 }
 
 async function deleteSavedSession(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting || state.historyLoading) return;
+  if (!state.connected || sessionSwitchLocked() || state.historyLoading || sessionDeleteLocked(id)) return;
   if (!window.confirm('Delete this saved session? This cannot be undone.')) return;
   try {
     await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
     const index = readSessionIndex();
     delete index[id];
     writeSessionIndex(index);
+    state.parkedSessions.delete(id);
     if (state.session === id) startNewSession({ force: true });
     await refreshSavedSessions();
   } catch (error) {
@@ -1973,82 +2182,90 @@ async function deleteSavedSession(id) {
   }
 }
 
-async function loadSessionHistory(id) {
-  const path = `/sessions/${encodeURIComponent(id)}/history`;
-  const history = await loadHistoryPreview(path);
-  let inbox = null;
-  try {
-    inbox = await api(`/sessions/${encodeURIComponent(id)}/inbox`);
-  } catch (error) {
-    if (error?.status !== 404) addNotice('warning', 'Could not recover queued prompts.', 'inbox-refresh');
-  }
-  if (state.session !== id) return;
-  renderPromptInbox(inbox);
-  const active = inbox?.recent?.find(item => item.run === inbox.active_run);
+async function loadSessionHistory(view) {
+  const history = await loadHistoryPreview(`${view.path}/history`, view.historyOptions);
+  if (!currentSavedView(view)) return;
   const section = node('div', 'saved-history');
   const content = node('div', 'saved-history');
-  const more = node('button', 'history-more', 'Load earlier history and tool details');
+  const more = node('button', 'history-more', 'Load earlier history');
   more.type = 'button';
-  section.append(more, content);
-  const visible = (records) => active ? records.filter(item => item.run !== active.run) : records;
-  renderHistory(visible(history.items), content);
   more.hidden = history.cursor <= 1;
-  dom.conversation.hidden = !content.childElementCount && more.hidden;
-  dom.conversation.replaceChildren(...(dom.conversation.hidden ? [] : [section]));
+  section.append(more, content);
+  Object.assign(view, { history, section, content, more });
+  renderSavedHistory(view);
+  if (content.childElementCount || !more.hidden) dom.conversation.prepend(section);
+  dom.conversation.hidden = !dom.conversation.childElementCount;
   dom.welcome.hidden = !dom.conversation.hidden;
   state.pinned = true;
   scrollToBottomSoon();
-  if (active) startDisplayingRun(active.run, active.input, inboxImageRetry(active));
-  more.addEventListener('click', async () => {
-    more.disabled = true;
-    try {
-      const page = await loadOlderHistory(path, history.cursor, 1, false);
-      if (state.session !== id || !section.isConnected) return;
-      const top = dom.main.getBoundingClientRect().top;
-      const anchor = [...content.children].find(element => element.getBoundingClientRect().bottom >= top);
-      const position = anchor?.getBoundingClientRect().top;
-      history.items = mergeHistoryItems(history.items, page.items);
-      history.cursor = page.cursor;
-      state.pinned = false;
-      renderHistory(visible(history.items), content);
-      more.hidden = history.cursor <= 1;
-      more.textContent = 'Load earlier history and tool details';
-      const replacement = anchor && [...content.children].find(element =>
-        element.dataset.historySequence === anchor.dataset.historySequence
-        || (element.dataset.historySequenceEnd
-          && Number(element.dataset.historySequence) <= Number(anchor.dataset.historySequence)
-          && Number(element.dataset.historySequenceEnd) >= Number(anchor.dataset.historySequence)));
-      if (replacement) dom.main.scrollTop += replacement.getBoundingClientRect().top - position;
-      updateJumpLatest();
-    } catch {
+  view.scrollTop = dom.main.scrollTop;
+  more.addEventListener('click', () => void loadEarlierSavedHistory(view));
+}
+
+function renderSavedHistory(view) {
+  const { content, history, recoveredRun } = view;
+  view.historyExcludesRun = recoveredRun?.run;
+  view.historyImagesReady = view.restoreState === 'ready';
+  renderHistory(recoveredRun ? history.items.filter(item => item.run !== recoveredRun.run) : history.items, content);
+}
+
+async function loadEarlierSavedHistory(view) {
+  if (!currentSavedView(view) || !view.section?.isConnected || view.more.disabled || view.history.cursor <= 1) return;
+  const { history, content, more } = view;
+  more.disabled = true;
+  view.olderFailed = false;
+  more.textContent = 'Loading earlier history…';
+  try {
+    const page = await loadHistoryPage(`${view.path}/history`, history.cursor, view.historyOptions);
+    if (!currentSavedView(view)) return;
+    const top = dom.main.getBoundingClientRect().top;
+    const anchor = [...content.children].find(element => element.getBoundingClientRect().bottom >= top);
+    const position = anchor?.getBoundingClientRect().top;
+    history.items = mergeHistoryItems(history.items, page.items);
+    history.cursor = page.cursor;
+    state.pinned = false;
+    renderSavedHistory(view);
+    more.hidden = history.cursor <= 1;
+    more.textContent = 'Load earlier history';
+    const replacement = anchor && [...content.children].find(element =>
+      element.dataset.historySequence === anchor.dataset.historySequence
+      || (element.dataset.historySequenceEnd
+        && Number(element.dataset.historySequence) <= Number(anchor.dataset.historySequence)
+        && Number(element.dataset.historySequenceEnd) >= Number(anchor.dataset.historySequence)));
+    if (replacement) dom.main.scrollTop += replacement.getBoundingClientRect().top - position;
+    view.scrollTop = dom.main.scrollTop;
+    updateJumpLatest();
+  } catch (error) {
+    if (!currentSavedView(view)) return;
+    if (error?.status === 401) markUnauthorized();
+    else {
+      view.olderFailed = true;
       more.textContent = 'Could not load earlier history. Retry';
-    } finally {
-      more.disabled = false;
     }
-  });
-}
-
-async function loadHistoryPreview(path) {
-  const latest = await api(`${path}?before=latest&limit=100`);
-  const condensed = latest.last_sequence > 500;
-  const older = await loadOlderHistory(path, latest.next_before, 4, condensed);
-  return {
-    items: mergeHistoryItems(older.items, latest.items),
-    cursor: condensed ? latest.next_before : older.cursor,
-  };
-}
-
-async function loadOlderHistory(path, cursor, pages, important) {
-  const items = [];
-  for (let i = 0; cursor > 1 && i < pages; i += 1) {
-    const reply = await api(`${path}?before=${cursor}&limit=100${important ? '&view=important' : ''}`);
-    if (!Number.isSafeInteger(reply.next_before) || reply.next_before < 1 || reply.next_before >= cursor) {
-      throw new Error('Invalid history pagination response.');
-    }
-    items.push(...reply.items);
-    cursor = reply.next_before;
+  } finally {
+    more.disabled = false;
   }
-  return { items, cursor };
+}
+
+function maybeLoadEarlierSavedHistory(scrollTop, upward = false) {
+  const view = state.savedView;
+  if (!view?.history) return;
+  const movedUp = upward || scrollTop < view.scrollTop;
+  view.scrollTop = scrollTop;
+  if (movedUp && scrollTop <= 120 && !view.olderFailed) void loadEarlierSavedHistory(view);
+}
+
+function loadHistoryPreview(path, options) {
+  return loadHistoryPage(path, 'latest', options);
+}
+
+async function loadHistoryPage(path, before, options) {
+  const reply = await api(`${path}?before=${before}&limit=100`, options);
+  if (!Array.isArray(reply?.items) || !Number.isSafeInteger(reply.next_before) || reply.next_before < 1
+    || (before !== 'latest' && reply.next_before >= before)) {
+    throw new Error('Invalid history pagination response.');
+  }
+  return { items: reply.items, cursor: reply.next_before };
 }
 
 function mergeHistoryItems(...pages) {
@@ -2060,7 +2277,7 @@ function renderHistoricalAssistant(text) {
   const article = node('article', 'message assistant');
   if (continuesAssistantReply()) article.dataset.continued = 'true';
   const head = node('div', 'message-head');
-  head.append(node('span', '', 'nxa'));
+  head.append(node('span', 'message-author', 'NXA'));
   const body = node('div', 'message-body');
   const prose = node('div', 'prose');
   renderMarkdown(prose, text, state.session);
@@ -2168,11 +2385,203 @@ function renderHistoryItems(items) {
   markUnfinishedTools();
 }
 
+function currentSavedView(view) {
+  return state.savedView === view && state.session === view.id && state.connected
+    && !view.historyController.signal.aborted && state.credential === view.credential;
+}
+
+function savedRestorePending(id) {
+  return Boolean(id && (state.savedRestore?.view.id === id
+    || (state.savedView?.id === id && state.savedView.restoreState === 'pending')));
+}
+
+function clearSavedView({ keepSelection = false } = {}) {
+  const view = state.savedView;
+  if (!keepSelection) state.savedView = null;
+  state.historyLoading = false;
+  if (view?.timer != null) clearTimeout(view.timer);
+  view?.historyController.abort();
+}
+
+function scheduleSavedRestore(view) {
+  view.restoreState = 'pending';
+  view.restoreError = null;
+  const job = state.savedRestore;
+  if (job?.view.id === view.id && job.view.generation === view.generation
+      && job.view.credential === view.credential && job.binding === JSON.stringify(view.body)) {
+    job.view = view;
+    return;
+  }
+  // Don't abort a restore POST: closing fetch would not stop server-side work.
+  // A single slot plus the current view bounds work during rapid switching.
+  view.timer = setTimeout(() => {
+    view.timer = null;
+    startSavedRestore();
+  }, 200);
+}
+
+function startSavedRestore() {
+  const view = state.savedView;
+  if (state.savedRestore || !view || !currentSavedView(view)
+      || view.restoreState !== 'pending' || view.timer != null) return;
+  const job = { view, binding: JSON.stringify(view.body) };
+  state.savedRestore = job;
+  void restoreSavedView(job);
+}
+
+async function restoreSavedView(job) {
+  const { view: requested } = job;
+  const options = { credential: requested.credential };
+  try {
+    const reply = await api(`${requested.path}/restore`, { ...options, method: 'POST', body: requested.body });
+    if (reply?.session !== requested.id) throw new Error('Server returned an unexpected session identity.');
+    if (!currentSavedView(job.view)) return;
+    let inbox = null;
+    try {
+      inbox = await api(`${requested.path}/inbox`, options);
+    } catch (error) {
+      if (error?.status === 401) throw error;
+    }
+    const { view } = job;
+    if (!currentSavedView(view)) return;
+    if (Object.hasOwn(reply, 'project')) {
+      state.sessionProjectId = reply.project ?? null;
+      const project = state.projectChoices.find(entry => entry.id === state.sessionProjectId);
+      if (project) state.projectSelection = project;
+      ensureProjectExpanded(state.sessionProjectId || '');
+    }
+    state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
+    rememberSession(view.id, {
+      title: state.sessionTitle,
+      provider: state.sessionProvider,
+      model: state.sessionModel,
+      project: state.sessionProjectId,
+    });
+    view.inbox = inbox;
+    view.recoveredRun = inbox?.recent?.find(item => item.run === inbox.active_run);
+    view.restoreState = 'ready';
+    finishSavedRestore(view);
+  } catch (error) {
+    const { view } = job;
+    if (!currentSavedView(view)) return;
+    if (error?.status === 401) markUnauthorized();
+    else {
+      view.restoreState = 'failed';
+      view.restoreError = error instanceof ApiError ? error.message : 'Check the server connection and try again.';
+      if (view.waitingToSend) showSavedRestoreError(view);
+    }
+  } finally {
+    state.savedRestore = null;
+    startSavedRestore();
+    updateControls();
+  }
+}
+
+function finishSavedRestore(view) {
+  if (view.restoreState !== 'ready' || state.historyLoading || view.historyFailed) return;
+  renderPromptInbox(view.inbox);
+  if (view.recoveredRun && !state.active) {
+    if (view.historyExcludesRun !== view.recoveredRun.run
+      && view.history?.items.some(item => item.run === view.recoveredRun.run)) renderSavedHistory(view);
+    const active = view.recoveredRun;
+    startDisplayingRun(active.run, active.input, inboxImageRetry(active));
+  } else if (view.waitingToSend) {
+    setRunStatus('Ready to send', 'ok');
+  }
+  view.waitingToSend = false;
+  if (!view.historyImagesReady) {
+    for (const prose of view.content?.querySelectorAll('.prose') || []) {
+      observeProjectImages(prose, view.id);
+    }
+  }
+  updateSessionDisplay();
+}
+
+function showSavedRestoreError(view) {
+  view.waitingToSend = true;
+  setRunStatus('Could not prepare session', 'error');
+  addNotice('error', `Could not prepare the session: ${view.restoreError}`, 'restore-session-failed', {
+    label: 'Retry',
+    run: () => {
+      if (!currentSavedView(view) || view.restoreState !== 'failed') return;
+      scheduleSavedRestore(view);
+      savedSessionCanSend();
+    },
+  });
+}
+
+function savedSessionCanSend() {
+  const view = state.savedView;
+  if (!view || state.session !== view.id) return true;
+  if (!currentSavedView(view)) {
+    setRunStatus('Reopen the session before sending', 'error');
+    return false;
+  }
+  if (view.restoreState === 'failed') {
+    showSavedRestoreError(view);
+    return false;
+  }
+  if (view.historyFailed) {
+    showSavedHistoryError(view);
+    return false;
+  }
+  if (view.restoreState !== 'ready' || state.historyLoading) {
+    view.waitingToSend = true;
+    setRunStatus(view.restoreState === 'ready' ? 'Loading history…' : 'Preparing model…', 'busy');
+    return false;
+  }
+  return true;
+}
+
+function showSavedHistoryError(view) {
+  setRunStatus('History unavailable', 'error');
+  addNotice('error', 'Could not load saved history.', 'history-load-failed', {
+    label: 'Retry',
+    run: () => {
+      if (currentSavedView(view) && view.historyFailed) return loadLatestSavedHistory(view);
+    },
+  });
+}
+
+async function loadLatestSavedHistory(view) {
+  view.historyFailed = false;
+  state.historyLoading = true;
+  setRunStatus('Loading history…', 'busy');
+  updateControls();
+  try {
+    await loadSessionHistory(view);
+  } catch (error) {
+    if (!currentSavedView(view)) return;
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+    else {
+      view.historyFailed = true;
+      showSavedHistoryError(view);
+    }
+  } finally {
+    if (currentSavedView(view)) {
+      state.historyLoading = false;
+      if (!view.historyFailed) {
+        if (!view.waitingToSend) setRunStatus('Ready', 'ok');
+        else if (view.restoreState !== 'ready') savedSessionCanSend();
+      }
+      finishSavedRestore(view);
+      updateControls();
+    }
+  }
+}
+
 async function openSavedSession(id) {
-  if (!state.connected || !id || state.active || state.submitting || state.connecting
-    || state.historyLoading || state.projectSaving) return;
-  if (state.session === id) return;
-  if (state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
+  if (!state.connected || !id || sessionSwitchLocked() || state.projectSaving) return;
+  const switching = state.session !== id;
+  if (!switching && (!state.savedView || currentSavedView(state.savedView))) return;
+  const parked = state.parkedSessions?.get(id);
+  if (switching && !canParkCurrentSession() && (state.attachmentDraft?.length || (parked && dom.message.value.trim()))
+    && !window.confirm('Switch sessions and discard the unsent draft?')) return;
+  if (parked) {
+    leaveCurrentSession();
+    showParkedSession(id, parked);
+    return;
+  }
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
@@ -2199,73 +2608,57 @@ async function openSavedSession(id) {
   }
   if (state.projects?.enabled && project) body.project = project.id;
   if (state.teamwork === false) body.delegation = false;
-  state.historyLoading = true;
+  leaveCurrentSession();
+  projectImageObserver?.disconnect();
+  state.session = id;
+  renderPromptInbox(null);
+  if (switching && state.attachmentDraft?.length) clearDraftAttachments();
+  state.sessionProvider = body.provider || null;
+  state.sessionModel = body.model || null;
+  state.sessionProjectId = project?.id || null;
+  state.sessionDelegation = body.delegation !== false;
+  state.sessionDelegationActive = null;
+  state.context = null;
+  state.selection = choice || state.selection;
+  populateModels();
+  if (project) state.projectSelection = project;
+  ensureProjectExpanded(state.sessionProjectId || '');
+  state.sessionTitle = plainTitle(typeof meta.title === 'string' ? meta.title : listed?.title) || 'Saved session';
+  rememberCurrentSession(id);
+  const historyController = new AbortController();
+  const view = {
+    id, path: `/sessions/${encodeURIComponent(id)}`, body,
+    generation: state.connectGeneration, credential: state.credential,
+    historyController, historyOptions: { credential: state.credential, signal: historyController.signal },
+  };
+  state.savedView = view;
+  dom.conversation.replaceChildren();
+  dom.conversation.hidden = true;
+  dom.welcome.hidden = true;
   dom.main.scrollTop = 0;
-  setRunStatus('Restoring session…', 'busy');
-  updateControls();
-  try {
-    const reply = await api(`/sessions/${encodeURIComponent(id)}/restore`, { method: 'POST', body });
-    if (reply && Object.hasOwn(reply, 'project')) {
-      project = state.projectChoices.find((entry) => entry.id === reply.project) || null;
-    }
-    stopStream();
-    resetRunState();
-    state.session = reply?.session || id;
-    if (state.attachmentDraft?.length) clearDraftAttachments();
-    state.sessionProvider = body.provider || null;
-    state.sessionModel = body.model || null;
-    state.sessionProjectId = project?.id || null;
-    state.sessionDelegation = state.teamwork !== false;
-    state.sessionDelegationActive = typeof reply?.delegation === 'boolean' ? reply.delegation : null;
-    state.context = null;
-    state.selection = choice || state.selection;
-    populateModels();
-    if (project) state.projectSelection = project;
-    ensureProjectExpanded(state.sessionProjectId || '');
-    state.sessionTitle = plainTitle(typeof meta.title === 'string' ? meta.title : listed?.title) || 'Saved session';
-    rememberSession(state.session, {
-      title: state.sessionTitle,
-      provider: state.sessionProvider,
-      model: state.sessionModel,
-      project: state.sessionProjectId,
-    });
-    rememberCurrentSession(state.session);
-    renderSidebarTree();
-    updateSessionDisplay();
-    await loadSessionHistory(state.session);
-    if (!state.active) setRunStatus('Ready', 'ok');
-    await refreshSavedSessions();
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) markUnauthorized();
-    else {
-      setRunStatus('Restore failed', 'error');
-      addNotice('error', `Could not restore the saved session: ${error.message}`, 'restore-session-failed');
-    }
-  } finally {
-    state.historyLoading = false;
-    updateControls();
-  }
+  scheduleSavedRestore(view);
+  renderSidebarTree();
+  updateSessionDisplay();
+  await loadLatestSavedHistory(view);
 }
 
 function updateControls() {
   updateComposerActivity();
   updateConfigBusy();
   updateProjectFormControls();
-  dom.sessionLoading.hidden = !state.historyLoading;
   dom.main.setAttribute('aria-busy', String(state.historyLoading));
-  dom.main.dataset.loading = String(state.historyLoading);
   const connected = state.connected;
-  const busy = state.active || state.submitting || state.connecting || state.historyLoading;
+  const busy = state.active || state.submitting || state.connecting;
   const blocked = state.inFlightUnknown;
-  const canNewSession = connected && !busy && !blocked;
+  const canNewSession = connected && !sessionSwitchLocked();
 
   dom.newSession.disabled = !canNewSession;
   dom.newSessionMobile.disabled = !canNewSession;
-  dom.message.disabled = !connected || blocked || state.historyLoading;
+  dom.message.disabled = !connected || blocked;
   if (dom.attachFile) {
     dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
   }
-  dom.send.disabled = !connected || state.submitting || state.connecting || state.historyLoading || state.projectSaving
+  dom.send.disabled = !connected || state.submitting || state.connecting || state.projectSaving
     || blocked || (!state.session && !state.selection)
     || (!dom.message.value.trim() && !state.attachmentDraft?.length);
   const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
@@ -2292,8 +2685,8 @@ function updateControls() {
   dom.cancel.hidden = !state.active;
   dom.cancel.disabled = !connected || !state.active || state.cancelling || state.cancelRequested || !state.run;
   dom.cancel.title = state.cancelling || state.cancelRequested ? 'Cancelling…' : 'Cancel run';
-  dom.connect.disabled = state.connecting;
-  dom.disconnect.disabled = !connected || busy || state.projectPicking || state.projectSaving;
+  dom.connect.disabled = state.connecting || (connected && anyRunningSession());
+  dom.disconnect.disabled = !connected || busy || anyRunningSession() || state.projectPicking || state.projectSaving;
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.message.placeholder = !connected
@@ -2303,12 +2696,12 @@ function updateControls() {
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
         : 'Message or run a task · / commands · @ project files';
-  const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading || state.projectSaving;
+  const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-delete')) {
-    button.disabled = savedBusy;
+    button.disabled = savedBusy || state.historyLoading || sessionDeleteLocked(button.dataset?.session);
   }
   for (const record of state.approvals.values()) {
     const available = connected && !record.attempted && !state.runTerminal;
@@ -2338,7 +2731,6 @@ function resetRunState() {
   state.runTerminal = false;
   state.streaming = false;
   state.lastSeq = null;
-  state.retries = 0;
   state.lastOutcome = null;
   state.lastUsage = null;
   state.pendingApprovalSeen = false;
@@ -2356,19 +2748,137 @@ function resetRunState() {
   }
 }
 
-function stopStream() {
-  state.streamGeneration += 1;
-  if (state.streamController) state.streamController.abort();
-  state.streamController = null;
-  state.streaming = false;
-  if (state.reconnectTimer) {
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = 0;
+// Run rendering and composer state belong to the visible view. Park their
+// existing nodes and state together; the independently owned stream can keep
+// receiving events while the DOM is detached.
+const PARKED_SESSION_FIELDS = [
+  'session', 'sessionTitle', 'sessionProvider', 'sessionModel', 'sessionProjectId',
+  'sessionDelegation', 'sessionDelegationActive', 'selection', 'savedView',
+  'run', 'active', 'runTerminal', 'inFlightUnknown', 'cancelRequested',
+  'lastSeq', 'lastOutcome', 'lastUsage', 'context', 'inbox', 'imageRetry',
+  'assistantItems', 'reasoningItems', 'tools', 'approvals', 'pendingApprovalSeen',
+  'noticeKeys', 'notices', 'delegateJobs', 'pinned', 'attachmentDraft',
+  'attachmentDraftId', 'skillDraft', 'readOnlyNextTask',
+];
+const MAX_PARKED_EVENT_CHARS = 4 * MAX_SSE_FRAME_CHARS;
+const MAX_REVISITABLE_COMPLETED_SESSIONS = 8;
+
+function canParkCurrentSession() {
+  return Boolean(state.session && (state.active || state.sessionStreams?.has(state.session)
+    || state.inboxFollowers?.has(state.session)
+    || state.inbox?.items?.length || state.inbox?.pending_child_results));
+}
+
+function trimCompletedSessionViews() {
+  const saved = new Set(state.savedSessions.map(entry => entry.session));
+  const replaceable = [...state.parkedSessions].filter(([id, view]) =>
+    saved.has(id) && view.activity === 'completed' && !view.draft
+    && !view.fields.attachmentDraft?.length && !view.fields.skillDraft
+    && !state.sessionStreams.has(id) && !state.inboxFollowers.has(id)
+    && !view.inbox?.items?.length && !view.inbox?.pending_child_results);
+  for (const [id, view] of replaceable.slice(0, Math.max(0, replaceable.length - MAX_REVISITABLE_COMPLETED_SESSIONS))) {
+    view.fields.savedView?.historyController.abort();
+    state.parkedSessions.delete(id);
   }
 }
 
+function leaveCurrentSession() {
+  state.sessionViewGeneration += 1;
+  flushText();
+  if (canParkCurrentSession()) {
+    for (const record of state.assistantItems.values()) {
+      if (record.renderTimer) renderAssistant(record, false);
+    }
+    const fields = Object.fromEntries(PARKED_SESSION_FIELDS.map(key => [key, state[key]]));
+    const approvals = new Set([...state.approvals.values()]
+      .filter(record => !record.settled && !record.root.dataset.decision).map(record => record.call));
+    const activity = state.active
+      ? !state.sessionStreams.has(state.session) ? 'interrupted' : approvals.size ? 'approval' : 'active'
+      : state.runTerminal ? 'completed' : 'queued';
+    const view = {
+      fields, nodes: [...dom.conversation.childNodes], scrollTop: dom.main.scrollTop,
+      draft: dom.message.value, status: [dom.runStatus.textContent, dom.runStatus.dataset.state],
+      run: state.run, lastSeq: state.lastSeq, approvals, inbox: state.inbox, outcome: state.lastOutcome,
+      activity,
+      events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false,
+    };
+    state.parkedSessions.set(state.session, view);
+    // Resetting the foreground must not clear the parked collections.
+    for (const key of ['assistantItems', 'reasoningItems', 'tools', 'approvals', 'notices', 'delegateJobs']) {
+      state[key] = new Map();
+    }
+    state.noticeKeys = new Set();
+    state.savedView = null;
+    state.historyLoading = false;
+    dom.message.value = '';
+    if (state.attachmentDraft?.length) clearDraftAttachments();
+    if (state.skillDraft) selectDraftSkill(null);
+    state.readOnlyNextTask = false;
+  } else {
+    clearSavedView();
+    stopStream();
+  }
+  resetRunState();
+}
+
+function showParkedSession(id, view) {
+  state.parkedSessions.delete(id);
+  Object.assign(state, view.fields);
+  state.streaming = state.sessionStreams.get(id)?.receiving === true;
+  dom.conversation.replaceChildren(...view.nodes);
+  dom.conversation.hidden = !dom.conversation.childElementCount;
+  dom.welcome.hidden = !dom.conversation.hidden;
+  dom.message.value = view.draft;
+  renderDraftAttachments();
+  selectDraftSkill(state.skillDraft);
+  setRunStatus(...view.status);
+  state.replayingSession = true;
+  try {
+    for (const entry of view.events) {
+      if (entry.start) {
+        startDisplayingRun(entry.start.run, entry.start.input, inboxImageRetry(entry.start));
+        if (entry.start.kind === 'child-completion') renderChildCompletion(entry.start);
+      } else handleEvent(entry.event);
+    }
+    for (const event of view.pendingApprovalEvents.values()) handleEvent(event);
+    state.lastSeq = view.lastSeq;
+    if (view.transcriptTruncated) {
+      addNotice('warning', 'Some transcript content was omitted while this conversation was in the background.',
+        'background-transcript-truncated');
+    }
+  } finally {
+    state.replayingSession = false;
+  }
+  state.streaming = state.sessionStreams.get(id)?.receiving === true;
+  renderPromptInbox(view.inbox);
+  populateModels();
+  const project = state.projectChoices.find(entry => entry.id === state.sessionProjectId);
+  if (project) state.projectSelection = project;
+  ensureProjectExpanded(state.sessionProjectId || '');
+  rememberCurrentSession(id);
+  renderSidebarTree();
+  updateSessionDisplay();
+  updateControls();
+  if (state.pinned) scrollToBottomSoon();
+  else dom.main.scrollTop = view.scrollTop;
+  for (const prose of dom.conversation.querySelectorAll('.prose')) observeProjectImages(prose, id);
+  if (!state.sessionStreams.has(id)) {
+    if (state.active) {
+      void handleStreamFailure(view.streamError || new Error('The event stream was disconnected.'));
+    } else if (state.runTerminal || view.activity === 'queued') {
+      void refreshPromptInbox(id, { adopt: true, follow: true });
+    }
+  }
+}
+
+function stopStream() {
+  stopSessionStream(state.session);
+  state.streaming = false;
+}
+
 function startNewSession({ force = false } = {}) {
-  if (!state.connected || state.active || state.submitting || state.connecting || state.historyLoading) return;
+  if (!state.connected || (sessionSwitchLocked() && !(force && state.inFlightUnknown
+    && !state.submitting && !state.connecting && !state.cancelInFlight && !state.deciding && !state.askingAside))) return;
   if (state.inFlightUnknown && !force) {
     addNotice(
       'error',
@@ -2377,15 +2887,13 @@ function startNewSession({ force = false } = {}) {
     );
     return;
   }
-  if (!force && (dom.conversation.childElementCount > 0 || state.attachmentDraft?.length)) {
+  if (!force && !canParkCurrentSession() && (dom.conversation.childElementCount > 0 || state.attachmentDraft?.length)) {
     const question = state.attachmentDraft?.length
       ? 'Start a new session and discard unsent attachments?'
       : 'Start a new session? The current session remains available in saved history.';
     if (!window.confirm(question)) return;
   }
-  flushText();
-  stopStream();
-  resetRunState();
+  leaveCurrentSession();
   state.session = null;
   renderPromptInbox(null);
   state.sessionProvider = null;
@@ -2489,34 +2997,51 @@ async function ensureSession({ restore = false } = {}) {
 function renderPromptInbox(inbox) {
   state.inbox = inbox;
   renderHelperStatus();
+  const session = state.session || '';
+  const panel = dom.promptInbox;
+  const previous = panel.dataset.session === session ? [...panel.children] : [];
+  panel.dataset.session = session;
   const items = inbox?.items || [];
   const expired = inbox?.expired_child_results || 0;
-  dom.promptInbox.replaceChildren();
-  dom.promptInbox.hidden = !items.length && !expired;
-  if (expired) dom.promptInbox.append(node('div', '', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`));
-  if (!items.length) return;
-  dom.promptInbox.append(node('div', '', inbox.paused || 'Pending prompts'));
-  const session = state.session;
+  const rows = [];
+  const statusRow = (kind, text) => {
+    const row = previous.find(child => child.dataset.inboxStatus === kind) || node('div');
+    row.dataset.inboxStatus = kind;
+    if (row.textContent !== text) row.textContent = text;
+    rows.push(row);
+  };
+  if (expired) statusRow('expired', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`);
+  if (items.length) statusRow('heading', inbox.paused || 'Pending prompts');
+  const byId = new Map(previous.filter(row => row.dataset.promptId).map(row => [row.dataset.promptId, row]));
   for (const [index, item] of items.entries()) {
-    const row = node('div', 'prompt-inbox-row');
+    const row = byId.get(item.id) || createPromptInboxRow(session, item.id);
     const label = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
       : item.delivery === 'steer' ? `Steer: ${item.input}` : item.input;
     const details = [item.mode === 'read_only' ? 'Read only' : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
-    row.append(node('span', '', [label, ...details].join(' · ')));
-    const actions = node('span');
-    if (index === 0 && inbox.paused) {
-      const resume = node('button', '', 'Resume');
-      resume.type = 'button';
-      resume.addEventListener('click', () => void changePromptInbox(session, item.id, true));
-      actions.append(resume);
-    }
-    const remove = node('button', '', 'Remove');
-    remove.type = 'button';
-    remove.addEventListener('click', () => void changePromptInbox(session, item.id, false));
-    actions.append(remove);
-    row.append(actions);
-    dom.promptInbox.append(row);
+    const [text, actions] = row.children;
+    const summary = [label, ...details].join(' · ');
+    if (text.textContent !== summary) text.textContent = summary;
+    const [resume] = actions.children;
+    resume.hidden = index !== 0 || !inbox.paused;
+    rows.push(row);
   }
+  panel.hidden = !rows.length;
+  syncListChildren(panel, rows);
+}
+
+function createPromptInboxRow(session, id) {
+  const row = node('div', 'prompt-inbox-row');
+  row.dataset.promptId = id;
+  const actions = node('span');
+  const resume = node('button', '', 'Resume');
+  resume.type = 'button';
+  resume.addEventListener('click', () => void changePromptInbox(session, id, true));
+  const remove = node('button', '', 'Remove');
+  remove.type = 'button';
+  remove.addEventListener('click', () => void changePromptInbox(session, id, false));
+  actions.append(resume, remove);
+  row.append(node('span'), actions);
+  return row;
 }
 
 async function changePromptInbox(session, id, resume) {
@@ -2535,38 +3060,93 @@ async function changePromptInbox(session, id, resume) {
   }
 }
 
-async function refreshPromptInbox(session = state.session, { adopt = false, follow = false } = {}) {
+function inboxMayStartRun(inbox) {
+  return Boolean(!inbox?.paused && (inbox?.items?.length || inbox?.pending_child_results > 0));
+}
+
+function resumeInboxFollowers() {
+  if (document.hidden || !state.connected) return;
+  if (state.session && !state.active && !state.sessionStreams.has(state.session) && inboxMayStartRun(state.inbox)) {
+    void refreshPromptInbox(state.session, { adopt: true, follow: true });
+  }
+  for (const [session, view] of state.parkedSessions) {
+    if ((view.activity !== 'queued' && view.activity !== 'completed')
+      || state.sessionStreams.has(session) || !inboxMayStartRun(view.inbox)) continue;
+    void refreshPromptInbox(session, { adopt: true, follow: true, previousRun: view.run });
+  }
+}
+
+async function refreshPromptInbox(session = state.session, { adopt = false, follow = false, previousRun = state.run } = {}) {
   if (!session || !state.connected) return;
-  const previous = state.run;
+  const follower = { run: previousRun };
+  if (follow && state.inboxFollowers) {
+    if (state.inboxFollowers.get(session)?.run === previousRun) return;
+    state.inboxFollowers.set(session, follower);
+  }
+  const credential = state.credential;
+  const current = () => state.connected && state.credential === credential
+    && (state.session === session ? state.run === previousRun : state.parkedSessions?.get(session)?.run === previousRun);
   try {
     const until = Date.now() + 60_000;
     for (let attempt = 0; ; attempt += 1) {
-      const inbox = await api(`/sessions/${encodeURIComponent(session)}/inbox`);
-      if (state.session !== session || state.run !== previous) return;
-      renderPromptInbox(inbox);
-      updateControls();
-      if (adopt && !state.active) {
+      const inbox = await api(`/sessions/${encodeURIComponent(session)}/inbox`, { credential });
+      if (!current()) return;
+      const view = state.parkedSessions?.get(session);
+      if (view) view.inbox = inbox;
+      else {
+        renderPromptInbox(inbox);
+        updateControls();
+      }
+      const active = view ? view.activity === 'active' || view.activity === 'approval' : state.active;
+      if (adopt && !active) {
         const recent = inbox.recent || [];
-        const previousIndex = recent.findIndex(item => item.run === previous);
+        const previousIndex = recent.findIndex(item => item.run === previousRun);
         const next = previousIndex >= 0 ? recent[previousIndex + 1]
-          : previous === null ? recent.find(item => item.run === inbox.active_run)
-            : recent.find(item => item.kind === 'child-completion' && item.parent_run === previous);
+          : previousRun === null ? recent.find(item => item.run === inbox.active_run)
+            : recent.find(item => item.kind === 'child-completion' && item.parent_run === previousRun);
         if (next) {
-          startDisplayingRun(next.run, next.input, inboxImageRetry(next));
-          if (next.kind === 'child-completion') renderChildCompletion(next);
+          if (view) {
+            view.events.push({ start: next });
+            view.run = next.run;
+            view.lastSeq = null;
+            view.approvals.clear();
+            view.activity = 'active';
+            renderSidebarTree();
+            void connectSessionStream(session, next.run);
+          } else {
+            startDisplayingRun(next.run, next.input, inboxImageRetry(next));
+            if (next.kind === 'child-completion') renderChildCompletion(next);
+          }
           return;
         }
       }
       const waitingForChild = inbox.pending_child_results > 0;
+      if (view && (view.activity === 'completed' || view.activity === 'queued')) {
+        const activity = (inbox.items?.length && !inbox.paused) || waitingForChild ? 'queued' : 'completed';
+        if (view.activity !== activity) {
+          view.activity = activity;
+          renderSidebarTree();
+        }
+      }
       if (!follow || inbox.paused || Date.now() >= until
           || (!waitingForChild && (!inbox.items?.length || attempt >= 11))
           || document.hidden) return;
       await new Promise(resolve => setTimeout(resolve, waitingForChild ? 2000 : 150));
-      if (state.session !== session || state.run !== previous || document.hidden) return;
+      if (!current() || document.hidden) return;
     }
   } catch (error) {
-    if (state.session === session && error?.status !== 404) {
+    if (current() && error?.status === 401) markUnauthorized();
+    else if (current() && state.session === session && error?.status !== 404) {
       addNotice('warning', 'Could not refresh queued prompts.', 'inbox-refresh');
+    }
+  } finally {
+    if (follow && state.inboxFollowers?.get(session) === follower) {
+      state.inboxFollowers.delete(session);
+      if (state.parkedSessions.has(session)) {
+        trimCompletedSessionViews();
+        renderSidebarTree();
+        updateControls();
+      }
     }
   }
 }
@@ -2576,7 +3156,7 @@ function inboxImageRetry(item) {
 }
 
 function startDisplayingRun(run, text, imageRetry = null, pending = null) {
-  stopStream();
+  if (!state.replayingSession) stopStream();
   resetRunState();
   if (typeof text === 'string') {
     setSessionTitleFromInput(text);
@@ -2589,7 +3169,7 @@ function startDisplayingRun(run, text, imageRetry = null, pending = null) {
   updateSessionDisplay();
   setRunStatus('Starting…', 'busy');
   updateControls();
-  void attachStream();
+  if (!state.replayingSession) void attachStream();
 }
 
 async function askSideQuestion(draft, question) {
@@ -2639,13 +3219,14 @@ async function sendMessage({ steer = false } = {}) {
   const text = draft.trim();
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting
-    || state.historyLoading || state.projectSaving || state.inFlightUnknown) return;
+    || state.projectSaving || state.inFlightUnknown) return;
   if (text.toLowerCase() === '/skills') {
     dom.message.value = '';
     updateControls();
     await openSkills();
     return;
   }
+  if (!savedSessionCanSend()) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
   const skill = state.skillDraft;
   if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection || state.selection.demo)) {
@@ -2814,7 +3395,7 @@ function appendUserMessage(text, status = null) {
   flushText();
   const article = node('article', 'message user');
   const head = node('div', 'message-head');
-  head.append(node('span', '', 'YOU'));
+  head.append(node('span', 'message-author', 'YOU'));
   if (status) head.append(status);
   const body = node('div', 'message-body', text);
   article.append(head, body);
@@ -2837,19 +3418,46 @@ function continuesAssistantReply() {
 
 async function attachStream({ automatic = false } = {}) {
   if (!state.session || !state.run || state.runTerminal || !state.connected) return;
-  const session = state.session;
-  const run = state.run;
-  const generation = ++state.streamGeneration;
-  if (state.streamController) state.streamController.abort();
-  if (state.reconnectTimer) {
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = 0;
-  }
-  const controller = new AbortController();
-  state.streamController = controller;
-  const headers = { Accept: 'text/event-stream' };
-  if (state.credential) headers.Authorization = `Bearer ${state.credential}`;
   if (!automatic) setRunStatus('Connecting to run…', 'busy');
+  return connectSessionStream(state.session, state.run);
+}
+
+function stopSessionStream(session) {
+  const stream = state.sessionStreams?.get(session);
+  if (!stream) return;
+  state.sessionStreams.delete(session);
+  stream.controller.abort();
+  clearTimeout(stream.retryTimer);
+}
+
+function stopAllSessionStreams() {
+  for (const id of state.sessionStreams?.keys() || []) {
+    const view = state.parkedSessions.get(id);
+    if (view && view.activity !== 'completed') {
+      view.activity = 'interrupted';
+      view.streamError = new Error('The event stream was disconnected.');
+    }
+    stopSessionStream(id);
+  }
+  state.streaming = false;
+}
+
+function foregroundStream(stream) {
+  return state.session === stream.session && state.run === stream.run;
+}
+
+function streamIsCurrent(stream) {
+  return state.sessionStreams.get(stream.session) === stream
+    && state.connected && state.credential === stream.credential;
+}
+
+async function connectSessionStream(session, run, retries = 0) {
+  stopSessionStream(session);
+  const controller = new AbortController();
+  const stream = { session, run, controller, credential: state.credential, receiving: false };
+  state.sessionStreams.set(session, stream);
+  const headers = { Accept: 'text/event-stream' };
+  if (stream.credential) headers.Authorization = `Bearer ${stream.credential}`;
 
   try {
     const response = await fetch(
@@ -2872,66 +3480,89 @@ async function attachStream({ automatic = false } = {}) {
       throw new ApiError(response.status, payload?.error || `Server returned HTTP ${response.status}.`);
     }
     if (!response.body) throw new Error('Stream body is unavailable.');
-    if (generation !== state.streamGeneration) return;
-
-    state.streaming = true;
-    state.retries = 0;
-    removeNotice('stream-lost-active');
-    removeNotice('stream-attached');
-    setRunStatus('Running', 'busy');
-    updateSessionDisplay();
-    await readEventStream(response.body, generation);
-  } catch (error) {
-    if (generation !== state.streamGeneration) return;
-    if (controller.signal.aborted) return;
-    if (!(error instanceof ApiError)) {
-      if (state.retries < MAX_STREAM_RETRIES) {
-        state.retries += 1;
-        setRunStatus(`Connection lost · retrying ${state.retries}/${MAX_STREAM_RETRIES}`, 'busy');
-        state.reconnectTimer = setTimeout(() => {
-          state.reconnectTimer = 0;
-          if (generation === state.streamGeneration) void attachStream({ automatic: true });
-        }, 700 * state.retries);
-        return;
-      }
+    if (!streamIsCurrent(stream)) return;
+    stream.receiving = true;
+    retries = 0;
+    if (foregroundStream(stream)) {
+      state.streaming = true;
+      removeNotice('stream-lost-active');
+      removeNotice('stream-attached');
+      setRunStatus('Running', 'busy');
+      updateSessionDisplay();
     }
-    state.streaming = false;
-    await handleStreamFailure(error);
+    await readEventStream(response.body, stream);
+  } catch (error) {
+    if (!streamIsCurrent(stream)) return;
+    stream.receiving = false;
+    if (!(error instanceof ApiError) && !stream.terminal && retries < MAX_STREAM_RETRIES) {
+      if (foregroundStream(stream)) {
+        state.streaming = false;
+        setRunStatus(`Connection lost · retrying ${retries + 1}/${MAX_STREAM_RETRIES}`, 'busy');
+      }
+      stream.retryTimer = setTimeout(() => {
+        if (streamIsCurrent(stream)) void connectSessionStream(session, run, retries + 1);
+      }, 700 * (retries + 1));
+      return;
+    }
+    await settleSessionStream(stream, error);
     return;
   }
 
-  if (generation !== state.streamGeneration) return;
-  state.streaming = false;
-  flushText();
-  if (state.runTerminal) {
-    void refreshPromptInbox(session, { adopt: true, follow: true });
-    return;
+  if (streamIsCurrent(stream)) {
+    await settleSessionStream(stream, new Error('The event stream closed before the run finished.'));
   }
-  await reconcileAfterLoss(new Error('The event stream closed before the run finished.'));
 }
 
-async function readEventStream(body, generation) {
+async function settleSessionStream(stream, error) {
+  const { session, run } = stream;
+  state.sessionStreams.delete(session);
+  if (foregroundStream(stream)) {
+    state.streaming = false;
+    flushText();
+    if (!state.runTerminal) {
+      await handleStreamFailure(error);
+      return;
+    }
+  } else if (!stream.terminal) {
+    const view = state.parkedSessions.get(session);
+    if (!view || view.run !== run) return;
+    view.activity = 'interrupted';
+    view.streamError = error;
+    renderSidebarTree();
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+    return;
+  } else {
+    void refreshSavedSessions();
+  }
+  void refreshPromptInbox(session, { adopt: true, follow: true, previousRun: run });
+}
+
+async function readEventStream(body, stream) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   for (;;) {
+    if (!streamIsCurrent(stream)) {
+      await reader.cancel().catch(() => {});
+      return;
+    }
     const { done, value } = await reader.read();
-    if (generation !== state.streamGeneration) {
+    if (!streamIsCurrent(stream)) {
       await reader.cancel().catch(() => {});
       return;
     }
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    buffer = drainFrames(buffer);
+    buffer = drainFrames(buffer, stream);
     if (buffer.length > MAX_SSE_FRAME_CHARS) {
       throw new Error('The server sent an oversized event frame.');
     }
   }
   buffer += decoder.decode();
-  drainFrames(buffer);
+  drainFrames(buffer, stream);
 }
 
-function drainFrames(buffer) {
+function drainFrames(buffer, stream) {
   for (;;) {
     const lf = buffer.indexOf('\n\n');
     const crlf = buffer.indexOf('\r\n\r\n');
@@ -2944,13 +3575,14 @@ function drainFrames(buffer) {
       width = 4;
     }
     if (index < 0) return buffer;
+    if (index > MAX_SSE_FRAME_CHARS) throw new Error('The server sent an oversized event frame.');
     const frame = buffer.slice(0, index);
     buffer = buffer.slice(index + width);
-    handleFrame(frame);
+    handleFrame(frame, stream);
   }
 }
 
-function handleFrame(frame) {
+function handleFrame(frame, stream) {
   const data = [];
   for (const line of frame.split(/\r?\n/)) {
     if (!line || line.startsWith(':')) continue;
@@ -2963,10 +3595,59 @@ function handleFrame(frame) {
   try {
     event = JSON.parse(data.join('\n'));
   } catch {
-    addNotice('error', 'A malformed server event was ignored.', 'malformed-event');
+    if (foregroundStream(stream)) addNotice('error', 'A malformed server event was ignored.', 'malformed-event');
     return;
   }
-  handleEvent(event);
+  if (!event || typeof event !== 'object') return;
+  if (event.terminal === true || event.kind === 'run-finished') stream.terminal = true;
+  if (foregroundStream(stream)) handleEvent(event);
+  else recordParkedEvent(stream, event, frame.length);
+}
+
+function recordParkedEvent(stream, event, length) {
+  const view = state.parkedSessions.get(stream.session);
+  if (!view || view.run !== stream.run) return;
+  const seq = Number(event.seq);
+  if (Number.isInteger(seq) && seq > 0) {
+    if (view.lastSeq !== null && seq <= view.lastSeq) return;
+    view.lastSeq = seq;
+  }
+  const call = event.detail?.call;
+  const buffered = !view.transcriptTruncated && view.eventChars + length <= MAX_PARKED_EVENT_CHARS;
+  if (buffered) {
+    view.events.push({ event });
+    view.eventChars += length;
+  } else if (stream.terminal) {
+    view.events.push({ event });
+  } else {
+    // Bound the transcript, not the stream. Keep full approval details only
+    // while needed, and retain denials for cards already in the transcript.
+    view.transcriptTruncated = true;
+    if (event.kind === 'approval-required' && typeof call === 'string') {
+      view.pendingApprovalEvents.set(call, event);
+    } else if (event.kind === 'tool-finished' && view.approvals.has(call)
+      && !view.pendingApprovalEvents.has(call)
+      && event.detail.outcome?.status === 'Denied' && event.detail.outcome.effect === 'NotStarted') {
+      view.events.push({ event: {
+        ...event, detail: { call, outcome: { status: 'Denied', effect: 'NotStarted' } },
+      } });
+    }
+  }
+  if (event.kind === 'approval-required') view.approvals.add(call);
+  if (event.kind === 'tool-started' || event.kind === 'tool-finished') {
+    view.approvals.delete(call);
+    view.pendingApprovalEvents.delete(call);
+  }
+  if (stream.terminal) {
+    view.approvals.clear();
+    view.pendingApprovalEvents.clear();
+    view.outcome = event.detail?.outcome ?? null;
+  }
+  const activity = stream.terminal ? 'completed' : view.approvals.size ? 'approval' : 'active';
+  if (activity !== view.activity) {
+    view.activity = activity;
+    renderSidebarTree();
+  }
 }
 
 function handleEvent(event) {
@@ -2991,7 +3672,7 @@ function handleEvent(event) {
       if (typeof detail.text === 'string') {
         markStreamingDone();
         appendUserMessage(detail.text);
-        void refreshPromptInbox();
+        if (!state.replayingSession) void refreshPromptInbox();
       }
       break;
     case 'child-completion':
@@ -3161,6 +3842,8 @@ async function loadProjectImage(placeholder, session, target) {
 }
 
 function observeProjectImages(container, session) {
+  const view = state.savedView;
+  if (view && view.id === session && view.restoreState !== 'ready') return;
   const previews = Array.from(container.querySelectorAll('[data-project-image]')).slice(0, 4);
   if (!previews.length) return;
   projectImageObserver ??= new IntersectionObserver((entries, observer) => {
@@ -4378,7 +5061,7 @@ function appendAssistantText(detail) {
     if (continuesAssistantReply()) article.dataset.continued = 'true';
     article.dataset.streaming = 'true';
     const head = node('div', 'message-head');
-    head.append(node('span', '', 'nxa'));
+    head.append(node('span', 'message-author', 'NXA'));
     const body = node('div', 'message-body');
     const prose = node('div', 'prose plain-text');
     const textNode = document.createTextNode('');
@@ -5144,6 +5827,8 @@ async function decide(record, approve, requestedScope) {
   const session = state.session;
   const run = state.run;
   record.busy = true;
+  state.deciding = true;
+  updateControls();
   record.attempted = true;
   record.approve.disabled = true;
   if (record.approveRun) record.approveRun.disabled = true;
@@ -5188,9 +5873,11 @@ async function decide(record, approve, requestedScope) {
       record.attempted = false;
       markUnauthorized();
     }
+  } finally {
+    state.deciding = false;
+    updateSessionDisplay();
+    updateControls();
   }
-  updateSessionDisplay();
-  updateControls();
 }
 
 /* Usage */
@@ -5256,7 +5943,6 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   state.cancelling = false;
   state.cancelRequested = false;
   state.inFlightUnknown = false;
-  state.retries = 0;
   state.lastOutcome = detail.outcome || null;
   for (const job of state.delegateJobs.values()) {
     if (job.state === 'running' && detail.outcome !== 'completed') job.state = 'cancelled';
@@ -5270,9 +5956,11 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   updateControls();
   scrollToBottomSoon();
   updateJumpLatest();
-  void refreshSavedSessions();
-  void verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot);
-  if (fromSnapshot) void refreshPromptInbox(session, { adopt: true, follow: true });
+  if (!state.replayingSession) {
+    void refreshSavedSessions();
+    void verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot);
+    if (fromSnapshot) void refreshPromptInbox(session, { adopt: true, follow: true });
+  }
 }
 
 function persistenceLabel(value) {
@@ -5391,9 +6079,12 @@ async function resumeIfNeeded() {
   if (state.streaming) return;
   const session = state.session;
   const run = state.run;
+  const generation = state.sessionViewGeneration;
+  const credential = state.credential;
   setRunStatus('Checking run…', 'busy');
   const result = await fetchSnapshot(session, run);
-  if (state.session !== session || state.run !== run) return;
+  if (!state.connected || state.credential !== credential || state.session !== session
+    || state.run !== run || state.sessionViewGeneration !== generation) return;
   if (result.error) {
     if (result.error instanceof ApiError && result.error.status === 401) {
       markUnauthorized();
@@ -5464,9 +6155,12 @@ async function reconcileAfterLoss(error) {
   const session = state.session;
   const run = state.run;
   if (!session || !run) return;
+  const generation = state.sessionViewGeneration;
+  const credential = state.credential;
   setRunStatus('Checking run state…', 'busy');
   const result = await fetchSnapshot(session, run);
-  if (state.session !== session || state.run !== run) return;
+  if (!state.connected || state.credential !== credential || state.session !== session
+    || state.run !== run || state.sessionViewGeneration !== generation) return;
   if (result.error) {
     if (result.error instanceof ApiError && result.error.status === 401) {
       markUnauthorized();
@@ -7862,7 +8556,11 @@ dom.newSessionMobile.addEventListener('click', () => startNewSession());
 dom.main.addEventListener('scroll', () => {
   state.pinned = nearBottom();
   updateJumpLatest();
+  maybeLoadEarlierSavedHistory(dom.main.scrollTop);
 });
+dom.main.addEventListener('wheel', (event) => {
+  if (event.deltaY < 0 && dom.main.scrollTop <= 0) maybeLoadEarlierSavedHistory(0, true);
+}, { passive: true });
 
 dom.jumpLatest.addEventListener('click', () => {
   state.pinned = true;
@@ -7879,24 +8577,48 @@ window.addEventListener('beforeunload', (event) => {
 
 window.addEventListener('pagehide', () => {
   flushText();
-  stopStream();
+  stopConnectionWatch();
+  stopAllSessionStreams();
 });
 
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && state.connected && state.active) void resumeIfNeeded();
+  if (!event.persisted) return;
+  if (state.connected) {
+    startConnectionWatch();
+    void checkServerHealth();
+    if (state.active) void resumeIfNeeded();
+  }
+  resumeInboxFollowers();
+});
+
+document.addEventListener('visibilitychange', () => {
+  resumeInboxFollowers();
+  if (document.hidden) {
+    if (state.healthTimer) {
+      clearTimeout(state.healthTimer);
+      state.healthTimer = 0;
+    }
+    return;
+  }
+  if (state.healthWatching) void checkServerHealth();
+});
+
+window.addEventListener('focus', () => {
+  if (state.healthWatching && !document.hidden && !state.healthChecking) void checkServerHealth();
 });
 
 window.addEventListener('beforeunload', (event) => {
-  if (!state.active && !state.inFlightUnknown) return;
+  if (!anyRunningSession() && !state.inFlightUnknown) return;
   event.preventDefault();
   event.returnValue = '';
 });
 
 async function cancelRun() {
-  if (!state.session || !state.run || !state.active || state.cancelling || state.cancelRequested) return;
+  if (!state.session || !state.run || !state.active || state.cancelInFlight || state.cancelRequested) return;
   const session = state.session;
   const run = state.run;
   state.cancelling = true;
+  state.cancelInFlight = true;
   setRunStatus('Cancelling…', 'busy');
   updateSessionDisplay();
   updateControls();
@@ -7905,18 +8627,12 @@ async function cancelRun() {
       `/sessions/${encodeURIComponent(session)}/runs/${encodeURIComponent(run)}/cancel`,
       { method: 'POST', body: {} },
     );
-    state.cancelRequested = true;
-    state.cancelling = false;
     if (state.session === session && state.run === run && !state.runTerminal) {
+      state.cancelRequested = true;
       setRunStatus(reply?.reply === 'accepted' ? 'Cancellation requested' : 'Run is no longer active', 'busy');
     }
   } catch (error) {
-    state.cancelling = false;
-    if (state.session !== session || state.run !== run || state.runTerminal) {
-      updateSessionDisplay();
-      updateControls();
-      return;
-    }
+    if (state.session !== session || state.run !== run || state.runTerminal) return;
     if (error instanceof ApiError) {
       setRunStatus(error.status === 409 ? 'Run already finished' : 'Cancel was not accepted', 'error');
       addNotice('warning', `Cancel request was not accepted: ${error.message}`, null);
@@ -7931,9 +8647,12 @@ async function cancelRun() {
         'cancel-unknown',
       );
     }
+  } finally {
+    state.cancelInFlight = false;
+    state.cancelling = false;
+    updateSessionDisplay();
+    updateControls();
   }
-  updateSessionDisplay();
-  updateControls();
 }
 
 /* Initial state */
