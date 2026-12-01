@@ -33,7 +33,7 @@ its job and originating parent, its bounded untrusted `text` and `truncated`
 flag, and no user `input`; the inbox also reports
 `pending_child_results` and cumulative `expired_child_results`.
 
-## OpenCode reference and Nexus controls
+## OpenCode reference and nxa controls
 
 The [OpenCode V2 API](https://opencode.ai/docs/openapi.json)
 (`Session.Inbox.Delivery`) defines `steer` as delivery before the next model
@@ -43,11 +43,11 @@ separately describes `/btw` as a transient side question. Its
 [subagent tool](https://opencode.ai/docs/tools/#subagent) returns immediately
 and notifies the parent when a child goes idle. Adopt those timing boundaries
 and the distinction between user and synthetic input. The child policy
-below is a Nexus choice, not a claim about OpenCode's child delivery default.
+below is an nxa choice, not a claim about OpenCode's child delivery default.
 
 | Web/desktop action | Effect |
 | --- | --- |
-| **Send / Enter** | Start a normal run when idle and nothing is pending; otherwise queue the prompt. This preserves the requested Nexus default, unlike OpenCode TUI's default steer. |
+| **Send / Enter** | Start a normal run when idle and nothing is pending; otherwise queue the prompt. This preserves the requested nxa default, unlike OpenCode TUI's default steer. |
 | **Steer current task** | Explicit composer action: deliver the message to the active run before its next safe model request. No magic text prefix and no forced interruption. |
 | **Queue** | Add the prompt to the end of the session FIFO. A pending prompt can be removed before delivery. |
 | **`/btw <question>`** | Ask about the accepted conversation so far using the current model. Show an ephemeral answer separately. This is neither steering nor queueing. |

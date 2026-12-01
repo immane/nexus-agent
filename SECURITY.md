@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Nexus Agent has no stable release yet. Security fixes are made against the
+nxa has no stable release yet. Security fixes are made against the
 latest `main` branch; older commits and experimental builds are not maintained
 security branches. The current alpha includes live provider access and real
 coding tools, but neither M0 acceptance nor cross-platform security readiness
@@ -65,5 +65,5 @@ not own or have explicit permission to use. Avoid destructive actions, denial
 of service, and access to other users' data while investigating.
 
 Please report vulnerabilities in third-party dependencies to their respective
-maintainers as well; include only the Nexus Agent-specific impact in your
+maintainers as well; include only the nxa-specific impact in your
 private report here.

@@ -1,17 +1,17 @@
 # Session Store Contract
 
-Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nexus-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI now opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server and headless application wiring remain ephemeral. Read the [common contract](00-common.md) first.
+Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI now opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server and headless application wiring remain ephemeral. Read the [common contract](00-common.md) first.
 
 ## Scope and Operations
 
 The store persists accepted conversation and operation records. It does not decide authorization, schedule tools, or treat stored prompts as executable instructions.
 
-`nexus-session` is the session-state and recovery boundary. Its intended scope
+`nxa-session` is the session-state and recovery boundary. Its intended scope
 includes original history, active-view checkpoints, record validation, and
 recovery assembly. It now exposes an explicit, bounded-page recovery helper
 that checks the selected checkpoint and contiguous source sequence. Runtime owns
 model calls, tool dispatch, approvals, cancellation, and run lifecycle, including
-when persistence is required. `nexus-context` retains context-selection and
+when persistence is required. `nxa-context` retains context-selection and
 projection algorithms. Moving session state into this crate must not move
 execution control or make restoration execute stored actions.
 
@@ -28,8 +28,8 @@ when a store was explicitly injected.
 
 Semantic operations include bounded/paged session metadata listing, loading a selected session, saving a versioned checkpoint, recording tool intent, and recording tool outcome. Actual method signatures and physical layout remain open.
 
-`nexus-core` defines a `SessionStore` port and bounded checkpoint/operation
-types. `nexus-session` provides a file-backed implementation, including
+`nxa-core` defines a `SessionStore` port and bounded checkpoint/operation
+types. `nxa-session` provides a file-backed implementation, including
 append-only, paged source records for complete original model-context items.
 Runtime exposes an opt-in constructor that initializes a checkpoint, persists
 accepted user input, complete assistant context items, and tool results, and
@@ -60,7 +60,7 @@ gap and the source-history/active-view boundary.
 
 Prefer a small file-backed implementation first. The current implementation uses versioned snapshots plus a bounded append-only operation journal; a database or full event-sourcing system requires a concrete need. Do not persist every token merely because runtime events exist.
 
-The `nexus-session` store uses `serde_json`, existing strict JSON validation,
+The `nxa-session` store uses `serde_json`, existing strict JSON validation,
 and `rustix` for descriptor-based Unix journal access. It caps the encoded file
 at 16 MiB and applies existing per-record
 and record-count limits. Its current format is revision 5 and rejects duplicate

@@ -1,7 +1,7 @@
 # Built-in web client
 
 Status: **partial, implemented**. This document describes the embedded browser
-client in `crates/nexus-server/web/`. It is a live-session client, not a complete
+client in `crates/nxa-server/web/`. It is a live-session client, not a complete
 web workspace, and it does not extend the server's trust boundary.
 
 ## Scope
@@ -50,7 +50,7 @@ The client supports:
   use **Remove** to clear the active image. The preview shows the dim level over
   a small mock of the workspace.
 - **Text and layout** settings (Appearance) are kept in `localStorage`
-  (`nexus.interface`): interface text size (90/100/110/125%, applied with CSS
+  (`nxa.interface`): interface text size (90/100/110/125%, applied with CSS
   `zoom` on the page body), message text size (13–20 px, also scaling code and
   tables), message width (720 px, 860 px, 1080 px, or full), line spacing, and
   an animation switch that reduces motion regardless of the system setting.
@@ -67,9 +67,9 @@ release asset-compression pipeline. Its Service Worker is network-only.
 ```text
 Browser: presentation, drafts, in-memory token, selected theme
    |  same-origin HTTP + SSE
-nexus-server: authentication, sessions, snapshots, configuration
+nxa-server: authentication, sessions, snapshots, configuration
    |  existing runtime command/event port
-nexus-runtime: execution, approvals, policy, persistence
+nxa-runtime: execution, approvals, policy, persistence
 ```
 
 The browser never receives provider credentials or tool authorization
@@ -216,12 +216,12 @@ the sidebar again (or from the Connect button while disconnected).
 
 A panel-icon button at the start of the top bar toggles the sidebar. On wide
 screens it collapses the sidebar and the choice is kept in `localStorage`
-(`nexus.sidebar`). At 720px and below the sidebar is an overlay drawer that
+(`nxa.sidebar`). At 720px and below the sidebar is an overlay drawer that
 starts closed; the backdrop, Escape, or choosing a session or Settings closes it. On wide
 screens the sidebar's right edge is a resize handle (200–480 px, and at most half
 the window). Dragging, or arrow keys while it is focused, changes the width;
 double-click or Enter restores the default. The width is kept in `localStorage`
-(`nexus.sidebar-width`). Consecutive assistant items after one user message share
+(`nxa.sidebar-width`). Consecutive assistant items after one user message share
 a single speaker label. Approval cards compact after a decision. On narrow
 screens the top bar stays on one row, with an icon-only New session button
 and a status dot whose text remains available to assistive technology.
@@ -303,7 +303,7 @@ project's ID, folder, or session bindings. The startup workspace name is saved
 separately in `startup-project-label.json` and only applies to that root.
 In the macOS workspace, **Reveal in Finder** selects the registered folder.
 After confirmation, **Remove** calls `POST /projects/{id}/remove` to delete
-the project's Nexus sessions and catalog entry, without deleting its folder
+the project's nxa sessions and catalog entry, without deleting its folder
 or files. The startup workspace cannot be removed; an in-progress session
 blocks removal. The catalog-only `DELETE /projects/{id}` still refuses a
 root referenced by an open session. A session's project is fixed when the
@@ -344,7 +344,7 @@ choices and the server refuses a direct selection with a static error. The
 summary reports the effective flag. Existing sessions keep their bound adapter.
 
 Updates retain optional context limits when the form leaves them untouched.
-Model defaults and provider ownership are validated by `nexus-config`; an
+Model defaults and provider ownership are validated by `nxa-config`; an
 unknown provider, dangling reference, invalid endpoint, or inconsistent context
 window is refused with a static error. A provider replacement revalidates models
 that inherit its default-model window. Successful writes use the normal atomic
@@ -437,7 +437,7 @@ static `Ask first`, `Demo tools`, or `Container` label.
 The **context meter** shows the latest task request's
 `estimated_input_tokens / context_window_tokens` as a ring and percentage. Its
 popover adds the output reserve and the compaction trigger/target from the same
-event. It is a Nexus estimate, not provider usage, and has no
+event. It is an nxa estimate, not provider usage, and has no
 system/tool/message breakdown because the event does not carry one. It is
 hidden until the session's first request and resets on a new or restored
 session.
@@ -555,7 +555,7 @@ bytes are not archived or replayed.
 History never returns image bytes.
 Chat Completions, OpenAI Responses, and Anthropic Messages encode images
 without a per-model opt-in. The upstream service may reject or ignore an image;
-Nexus does not retry by removing the attachment. Image prompts use Send or
+nxa does not retry by removing the attachment. Image prompts use Send or
 Queue, not Steer. Binary documents are not supported.
 Single-image records remain readable by builds that support single images.
 Older builds cannot read a store containing newer multi-image records.
@@ -586,7 +586,7 @@ Older builds cannot read a store containing newer multi-image records.
 - Very long assistant items switch to plain text while streaming and may take a
   noticeable moment to format when the final Markdown pass runs.
 - The demo wiring is test-only; no provider behavior is simulated beyond what
-  `nexus-server` serves.
+  `nxa-server` serves.
 - Assets are served uncompressed. Release-size and transfer-size claims require
   a separate measured compression step.
 - Browser support targets current evergreen engines; no compatibility matrix or
@@ -594,7 +594,7 @@ Older builds cannot read a store containing newer multi-image records.
 
 ## Validation
 
-`cargo nextest run -p nexus-server --locked --offline` covers the embedded
+`cargo nextest run -p nxa-server --locked --offline` covers the embedded
 assets, Host/Origin checks, API authentication, SSE flows, approvals, snapshot
 contracts, project admission/persistence/binding, and provider/model upserts.
 Browser checks during development covered model discovery, demo and

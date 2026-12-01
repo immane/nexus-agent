@@ -87,7 +87,7 @@ The runtime emits a correlated `ModelResponseDiscarded` event for abandoned
 task responses so frontends can distinguish visible partial output from
 accepted assistant progress.
 
-`nexus_context::estimated_input_tokens` includes instruction/note payloads,
+`nxa_context::estimated_input_tokens` includes instruction/note payloads,
 conversation and reasoning, call/result metadata, tool definitions, and framing
 allowances. Its three-UTF-8-bytes-per-token heuristic is not a tokenizer or an
 upper bound, and must not be emitted as provider-reported `Usage`. Runtime

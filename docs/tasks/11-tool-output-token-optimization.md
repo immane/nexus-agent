@@ -38,7 +38,7 @@ Related documents:
 
 ## Current implementation boundary
 
-`crates/nexus-runtime/src/runtime/context_compaction.rs` applies deterministic
+`crates/nxa-runtime/src/runtime/context_compaction.rs` applies deterministic
 previews before pressure thresholds, including unknown context windows:
 
 - When archive retrieval is available, command (`host_exec`) output uses a
@@ -210,13 +210,13 @@ savings target is justified by the current single-session simulation.
 ### Local validation results
 
 After the implementation, the affected packages were run sequentially with
-`--locked --offline`: `nexus-core`, `nexus-session`, `nexus-context`,
-`nexus-runtime`, and `nexus-openai` together ran 1,074 passed / 7 skipped;
-`nexus-headless` and `nexus-integration` 279 passed / 1 skipped;
-`nexus-server` 193 passed; `nexus-tui` 591 passed / 11 skipped. The embedded
+`--locked --offline`: `nxa-core`, `nxa-session`, `nxa-context`,
+`nxa-runtime`, and `nxa-openai` together ran 1,074 passed / 7 skipped;
+`nxa-headless` and `nxa-integration` 279 passed / 1 skipped;
+`nxa-server` 193 passed; `nxa-tui` 591 passed / 11 skipped. The embedded
 Web client's Node tests passed 27/27. `cargo fmt --all --check`, scoped Clippy
-with `-D warnings`, `nexus-container` all-target checks, and the
-`nexus-server --features container` all-target check passed.
+with `-D warnings`, `nxa-container` all-target checks, and the
+`nxa-server --features container` all-target check passed.
 
 The first attempt to emit a new usage diagnostic on the default headless stderr
 stream failed three pinned headless output tests. That diagnostic was removed

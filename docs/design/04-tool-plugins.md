@@ -80,7 +80,7 @@ grant IP networking.
 
 Chromium's own sandbox cannot initialize inside another macOS sandbox. Browser
 MCP services therefore need Chromium's internal sandbox disabled through the
-MCP service's own configuration and run under Nexus's sandbox instead. This is
+MCP service's own configuration and run under nxa's sandbox instead. This is
 an operator choice in the service command, never an automatic fallback or a
 core plugin behavior. Do not apply it to untrusted browser binaries.
 
@@ -113,7 +113,7 @@ value. The executable and all argv elements are fixed by the manifest:
 }
 ```
 
-The existing [closed schema subset](../../crates/nexus-validation/src/lib.rs)
+The existing [closed schema subset](../../crates/nxa-validation/src/lib.rs)
 is checked at import; unsupported keywords and duplicate keys are rejected.
 The tool receives one canonical UTF-8 JSON object (up to 16 KiB) on stdin,
 terminated by EOF, with no newline or other framing. No model input is placed

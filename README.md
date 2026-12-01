@@ -1,16 +1,16 @@
-# Nexus Agent
+# nxa
 
 **Fast to start. Small on disk. A lean Rust coding agent with real tools.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stage: Alpha](https://img.shields.io/badge/Stage-0.3.1--alpha-orange.svg)](docs/tasks/08-architecture-migration.md)
-[![CI](https://github.com/immane/nexus-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/immane/nexus-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg)](https://github.com/immane/nxa/actions/workflows/ci.yml)
 
 One Rust runtime powers a native terminal, an Apple Silicon desktop app, and an
 embedded Web client. Stream model responses, work in local projects, and pick up
 saved conversations without adding a separate frontend build.
 
-[Download](https://github.com/immane/nexus-agent/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
+[Download](https://github.com/immane/nxa/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
 Optional standalone command tools for Git review, project checks, documentation
 fetch, multi-language code navigation, and an MCP bridge live in
@@ -19,12 +19,12 @@ fetch, multi-language code navigation, and an MCP bridge live in
 ## See it in action
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Nexus Agent terminal demo" width="800" /><br />
+  <img src="docs/images/demo.gif" alt="nxa terminal demo" width="800" /><br />
   <strong>Terminal</strong> — A keyboard-first workspace for coding and reviewing changes.
 </p>
 
 <p align="center">
-  <img src="docs/images/web.jpg" alt="Nexus Agent embedded web client" width="800" /><br />
+  <img src="docs/images/web.jpg" alt="nxa embedded web client" width="800" /><br />
   <strong>Web &amp; macOS</strong> — A visual workspace for projects, conversations, and settings.
 </p>
 
@@ -37,7 +37,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. Package sizes
-are from the [latest macOS preview release](https://github.com/immane/nexus-agent/releases/tag/v0.3.1-alpha).
+are from the [latest macOS preview release](https://github.com/immane/nxa/releases/tag/v0.3.1-alpha).
 [Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
 
 ## What you can do
@@ -67,12 +67,12 @@ are from the [latest macOS preview release](https://github.com/immane/nexus-agen
 
 ## Get started
 
-- **macOS desktop:** download the Apple Silicon DMG and drag Nexus Agent to
+- **macOS desktop:** download the Apple Silicon DMG and drag nxa to
   Applications. The app opens a built-in WebKit workspace using its local server.
 - **Terminal:** build from source using the [Quickstart](QUICKSTART.md), or
   install a native CLI archive from a release that provides your platform. The
   current preview ships a macOS build only.
-- **Browser:** run `nexus-server` and open `http://127.0.0.1:8471/`. Real project
+- **Browser:** run `nxa-server` and open `http://127.0.0.1:8471/`. Real project
   tools require explicit server configuration. See [Web setup](docs/design/14-web-client.md).
 
 ## Architecture
@@ -86,11 +86,11 @@ flowchart TB
     Frontend["Rust TUI / headless / HTTP frontend"]
     Core["Domain core<br/>Types, transitions, contracts"]
     Runtime["Agent runtime<br/>Policy, lifecycle, cancellation"]
-    Context["Context engine: nexus-context<br/>Estimation, safe reduction, memory projection"]
+    Context["Context engine: nxa-context<br/>Estimation, safe reduction, memory projection"]
     Provider["Provider adapters<br/>Protocol and direct/relay routing"]
     Tools["Tool execution adapters"]
     Container["Container environment crate<br/>Gateway, worker, lifecycle"]
-    Store["nexus-session<br/>TUI default; server opt-in"]
+    Store["nxa-session<br/>TUI default; server opt-in"]
     Builtin["Built-in Rust coding tools"]
     Bridge["Command plugin adapter<br/>Manifest + sandboxed runtime"]
     Plugins["User-installed local commands<br/>checks, LSP, MCP bridge"]

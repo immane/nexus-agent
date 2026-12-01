@@ -101,7 +101,7 @@ Reported provider input was below the configured window, but that alone is not
 proof of an exact hard total-token bound for every invocation. A complete claim
 requires input and generated-output accounting, coverage of summary/retry calls,
 and verified backend counting/context behavior. A model name containing `92k`
-does not prove its serving window, and the Nexus setting does not itself
+does not prove its serving window, and the nxa setting does not itself
 reconfigure Ollama's allocated context.
 
 ## 3. Current implementation and root-cause hypotheses
@@ -109,7 +109,7 @@ reconfigure Ollama's allocated context.
 ### Budget arithmetic
 
 `ContextManagementSettings::output_reserve_tokens` in
-`crates/nexus-core/src/context.rs` reserves:
+`crates/nxa-core/src/context.rs` reserves:
 
 ```text
 R = max(clamp(floor(W / 4), 1, 16384), configured_task_output_cap_or_zero)
@@ -127,14 +127,14 @@ remove the safety margin just to obtain a passing budget check.
 
 ### Protected floor and replacement memory
 
-`plan_summary_reduction` in `crates/nexus-context/src/lib.rs` retains the current
+`plan_summary_reduction` in `crates/nxa-context/src/lib.rs` retains the current
 task, existing deterministic evidence, and the newest three complete tool groups.
 A group can contain multiple parallel calls, long arguments, output, and required
 reasoning. Older uncertain effects are represented by deterministic evidence,
 not merely by model-written memory. Some groups must remain pinned.
 
 `prepare_context_request` in
-`crates/nexus-runtime/src/runtime/context_compaction.rs` plans with the maximum
+`crates/nxa-runtime/src/runtime/context_compaction.rs` plans with the maximum
 accepted replacement memory: 8,192 bytes. At the initial estimate scale this is
 approximately 3,414 tokens before framing, already above the 16K profile's
 1,638-token target. The target is therefore best effort, not an attainable
@@ -214,7 +214,7 @@ request purposes, retries, unavailable usage, summary commits, discarded output,
 and persistence errors.
 
 Primary files: runtime `context_compaction.rs` and `runtime.rs`,
-`tools/benchmarks/run_nexus_swe_task.py`, and `tools/benchmarks/context_metrics.py`.
+`tools/benchmarks/run_nxa_swe_task.py`, and `tools/benchmarks/context_metrics.py`.
 Prefer existing diagnostic channels; a new public event needs schema review.
 
 Exit criterion: deterministic traces explain every limit and dispatched budget,
@@ -335,9 +335,9 @@ shrinking-window runtime test covers 94,208, 65,536, and 32,768; include 20,480 
 | Observability | Task/summary/retry counts reconcile; dispatch estimate matches final request; missing Final usage remains incomplete |
 | Regression | 32K/64K/92K behavior, ephemeral conservative paths, and user/default configuration remain compatible |
 
-Primary locations are `crates/nexus-context/src/lib.rs`, runtime
-`context_compaction.rs`, `crates/nexus-integration/tests/context_compaction.rs`,
-and the existing `nexus-openai` provider/conversation tests. Tool changes also
+Primary locations are `crates/nxa-context/src/lib.rs`, runtime
+`context_compaction.rs`, `crates/nxa-integration/tests/context_compaction.rs`,
+and the existing `nxa-openai` provider/conversation tests. Tool changes also
 need native/container parity tests; integration modules in packages with a
 `tests/behavior.rs` entry point must be registered there.
 
@@ -346,11 +346,11 @@ For core/context/runtime changes, the starting command selection is:
 
 ```sh
 cargo fmt --all --check
-cargo nextest run -p nexus-core -p nexus-context -p nexus-runtime --locked --offline
-cargo clippy -p nexus-core -p nexus-context -p nexus-runtime --all-targets --locked --offline -- -D warnings
+cargo nextest run -p nxa-core -p nxa-context -p nxa-runtime --locked --offline
+cargo clippy -p nxa-core -p nxa-context -p nxa-runtime --all-targets --locked --offline -- -D warnings
 ```
 
-Add `nexus-integration`, `nexus-openai`, or tools/container packages only when
+Add `nxa-integration`, `nxa-openai`, or tools/container packages only when
 their subject changes. Use the benchmark Python regression commands documented
 in its README for metric/launcher edits. Do not enable ignored/low-value suites
 as routine validation or treat a live-model run as a substitute for these tests.
@@ -363,8 +363,8 @@ budgets, and declared attempt count. Snapshot only redacted settings and secret
 references; do not copy credentials into evidence. Validate configuration with
 the same executable that will run the task.
 
-Verify backend context configuration separately from the Nexus logical budget.
-If the server cannot enforce/verify 16K, label the experiment a Nexus 16K budget
+Verify backend context configuration separately from the nxa logical budget.
+If the server cannot enforce/verify 16K, label the experiment an nxa 16K budget
 test, not a verified backend 16K allocation test. Detect backend truncation where
 possible; silently truncated input invalidates the context-preservation result.
 Do not unload/reconfigure shared models without authorization.

@@ -32,7 +32,7 @@ container execution remains explicitly selected and feature-gated. Scripted
 headless execution remains fake-only. Provider requests and discovery are a
 separate host capability and are not disabled by the tool-network switch.
 
-`nexus-server` continues listening only on `127.0.0.1`, with existing bearer,
+`nxa-server` continues listening only on `127.0.0.1`, with existing bearer,
 Host/Origin, and browser security checks. Remote Web access, CORS expansion,
 public listeners, and port publishing are outside this proposal.
 
@@ -48,9 +48,9 @@ Baseline before this change, compared with the implementation:
 | Exec environment | Cleared environment, controlled PATH, nonexistent HOME; development temp setup | Preserve credential isolation and existing environment behavior |
 | Runtime authorization | Development/strict policies and exact-call approvals | Preserve existing rules independently of network selection |
 
-Relevant implementation boundaries are `nexus-tools/src/exec.rs`,
-`nexus-tools/src/development.rs`, `nexus-container/src/gateway.rs`, and
-`nexus-container/src/workload.rs`. The container policy and its tests live under
+Relevant implementation boundaries are `nxa-tools/src/exec.rs`,
+`nxa-tools/src/development.rs`, `nxa-container/src/gateway.rs`, and
+`nxa-container/src/workload.rs`. The container policy and its tests live under
 `containers/`. Container native Linux isolation validation remains outstanding;
 passing policy unit tests does not prove effective network isolation.
 
@@ -71,13 +71,13 @@ restarting the process creates sessions with the new resolved default.
 The following observations are based on official documentation inspected during
 design preparation, not a claim about every historical version or deployment.
 
-| Agent | Observed model | Adopt for Nexus |
+| Agent | Observed model | Adopt for nxa |
 | --- | --- | --- |
 | OpenCode V2 | Shell runs with the host user's filesystem, process, and network authority; permission rules govern tool/command authorization | Network usability without attempting to recognize every networking executable |
 | Claude Code | Local shell sandbox is optional and off by default; when enabled, a proxy and domain rules control network access separately from filesystem restrictions | Keep network and filesystem policies independent; consider domain mediation separately |
 | Codex CLI | Workspace-write supports an independent network-access setting, disabled by default; approval policy is separate | Enable networking without disabling the sandbox or bypassing approvals |
 
-Nexus deliberately chooses **default enabled** rather than copying Codex's
+nxa deliberately chooses **default enabled** rather than copying Codex's
 offline default. It also keeps its existing mandatory local filesystem sandbox
 rather than copying OpenCode's full host shell authority. It does not adopt
 Claude Code's proxy, credential injection, automatic unsandboxed retries, or
@@ -91,7 +91,7 @@ References:
 - [Codex sandbox configuration types](https://github.com/openai/codex/blob/main/codex-rs/config/src/types.rs)
 
 These are moving references. Recheck platform-specific backend APIs during
-implementation; documentation about another agent is not evidence that Nexus
+implementation; documentation about another agent is not evidence that nxa
 enforces the same boundary.
 
 ## 4. Effective Policy
@@ -108,7 +108,7 @@ The states intentionally do not promise identical address reachability:
 | Public DNS and outgoing TCP/UDP | Host routing and OS policy | Existing gateway policy | No external IP access |
 | Host loopback / development services | Reachable subject to OS policy | Workload/gateway loopback only, not host loopback | Sandbox-local loopback may remain; host loopback must not be reachable |
 | LAN, VPN-private services, host services | Reachable subject to host routing | Retain existing host/LAN restrictions | Blocked |
-| Cloud metadata endpoints | No separate Nexus network restriction | Retain current non-global/metadata restrictions | Blocked |
+| Cloud metadata endpoints | No separate nxa network restriction | Retain current non-global/metadata restrictions | Blocked |
 | IPv6 | Host capability and routing | Remains denied by the gateway | No external IPv6 access |
 | Incoming services | Local namespace limitation described below | No published ports; keep gateway input restrictions | No externally reachable listener |
 
@@ -312,8 +312,8 @@ an active process's network policy to perform a rollback.
 
 ### Worktree validation snapshot (2026-11-17)
 
-- `cargo nextest run -p nexus-config -p nexus-tools -p nexus-container -p nexus-server -p nexus-tui --locked --offline -j 4`: 1,027 passed; 13 ignored/opt-in tests skipped.
-- The same affected-package suite with `--features nexus-server/container,nexus-tui/container`: 1,035 passed; 13 skipped.
+- `cargo nextest run -p nxa-config -p nxa-tools -p nxa-container -p nxa-server -p nxa-tui --locked --offline -j 4`: 1,027 passed; 13 ignored/opt-in tests skipped.
+- The same affected-package suite with `--features nxa-server/container,nxa-tui/container`: 1,035 passed; 13 skipped.
 - A separate opt-in `offline_gateway_and_shared_namespace` run passed on Docker
   Desktop with a cached immutable gateway image; owned gateways were removed.
 - macOS checks covered strict/development TCP and UDP success/denial, IPv6 TCP,

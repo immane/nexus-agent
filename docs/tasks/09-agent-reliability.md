@@ -30,7 +30,7 @@ Related context: [benchmark observations](../research/agent-benchmarks.md) and t
   missing metrics or retrospectively treat observations as evaluator results.
 - [ ] Correct inaccurate test counts in existing summaries where applicable.
 - [ ] Record the following for every attempt:
-  - Nexus commit, model identity, configuration, and image identities.
+  - nxa commit, model identity, configuration, and image identities.
   - Dataset revision, instance ID, and base commit.
   - Agent terminal outcome, error category, and original reason.
   - Whether a patch was saved and whether official evaluation passed.

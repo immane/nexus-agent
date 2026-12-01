@@ -1,4 +1,8 @@
-# Nexus Agent Architecture Review
+# nxa Architecture Review
+
+> Historical review: written before the project was renamed to nxa.
+> Measurements and preserved external artifact names may retain their
+> original spelling.
 
 **Perspective:** Principal Rust software architecture review  
 **Scope:** Whole-workspace architecture and the provider, runtime, policy, tool, sandbox, TUI, server, and headless execution paths.  
@@ -6,7 +10,7 @@
 
 ## Executive assessment
 
-Nexus Agent has a sound architectural direction and should **not be rewritten**. The core is independent of third-party dependencies, runtime owns execution and policy, adapters implement narrow provider/tool ports, and frontends do not directly execute tools. Strict argument validation, exact approval binding, bounded public event channels, honest effect states, worker quarantine, terminal restoration, and output sanitization are valuable foundations to preserve.
+nxa has a sound architectural direction and should **not be rewritten**. The core is independent of third-party dependencies, runtime owns execution and policy, adapters implement narrow provider/tool ports, and frontends do not directly execute tools. Strict argument validation, exact approval binding, bounded public event channels, honest effect states, worker quarantine, terminal restoration, and output sanitization are valuable foundations to preserve.
 
 The principal risks are not the number of crates or file lengths by themselves. They are:
 
@@ -32,7 +36,7 @@ Severity levels:
 
 #### P1.1 — Server submit selection may not identify the provider actually used
 
-**References:** `crates/nexus-server/src/server.rs:272–342`, `587–623`, `648–719`.
+**References:** `crates/nxa-server/src/server.rs:272–342`, `587–623`, `648–719`.
 
 Provider adapters are selected and attached when a session is created. At submit time, the request's optional provider/model selection is validated and used for usage attribution, but it does not change the adapter already held by that session's runtime. A request can therefore select model B while the session still invokes model A, then record the run against B. A demo session likewise is not converted into a live-provider session merely by specifying a model at submit.
 
@@ -40,7 +44,7 @@ Provider adapters are selected and attached when a session is created. At submit
 
 #### P1.2 — Streaming is not end-to-end bounded
 
-**References:** `crates/nexus-runtime/src/runtime.rs:959–985`, `1047–1085`; `crates/nexus-openai/src/provider.rs:423–441`; `crates/nexus-runtime/src/runtime.rs:2471–2478`.
+**References:** `crates/nxa-runtime/src/runtime.rs:959–985`, `1047–1085`; `crates/nxa-openai/src/provider.rs:423–441`; `crates/nxa-runtime/src/runtime.rs:2471–2478`.
 
 The runtime's provisional provider path uses an unbounded channel. The TLS stdout pump uses an unbounded `std::sync::mpsc::channel`. Provisional identity sets have no explicit cardinality cap; usage updates can generate control events; and the control outbox's finite-growth rationale assumes a finite event count that provisional input does not enforce. Full provider-batch validation happens after streaming, so it cannot constrain memory already queued.
 
@@ -50,7 +54,7 @@ Public bounded event channels do not make the whole pipeline bounded.
 
 #### P1.3 — Closed control channel can trigger repeated flusher scheduling
 
-**References:** `crates/nexus-runtime/src/runtime.rs:2495–2535`.
+**References:** `crates/nxa-runtime/src/runtime.rs:2495–2535`.
 
 When `reserve().await` fails, the flusher puts the event back into the outbox and marks the control channel closed. At function exit, a nonempty outbox causes another flusher to be scheduled. A consumer that closes while committed events remain may therefore produce repeated tasks that take an event, fail on the closed channel, restore it, and reschedule.
 
@@ -58,7 +62,7 @@ When `reserve().await` fails, the flusher puts the event back into the outbox an
 
 #### P1.4 — Exec child and pipe ownership is incomplete on some exit paths
 
-**References:** `crates/nexus-tools/src/exec.rs:205–235`, `354–359`, `405–414`.
+**References:** `crates/nxa-tools/src/exec.rs:205–235`, `354–359`, `405–414`.
 
 After the direct child exits, the executor joins stdout/stderr reader threads. A descendant retaining a pipe can keep those threads blocked after the main child has exited and after deadline polling has stopped. `try_wait()` error handling does not share a clear cleanup path. Stopping reads once the output cap is reached can also change child behavior instead of draining and discarding excess output. Process-group termination is not proof that every descendant terminated. The startup sandbox probe uses synchronous `.status()` without an explicit timeout.
 
@@ -66,7 +70,7 @@ After the direct child exits, the executor joins stdout/stderr reader threads. A
 
 #### P1.5 — Canonical path checks are not race-free filesystem capabilities
 
-**References:** `crates/nexus-permissions/src/lib.rs:105–138`; `crates/nexus-tools/src/development.rs:75–116`; `crates/nexus-tools/src/fs.rs:95–120`, `737–757`, `936–967`.
+**References:** `crates/nxa-permissions/src/lib.rs:105–138`; `crates/nxa-tools/src/development.rs:75–116`; `crates/nxa-tools/src/fs.rs:95–120`, `737–757`, `936–967`.
 
 The implementation documents the check/use race correctly. Repeating canonicalization does not eliminate the gap between checking a path and opening or mutating it. Writes and patches also truncate existing files in place; interruption or write failure may leave partial content, and patch read/modify/write can overwrite intervening changes.
 
@@ -76,7 +80,7 @@ No race attack was reproduced in this review; this is a code-path and documented
 
 #### P1.6 — Loopback server trust boundary is weak when real tools are enabled
 
-**References:** `crates/nexus-server/src/main.rs:3–7`, `187–193`; `crates/nexus-server/src/server.rs:157–174`, `284–285`; `crates/nexus-server/src/http.rs:77–80`.
+**References:** `crates/nxa-server/src/main.rs:3–7`, `187–193`; `crates/nxa-server/src/server.rs:157–174`, `284–285`; `crates/nxa-server/src/http.rs:77–80`.
 
 The server is explicitly test-only, unauthenticated, and loopback-bound; any local process can submit, approve, and cancel. When real development tools are enabled, this is an actual tool-execution entry point. Each connection creates a thread without a concurrency cap; sessions have no cap or removal lifecycle; SSE and socket write lifecycle limits are incomplete. Loopback binding reduces network exposure but is not caller authorization.
 
@@ -86,7 +90,7 @@ The server is explicitly test-only, unauthenticated, and loopback-bound; any loc
 
 #### P2.1 — Tool names and JSON fields implicitly define policy
 
-**References:** `crates/nexus-runtime/src/policy.rs:41`, `186–228`; `crates/nexus-runtime/src/runtime.rs:1415–1420`.
+**References:** `crates/nxa-runtime/src/policy.rs:41`, `186–228`; `crates/nxa-runtime/src/runtime.rs:1415–1420`.
 
 Runtime policy recognizes hard-coded names such as `host_read`, `host_write`, and `host_exec`, and interprets fields such as `path` and `write_dir`. Adding a tool requires editing central runtime logic. Tool descriptions or plugin declarations must not be allowed to grant their own trust, but tool-name inference is also an unnecessarily implicit host contract.
 
@@ -94,7 +98,7 @@ Runtime policy recognizes hard-coded names such as `host_read`, `host_write`, an
 
 #### P2.2 — Resource scope is a string protocol shared across layers
 
-**References:** `crates/nexus-core/src/approval.rs:55–73`; `crates/nexus-tools/src/development.rs:83`; `crates/nexus-tools/src/exec.rs:177`.
+**References:** `crates/nxa-core/src/approval.rs:55–73`; `crates/nxa-tools/src/development.rs:83`; `crates/nxa-tools/src/exec.rs:177`.
 
 Values such as `path:...`, `exec-directory:...`, and `exec:workspace` are constructed and interpreted by different components. This mixes authorization data with presentation labels and makes correctness depend on exact string agreement.
 
@@ -102,7 +106,7 @@ Values such as `path:...`, `exec-directory:...`, and `exec:workspace` are constr
 
 #### P2.3 — TUI configuration has multiple mutable session copies
 
-**References:** `crates/nexus-tui/src/main.rs:395–399`, `441–446`, `966–980`, `1300–1318`.
+**References:** `crates/nxa-tui/src/main.rs:395–399`, `441–446`, `966–980`, `1300–1318`.
 
 Each session slot clones the startup configuration and may save it to the same path. Concurrent/background sessions can overwrite one another's recent-model updates.
 
@@ -110,7 +114,7 @@ Each session slot clones the startup configuration and may save it to the same p
 
 #### P2.4 — TUI model usage can be attributed to the selection at run completion
 
-**References:** `crates/nexus-tui/src/main.rs:1105`, `1300–1302`, `1366`.
+**References:** `crates/nxa-tui/src/main.rs:1105`, `1300–1302`, `1366`.
 
 The active model can change while a run is active, while recent usage is recorded from the current `active_model` when the terminal event is applied. That can attribute a completed run to a model other than the one selected by its provider adapter.
 
@@ -118,7 +122,7 @@ The active model can change while a run is active, while recent usage is recorde
 
 #### P2.5 — Limit fields and effective budgets do not consistently line up
 
-**References:** `crates/nexus-core/src/limits.rs:38–41`; `crates/nexus-runtime/src/runtime.rs:382–412`; `crates/nexus-openai/src/provider.rs:23`; `crates/nexus-runtime/src/protocol.rs:153–157`.
+**References:** `crates/nxa-core/src/limits.rs:38–41`; `crates/nxa-runtime/src/runtime.rs:382–412`; `crates/nxa-openai/src/provider.rs:23`; `crates/nxa-runtime/src/protocol.rs:153–157`.
 
 Event-capacity fields are present in `Limits`, while channel construction uses constants. Model response text/reasoning budgets reuse tool-output concepts; the OpenAI adapter allows an 8 MiB response while default runtime validation caps text/reasoning at 256 KiB. This makes it hard to know which values are hard ceilings, configurable budgets, or effective budgets.
 
@@ -126,7 +130,7 @@ Event-capacity fields are present in `Limits`, while channel construction uses c
 
 #### P2.6 — Streaming has a provisional representation and an authoritative batch
 
-**References:** `crates/nexus-core/src/provider.rs:690–718`; `crates/nexus-runtime/src/runtime.rs:168–177`, `1047–1209`.
+**References:** `crates/nxa-core/src/provider.rs:690–718`; `crates/nxa-runtime/src/runtime.rs:168–177`, `1047–1209`.
 
 The provider emits provisional events and later returns a complete batch. Runtime tracks published item keys to avoid replay while separately validating and ingesting the authoritative batch. This can be valid, but the contract must define prefix/batch consistency and failure behavior; bookkeeping currently adds conceptual complexity.
 
@@ -134,7 +138,7 @@ The provider emits provisional events and later returns a complete batch. Runtim
 
 #### P2.7 — Event ordering and merging responsibilities differ by frontend
 
-**References:** `crates/nexus-tui/src/main.rs:823–948`; `crates/nexus-headless/src/lib.rs:464–468`; `crates/nexus-server/src/server.rs:879–985`.
+**References:** `crates/nxa-tui/src/main.rs:823–948`; `crates/nxa-headless/src/lib.rs:464–468`; `crates/nxa-server/src/server.rs:879–985`.
 
 The TUI reorders two channels; headless retains then sorts; server forwards selected events and drains predecessors before terminal, but does not use the same reorder policy. This can produce frontend-specific sequence behavior.
 
@@ -142,7 +146,7 @@ The TUI reorders two channels; headless retains then sorts; server forwards sele
 
 #### P2.8 — Development file wrappers rebuild and redispatch existing tools
 
-**References:** `crates/nexus-tools/src/development.rs:26–38`, `75–116`.
+**References:** `crates/nxa-tools/src/development.rs:26–38`, `75–116`.
 
 The development constructor creates tools to obtain descriptors, rewrites descriptions, then the wrapper parses arguments, resolves scope, selects an implementation by tool name, reconstructs that tool, rewrites JSON arguments, and calls it. This makes reuse indirect and binds behavior to names.
 
@@ -150,7 +154,7 @@ The development constructor creates tools to obtain descriptors, rewrites descri
 
 #### P2.9 — Provider configuration distinguishes routing but not protocol families
 
-**References:** `crates/nexus-config/src/model.rs:95–100`; `crates/nexus-openai/src/provider.rs:221–231`; `crates/nexus-tui/src/main.rs:540–542`.
+**References:** `crates/nxa-config/src/model.rs:95–100`; `crates/nxa-openai/src/provider.rs:221–231`; `crates/nxa-tui/src/main.rs:540–542`.
 
 `AdapterKind::Direct/Relay` describes routing, not whether a provider speaks Chat Completions, Responses, Anthropic Messages, or another protocol. TUI's dynamic provider wrapper advertises capabilities from a fake provider rather than from the adapter selected for the run.
 
@@ -158,7 +162,7 @@ The development constructor creates tools to obtain descriptors, rewrites descri
 
 #### P2.10 — Core contains parallel models not used by the real runtime path
 
-**References:** `crates/nexus-core/src/content.rs:299–393`; `crates/nexus-core/src/provider.rs:135–188`; `crates/nexus-core/src/execution.rs:113–147`.
+**References:** `crates/nxa-core/src/content.rs:299–393`; `crates/nxa-core/src/provider.rs:135–188`; `crates/nxa-core/src/execution.rs:113–147`.
 
 `AssistantTurn`/`CompletedTurn` exist alongside the production `ModelContextItem` plus `validate_batch` flow. `CompletedTurn` documentation says dispatch/admission takes it, but runtime does not. Core also carries duplicate credential-reference concepts and legacy elapsed/bool context paths used by fixtures.
 
@@ -166,7 +170,7 @@ The development constructor creates tools to obtain descriptors, rewrites descri
 
 #### P1 validation gap — Sandbox evidence is asymmetric across platforms
 
-**References:** `crates/nexus-tools/tests/exec_sandbox.rs:55–87`, `89–226`; `.github/workflows/ci.yml:51–74`.
+**References:** `crates/nxa-tools/tests/exec_sandbox.rs:55–87`, `89–226`; `.github/workflows/ci.yml:51–74`.
 
 On Linux, the basic exec test can pass by asserting a fail-closed denial when sandbox tooling is absent. Network, outside-root, and credential-isolation coverage in this test file is predominantly macOS-specific. Linux CI success therefore does not establish Linux sandbox isolation.
 

@@ -1,8 +1,10 @@
 # Distribution and compatibility measurements
 
 These are local measurements, not published release sizes or a platform support
-matrix. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
-evidence, and [GitHub Releases](https://github.com/immane/nexus-agent/releases)
+matrix. Figures recorded before the project was renamed to `nxa` keep their
+original measurements; current binary and artifact names are used in this
+document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
+evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
 ## macOS desktop package size
@@ -14,7 +16,7 @@ same server features, including optional container support.
 | Artifact | Previous build | Size-optimized build | Reduction |
 | --- | ---: | ---: | ---: |
 | `.app` on disk (`du -sk`) | 5,960 KiB | 4,124 KiB | 30.8% |
-| Bundled `nexus-server` | 5,738,256 bytes | 3,913,024 bytes | 31.8% |
+| Bundled `nxa-server` | 5,738,256 bytes | 3,913,024 bytes | 31.8% |
 | DMG | 2,715,501 bytes | 1,468,701 bytes | 45.9% |
 | App ZIP | 2,219,141 bytes | 1,671,112 bytes | 24.7% |
 
@@ -44,16 +46,16 @@ not when the WebKit workspace becomes interactive.
 ## Native CLI archives at M0 close
 
 These local `0.2.4-alpha` archives used rustc 1.99.0, locked dependencies, the
-standard release profile, and the `nexus-tui/container` and
-`nexus-server/container` features. They differ from the default-feature TUI
+standard release profile, and the `nxa-tui/container` and
+`nxa-server/container` features. They differ from the default-feature TUI
 startup builds. Sizes below are in bytes.
 
 | Artifact / installed file | macOS arm64 | Linux x86_64 |
 | --- | ---: | ---: |
-| `nexus-tui` | 5,935,488 | 6,935,392 |
-| `nexus-server` | 4,253,344 | 4,805,376 |
-| `nexus-headless` | 2,456,624 | 2,808,864 |
-| `nexus-config` | 26,191 | 26,191 |
+| `nxa-tui` | 5,935,488 | 6,935,392 |
+| `nxa-server` | 4,253,344 | 4,805,376 |
+| `nxa-headless` | 2,456,624 | 2,808,864 |
+| `nxa-config` | 26,191 | 26,191 |
 | Four installed commands | 12,671,647 | 14,575,823 |
 | Complete `.tar.gz` archive | 4,700,780 | 5,173,727 |
 
@@ -70,14 +72,14 @@ Recorded on **2026-11-10** on one Raspberry Pi 3 Model B+ Rev 1.3 (4× ARMv7,
 1.4 GHz configured, 927 MiB RAM, 802 MiB available), running Raspbian GNU/Linux 9
 (Stretch), Linux 4.14.34-v7+, glibc 2.24, Python 3.5.3, and GCC 6.3.0. The custom
 `0.3.0-alpha` build used rustc 1.99.0 and `armv7-unknown-linux-musleabihf` with
-default features (no container support). `nexus-config` is a shell script.
+default features (no container support). `nxa-config` is a shell script.
 
 | Installed command | Bytes |
 | --- | ---: |
-| `nexus-tui` | 6,083,936 |
-| `nexus-server` | 4,717,064 |
-| `nexus-headless` | 2,718,328 |
-| `nexus-config` | 26,191 |
+| `nxa-tui` | 6,083,936 |
+| `nxa-server` | 4,717,064 |
+| `nxa-headless` | 2,718,328 |
+| `nxa-config` | 26,191 |
 | Total | 13,545,519 |
 
 | Measurement | Samples | Result |

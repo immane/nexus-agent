@@ -6,7 +6,7 @@ Status: Partial, feature-gated and explicitly selectable through TUI/server star
 
 | Area | Implemented prototype | Still not implemented / validated |
 | --- | --- | --- |
-| Build | `nexus-container` owns the `container-worker` and `container-keeper` targets; TUI/server `container` features enable the crate and forward its binary features; local default build remains unchanged | Supported release artifacts, amd64 image inputs |
+| Build | `nxa-container` owns the `container-worker` and `container-keeper` targets; TUI/server `container` features enable the crate and forward its binary features; local default build remains unchanged | Supported release artifacts, amd64 image inputs |
 | Transport/tools | Bounded Docker worker protocol/transport, workspace file adapters, container `host_exec`, shared poison state | Native Linux isolation validation; tool cancellation stops local transport and quarantines uncertain remote work |
 | Lifecycle | Gateway/workload creation, keeper health gate, exact ID/label checks, two-slot process-local cap, TUI/server session ownership, cleanup/quarantine | Durable restart reconciliation or operator cleanup UX; cancellation/expiry behavior beyond normal runtime/session drop |
 | Ownership | Owner-only records under XDG state path (fallback `~/.local/state`); process lock; stale state blocks admission | Automatic stale-resource recovery; no record is ever automatically trusted as authority to delete after restart |
@@ -62,16 +62,16 @@ The prototype is kept behind additive Cargo features and is explicitly exposed t
 
 | Existing location | Current responsibility | Proposed change |
 | --- | --- | --- |
-| `crates/nexus-core/src/tool.rs` | `ToolPort`, bounded `ToolContext`, cancellation/deadline and approved scope | Preserve the tool execution port; add only a narrow container-scope representation if existing scope cannot encode it safely |
-| `crates/nexus-runtime/src/policy.rs` | Strict/development and feature-gated container authorization | Bind future grants to an environment generation if lifecycle recreation is introduced |
-| `crates/nexus-tools/src/development.rs` | Shared local tool registration and adapters | Keep the adapter boundary narrow |
-| `crates/nexus-container/src/*.rs` | Feature-gated gateway/workload, transport, worker, keeper and ownership prototype | Complete restart recovery and isolation validation before security claims |
-| `crates/nexus-tools/src/fs.rs`, `fs_access/` | Descriptor-bound file operations | Reuse inside a Linux worker rooted at `/workspace`, not on the host |
-| `crates/nexus-tools/src/exec.rs` | Mandatory local OS sandbox | Leave local behavior unchanged; container commands use a separate adapter |
-| `crates/nexus-tui/src/main.rs` | Startup parsing, session composition, notices; mode switching is disabled for container sessions | Implement verified workload recreation before supporting read-only mode transitions |
-| `crates/nexus-server/src/main.rs`, `server.rs` | CLI, `ToolsMode`, per-session composition/cleanup under authenticated real-tools admission | Keep container setup off the sessions-map lock and cleanup outside it |
-| `crates/nexus-headless/src/main.rs` | Scripted fake runner | Preserve fake-only behavior; reject container selection rather than implying real execution |
-| `crates/nexus-config` | User/provider/mode configuration | No persistent container configuration required in the first release |
+| `crates/nxa-core/src/tool.rs` | `ToolPort`, bounded `ToolContext`, cancellation/deadline and approved scope | Preserve the tool execution port; add only a narrow container-scope representation if existing scope cannot encode it safely |
+| `crates/nxa-runtime/src/policy.rs` | Strict/development and feature-gated container authorization | Bind future grants to an environment generation if lifecycle recreation is introduced |
+| `crates/nxa-tools/src/development.rs` | Shared local tool registration and adapters | Keep the adapter boundary narrow |
+| `crates/nxa-container/src/*.rs` | Feature-gated gateway/workload, transport, worker, keeper and ownership prototype | Complete restart recovery and isolation validation before security claims |
+| `crates/nxa-tools/src/fs.rs`, `fs_access/` | Descriptor-bound file operations | Reuse inside a Linux worker rooted at `/workspace`, not on the host |
+| `crates/nxa-tools/src/exec.rs` | Mandatory local OS sandbox | Leave local behavior unchanged; container commands use a separate adapter |
+| `crates/nxa-tui/src/main.rs` | Startup parsing, session composition, notices; mode switching is disabled for container sessions | Implement verified workload recreation before supporting read-only mode transitions |
+| `crates/nxa-server/src/main.rs`, `server.rs` | CLI, `ToolsMode`, per-session composition/cleanup under authenticated real-tools admission | Keep container setup off the sessions-map lock and cleanup outside it |
+| `crates/nxa-headless/src/main.rs` | Scripted fake runner | Preserve fake-only behavior; reject container selection rather than implying real execution |
+| `crates/nxa-config` | User/provider/mode configuration | No persistent container configuration required in the first release |
 
 The dependency direction remains frontend composition → concrete tools and runtime; runtime → domain types/shared validation. Runtime must not import Docker adapters. Do not introduce a universal execution framework, plugin registry, or permission DSL.
 
@@ -105,14 +105,14 @@ not passed the native Linux gate.
 
 ## Build and Distribution
 
-Local remains an unconditional capability in `nexus-tools`. The separate
-`nexus-container` crate owns gateway/workload lifecycles, Docker transports,
+Local remains an unconditional capability in `nxa-tools`. The separate
+`nxa-container` crate owns gateway/workload lifecycles, Docker transports,
 container registrations, and the `container-worker`/`container-keeper` targets.
 TUI and server forward their opt-in `container` feature to the crate; the
 default build remains local-only.
 
 The `container-worker` and `container-keeper` features gate their binaries in
-`nexus-container`. The workload image builds both Linux executables in its
+`nxa-container`. The workload image builds both Linux executables in its
 digest-pinned musl/Alpine builder stage. The image defaults currently pin arm64
 manifests; do not claim amd64 support.
 
@@ -121,7 +121,7 @@ Verified prototype build (not a release command):
 ```sh
 docker buildx build --platform linux/arm64 --load \
   -f containers/workload/Dockerfile \
-  -t nexus-workload-prototype:dev .
+  -t nxa-workload-prototype:dev .
 ```
 
 This build succeeded on Docker Desktop using the pinned image manifests and Rust 1.99.0 musl toolchain. The Alpine CA package version is pinned, but repository availability and complete build reproducibility are not guaranteed. See [`containers/workload/README.md`](../../containers/workload/README.md).
@@ -130,16 +130,16 @@ Current build commands (the combined feature build is experimental):
 
 ```sh
 # Local-only artifacts, unchanged default capability.
-cargo build --release -p nexus-tui -p nexus-server --locked --offline
+cargo build --release -p nxa-tui -p nxa-server --locked --offline
 
 # Both backends. Package-qualified features make forwarding explicit.
-cargo build --release -p nexus-tui -p nexus-server --locked --offline \
-  --features nexus-tui/container,nexus-server/container
+cargo build --release -p nxa-tui -p nxa-server --locked --offline \
+  --features nxa-tui/container,nxa-server/container
 ```
 
 Cargo features are additive and may unify across workspace dependencies. Produce and measure local-only and combined release artifacts in separate target directories; do not infer a local-only artifact from a mixed workspace build. Test each frontend independently as well as together.
 
-Use `std::process::Command` with a fixed argument vector to invoke an independently installed Docker CLI; do not add a Docker SDK initially. Never embed Docker Desktop, a VM, or image layers in the Nexus executable, and never download them during Cargo builds. No container check, daemon contact, or image download occurs when the selected backend is local.
+Use `std::process::Command` with a fixed argument vector to invoke an independently installed Docker CLI; do not add a Docker SDK initially. Never embed Docker Desktop, a VM, or image layers in the nxa executable, and never download them during Cargo builds. No container check, daemon contact, or image download occurs when the selected backend is local.
 
 Record executable size, dependency closure, build time, warm local startup, container readiness time, image compressed/unpacked size, VM footprint, and cache use separately. No numerical size/startup promise is justified before measurements. Ship named local-only and container-capable artifacts; do not create a container-only build variant initially.
 
@@ -148,19 +148,19 @@ Record executable size, dependency closure, build time, warm local startup, cont
 Implemented experimental CLI (feature-gated; not a release workflow):
 
 ```sh
-nexus-tui --execution local --tools-root /absolute/project
-nexus-tui --run container --tools-root /absolute/project
-nexus-tui --execution container --tools-root /absolute/project
+nxa-tui --execution local --tools-root /absolute/project
+nxa-tui --run container --tools-root /absolute/project
+nxa-tui --execution container --tools-root /absolute/project
 
-nexus-server --tools real --execution container \
-  --tools-root /absolute/project --auth-token-env NEXUS_SERVER_TOKEN
+nxa-server --tools real --execution container \
+  --tools-root /absolute/project --auth-token-env NXA_SERVER_TOKEN
 ```
 
 `--execution local|container` defaults to `local`; `--run` is an exact alias with the same values. Omission preserves existing local, fake/demo, and strict-tools behavior. Container selection uses `--tools-root` when supplied and otherwise defaults to the current working directory, matching local mode. Gateway/workload references are stored in the shared user config under `container_images.gateway` and `container_images.workload`; `--gateway-image` and `--container-image` override each field independently. Mutable tags are resolved by local `docker image inspect` to immutable IDs before strict container validation. No image is pulled or built. The server additionally requires `--tools real`; `--tools fake --execution container` is a usage error. `--strict-tools --execution container` is rejected rather than silently ignored. Unknown values, missing values, and contradictory/repeated execution selections are rejected before side effects.
 
 A local-only binary recognizes a container request and returns a clear unsupported-build error with the feature/build remedy. It never substitutes local execution or fake tools. Container-only options with local execution are rejected.
 
-Use the shared config's optional `container_images` object (or the two CLI overrides) to name locally installed gateway/workload images. For example: `{ "container_images": { "gateway": "nexus-gateway:dev", "workload": "nexus-workload:dev" } }`. Missing local images fail with an instruction to install the image; there is no pull/build fallback. There is no approved default: the arm64 prototype image is not a release artifact. Before workspace access, validate protocol, architecture, user, and image layout; supply the controlled worker/keeper entrypoint rather than executing a custom image default. Custom images remain trusted operator choices and must not weaken enforced create options.
+Use the shared config's optional `container_images` object (or the two CLI overrides) to name locally installed gateway/workload images. For example: `{ "container_images": { "gateway": "nxa-gateway:dev", "workload": "nxa-workload:dev" } }`. Missing local images fail with an instruction to install the image; there is no pull/build fallback. There is no approved default: the arm64 prototype image is not a release artifact. Before workspace access, validate protocol, architecture, user, and image layout; supply the controlled worker/keeper entrypoint rather than executing a custom image default. Custom images remain trusted operator choices and must not weaken enforced create options.
 
 Missing local images fail with an actionable install-first message. There is no pull flag or automatic image build, daemon installation, context switching, or privilege escalation.
 
@@ -269,7 +269,7 @@ Preparation limits: 2 seconds for local CLI/daemon probes, 120 seconds for gatew
 
 Environment state is explicit: unprepared, preparing, ready, invalidated, cleaning, removed, or unknown/quarantined. Bind every authorization to an environment generation; never reuse old scopes after recreation. Record the actual IDs returned by create and inspect them; resource names are random host-generated correlation labels, not session IDs used directly as paths or authority.
 
-The prototype labels gateway/workload resources with generated identities and records full IDs after inspection. An owner-only JSON record stores only generated names/IDs and trusted Docker/resolver paths under `XDG_STATE_HOME/nexus-agent/container` (fallback `~/.local/state/nexus-agent/container`). A `create_new` process lock prevents concurrent Nexus ownership. Any leftover record or stale lock blocks admission; automatic stale-resource cleanup/reconciliation is deliberately absent. Records contain no workspace content, conversation, or credentials. This is fail-closed blocking, not crash recovery.
+The prototype labels gateway/workload resources with generated identities and records full IDs after inspection. An owner-only JSON record stores only generated names/IDs and trusted Docker/resolver paths under `XDG_STATE_HOME/nxa/container` (fallback `~/.local/state/nxa/container`). A `create_new` process lock prevents concurrent nxa ownership. Any leftover record or stale lock blocks admission; automatic stale-resource cleanup/reconciliation is deliberately absent. Records contain no workspace content, conversation, or credentials. This is fail-closed blocking, not crash recovery.
 
 The prototype attempts bounded workload-then-gateway cleanup and only deletes resources after exact ID/label inspection. Uncertain cleanup keeps ownership metadata and quarantines capacity; ambiguous Docker create/start outcomes retain the record instead of treating a momentary absence as proof. `Drop` provides best-effort cleanup only. The prototype has no dedicated per-session network object, no restart reconciliation UX, and no stale record removal. Never run global prune, remove user images, or delete the host workspace.
 
@@ -293,7 +293,7 @@ Live container tests must be explicit opt-in, use preloaded pinned fixture image
 
 | Area | Required evidence |
 | --- | --- |
-| Build variants | Local-only default and feature-gated `nexus-container`, TUI, and server builds compile |
+| Build variants | Local-only default and feature-gated `nxa-container`, TUI, and server builds compile |
 | Local compatibility | Existing fake, strict, development, provider, plan, approval, server authentication, and sandbox tests remain unchanged in meaning |
 | CLI and UI | `--execution local|container` exists; local is default. Container uses `--tools-root` or defaults to cwd, plus immutable gateway/workload digest references. No implicit pull flow is implemented; startup emits an isolation warning |
 | Files | All five file tools operate in the container; traversal/symlink swaps and host absolute paths fail; special files, nested mounts, socket exposure, Unicode and patch conflicts covered |
@@ -311,13 +311,13 @@ Follow [development testing](../testing.md): run affected-package Cargo commands
 
 ```sh
 cargo fmt --all --check
-cargo nextest run -p nexus-runtime -p nexus-tools -p nexus-container -p nexus-tui -p nexus-server --locked --offline
-cargo clippy -p nexus-runtime -p nexus-tools -p nexus-container -p nexus-tui -p nexus-server \
+cargo nextest run -p nxa-runtime -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server --locked --offline
+cargo clippy -p nxa-runtime -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server \
   --all-targets --locked --offline -- -D warnings
-cargo nextest run -p nexus-runtime -p nexus-tools -p nexus-container -p nexus-tui -p nexus-server \
-  --features nexus-tui/container,nexus-server/container --locked --offline
-cargo clippy -p nexus-runtime -p nexus-tools -p nexus-container -p nexus-tui -p nexus-server \
-  --features nexus-tui/container,nexus-server/container \
+cargo nextest run -p nxa-runtime -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server \
+  --features nxa-tui/container,nxa-server/container --locked --offline
+cargo clippy -p nxa-runtime -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server \
+  --features nxa-tui/container,nxa-server/container \
   --all-targets --locked --offline -- -D warnings
 ```
 

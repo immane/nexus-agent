@@ -1,6 +1,6 @@
-# Contributing to Nexus Agent
+# Contributing to nxa
 
-Thanks for helping improve Nexus Agent. The project is an evolving Rust coding
+Thanks for helping improve nxa. The project is an evolving Rust coding
 agent in alpha, with a live TUI, loopback HTTP/SSE server, provider adapters,
 and local or opt-in container-backed tools. Real coding tasks have been
 evaluated, but neither M0 acceptance nor cross-platform security readiness is
@@ -27,8 +27,8 @@ in `Cargo.lock`. Install `cargo-nextest` for the documented integration-test
 workflow.
 
 ```sh
-git clone https://github.com/immane/nexus-agent.git
-cd nexus-agent
+git clone https://github.com/immane/nxa.git
+cd nxa
 cargo build --workspace --locked --offline
 ```
 
@@ -44,8 +44,8 @@ change, the usual checks are:
 
 ```sh
 cargo fmt --all -- --check
-cargo nextest run -p nexus-tui --locked --offline
-cargo clippy -p nexus-tui --all-targets --locked --offline -- -D warnings
+cargo nextest run -p nxa-tui --locked --offline
+cargo clippy -p nxa-tui --all-targets --locked --offline -- -D warnings
 ```
 
 Use the relevant package selection for other changes. Add deterministic tests

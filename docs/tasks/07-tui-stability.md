@@ -22,28 +22,28 @@ the draw path.
 These are code-based hypotheses to validate with measurements, not established
 user-facing performance claims:
 
-- `crates/nexus-tui/src/main.rs`: `interactive_loop` consumes terminal input
+- `crates/nxa-tui/src/main.rs`: `interactive_loop` consumes terminal input
   from `handle_key_batch` on the 50 ms timer tick. Input can therefore wait for
   a tick even when it is already available. Stream events can also trigger a
   draw before the normal redraw gate is consulted.
-- `crates/nexus-tui/src/main.rs`: `read_input` polls synchronously and drains
+- `crates/nxa-tui/src/main.rs`: `read_input` polls synchronously and drains
   non-key/non-mouse events, including resize and paste reports. There is no
   dedicated paste editing path.
-- `crates/nexus-tui/src/state.rs`: `visible_lines` derives total retained
+- `crates/nxa-tui/src/state.rs`: `visible_lines` derives total retained
   height and materializes `viewport height + scrollback` rows before removing
   the scrollback rows. Large manual scroll offsets may do avoidable allocation
   and rendering work. Total height still visits retained entries, even when
   cached per-entry heights avoid rewrapping.
-- `crates/nexus-tui/src/state.rs`: assistant Markdown is rendered to measure
+- `crates/nxa-tui/src/state.rs`: assistant Markdown is rendered to measure
   height and again to materialize visible rows. The entry height cache does
   not cache the parsed/styled Markdown representation.
-- `crates/nexus-tui/src/main.rs`: pointer hit mapping calls `window_lines`,
+- `crates/nxa-tui/src/main.rs`: pointer hit mapping calls `window_lines`,
   which reconstructs visible text for mouse events instead of reusing the last
   rendered window.
-- `crates/nexus-tui/src/render.rs`: composer height follows logical line count;
+- `crates/nxa-tui/src/render.rs`: composer height follows logical line count;
   wrapped visual rows, caret placement, and hit testing should share one layout
   model before adding inline suggestions.
-- `crates/nexus-tui/src/main.rs`: recent-model persistence occurs in the run
+- `crates/nxa-tui/src/main.rs`: recent-model persistence occurs in the run
   outcome handling path. Measure this path before moving work; configuration
   write failures must remain visible and must not block terminal cleanup.
 
@@ -76,7 +76,7 @@ alone improves responsiveness.
 Before changing the event loop or renderer, add/use deterministic fixtures and
 record the same measurements for a cold start and a warm run where applicable:
 
-1. Build optimized TUI (`cargo build -p nexus-tui --release --locked --offline`)
+1. Build optimized TUI (`cargo build -p nxa-tui --release --locked --offline`)
    and record build profile, target, terminal, OS, and binary size.
 2. Measure key-to-visible-frame latency (p50/p95/max), frame render duration,
    idle CPU over a fixed interval, and time to apply a batch of stream events.
@@ -266,7 +266,7 @@ interrupt interactive input on slow filesystems.
 
 ## Cross-stage stability tests
 
-Register TUI behavior tests in `crates/nexus-tui/tests/behavior.rs`, following
+Register TUI behavior tests in `crates/nxa-tui/tests/behavior.rs`, following
 `docs/testing.md`. Keep UI state/logic tests deterministic and use test doubles
 for filesystem discovery and delayed results. Required regression scenarios:
 
@@ -279,7 +279,7 @@ for filesystem discovery and delayed results. Required regression scenarios:
   long unbroken paths;
 - modal cleanup and terminal restoration on I/O error and normal quit.
 
-Routine validation: `cargo fmt --all --check`, affected `nexus-tui` unit and
+Routine validation: `cargo fmt --all --check`, affected `nxa-tui` unit and
 behavior tests sequentially, then affected-package Clippy. Do not run the
 workspace-wide suite unless explicitly requested. Platform acceptance requires
 separate Linux and macOS terminal/PTY checks; test-backend coverage alone does

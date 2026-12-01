@@ -1,5 +1,9 @@
 # Architecture Migration Plan
 
+> Historical naming: this record was produced before the project was renamed to
+> nxa. Recorded host accounts, preserved artifact names, and measurements retain
+> their original `nexus` spelling.
+
 Status: Implementation and validation evidence is recorded below for the proposed plan based on the [architecture review](../review/ARCHITECTURE_REVIEW.md). This is consolidation of the working agent, not a rewrite, a new M0 lock, or evidence of production security readiness.
 
 ## Linux validation update — 2026-10-31
@@ -14,7 +18,7 @@ with Rust 1.99.0 and Bubblewrap 0.11.1:
   passed, 19 ignored, no failures (including doc tests).
 - `cargo +1.99.0 clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo +1.99.0 fmt --all --check`: passed.
-- `cargo +1.99.0 test -p nexus-tools --locked --offline --test behavior linux_ --
+- `cargo +1.99.0 test -p nxa-tools --locked --offline --test behavior linux_ --
   --ignored --test-threads=1`: four required-backend tests passed. They exercise
   strict project writes, outside read/write denial, loopback TCP denial, and
   development project `.env` masking and external write authorization, plus
@@ -53,7 +57,7 @@ Machine-readable summary: [`evidence/migration-linux-validation-20261102.json`](
 - `cargo fmt --all --check`: passed.
 - `cargo test --workspace --locked --offline -- --test-threads=1`: 2,653
   passed, 0 failed, 26 ignored (including doc tests).
-- `cargo test -p nexus-tools --locked --offline --test behavior linux_ --
+- `cargo test -p nxa-tools --locked --offline --test behavior linux_ --
   --ignored --test-threads=1`: 6 passed, 0 failed. This explicitly enabled
   four real-Bubblewrap tests (confinement/network denial, credential masking,
   approved external writes, timeout cleanup) and two Linux xattr/metadata
@@ -109,7 +113,7 @@ Task dependencies are listed below. Stage gates are the default integration orde
 
 ### M1.1 — Bind server submissions to the session's actual selection
 
-**Findings:** P1.1. **Paths:** `crates/nexus-server/src/server.rs`, `json.rs`, server tests; affected API/setup documentation. **Dependencies:** none.
+**Findings:** P1.1. **Paths:** `crates/nxa-server/src/server.rs`, `json.rs`, server tests; affected API/setup documentation. **Dependencies:** none.
 
 - Retain session-bound provider/model wiring. Store enough validated selection identity to compare a submit request against that binding; do not add a provider router or rebuild the runtime on each submit.
 - Define omitted fields as using the session binding. Define equivalent provider-default/model selections explicitly; reject conflicting selections before accepting a run or recording usage.
@@ -120,7 +124,7 @@ Task dependencies are listed below. Stage gates are the default integration orde
 
 ### M1.2 — Make closed control transport terminal
 
-**Findings:** P1.3; relevant P3 comments. **Paths:** `crates/nexus-runtime/src/runtime.rs`, `transport.rs`, runtime tests. **Dependencies:** none.
+**Findings:** P1.3; relevant P3 comments. **Paths:** `crates/nxa-runtime/src/runtime.rs`, `transport.rs`, runtime tests. **Dependencies:** none.
 
 - Stop flusher scheduling after permanent channel closure. Keep saturation distinct from disconnection and define ownership of an event already removed from the outbox but not delivered.
 - Preserve undelivered-terminal information in the existing outcome/snapshot contract. Do not silently mark a buffered terminal delivered or drop worker ownership.
@@ -148,7 +152,7 @@ Task dependencies are listed below. Stage gates are the default integration orde
 
 **Implementation status: Complete within the supported process-lifecycle contract.** Unix exec pipes are polled nonblocking with a per-pipe drain quantum of 64 KiB; retained output remains capped at 64 KiB per stream. Cleanup grace is 250 ms and the startup probe timeout is 2 s. If pipe reads remain unconfirmed, ownership stays with the worker; the runtime may quarantine it rather than claim cleanup. A one-sided nonblocking-setup failure terminates the original process group, closes read ends without a potentially blocking read, and retains direct-child ownership until reaped. Injected setup/read/wait-error tests verify that failures are not treated as EOF or reaping. Deliberately detached descendants and sandbox escapes are explicitly outside the guarantee, as specified in [tool execution security](../design/06-security.md); their effects remain `Unknown/Uncertain`, and the executor does not claim they were terminated. The Linux and macOS descendant-held-pipe regressions and platform exec tests are recorded below.
 
-**Findings:** P1.4. **Paths:** `crates/nexus-tools/src/exec.rs`, tool exec tests. **Dependencies:** none; validate together with M1.3 when both are integrated.
+**Findings:** P1.4. **Paths:** `crates/nxa-tools/src/exec.rs`, tool exec tests. **Dependencies:** none; validate together with M1.3 when both are integrated.
 
 - Introduce only a private exec resource guard or equivalent local ownership. Cover child spawn, wait failure, pipe-reader failure, deadline, cancellation, and normal completion.
 - Continue draining/discarding output after the retained-output budget is reached. Bound retention independently from process output volume.
@@ -162,7 +166,7 @@ Task dependencies are listed below. Stage gates are the default integration orde
 
 **Implementation status: Verified with race fix.** TUI submission snapshots the live provider selection before runtime dispatch; a second submission cannot replace or clear an already-pending accepted run's snapshot. Accepted run IDs retain their selected model for terminal usage recording, independent of subsequent picker changes. Busy/rejected submissions clear only a snapshot they own and do not create usage attribution. TUI configuration save failures remain transcript notices and do not alter run outcomes.
 
-**Findings:** P2.4. **Paths:** `crates/nexus-tui/src/main.rs`, TUI tests. **Dependencies:** none.
+**Findings:** P2.4. **Paths:** `crates/nxa-tui/src/main.rs`, TUI tests. **Dependencies:** none.
 
 - Capture the actual selection consistently with run acceptance and the per-run provider binding, not merely the display label when the terminal event arrives.
 - Resolve the acceptance-to-first-provider-call race: later selection changes must not alter an accepted run. Use the smallest explicit binding mechanism; any temporary restriction on model switching is a user-visible compatibility decision, not a hidden workaround.
@@ -170,7 +174,7 @@ Task dependencies are listed below. Stage gates are the default integration orde
 
 **Acceptance/tests:** accept A, select B before the first provider invocation and during streaming, complete A, then submit B. Verify actual invocations and recent attribution. Rejected/busy submits create no attribution; terminal duplicates do not record twice; failed config saves remain visible without changing the run outcome.
 
-**Validation evidence:** `cargo fmt --all --check`; `cargo nextest run -p nexus-tui --locked --offline` (497 passed, 11 skipped); `cargo clippy -p nexus-tui --all-targets --locked --offline -- -D warnings` (passed). Regression coverage verifies the pre-provider selection snapshot and run-bound model attribution after the picker changes; no live-provider call was made.
+**Validation evidence:** `cargo fmt --all --check`; `cargo nextest run -p nxa-tui --locked --offline` (497 passed, 11 skipped); `cargo clippy -p nxa-tui --all-targets --locked --offline -- -D warnings` (passed). Regression coverage verifies the pre-provider selection snapshot and run-bound model attribution after the picker changes; no live-provider call was made.
 
 ### M1.6 — Bound server connections, sessions, and SSE lifecycle
 
@@ -226,8 +230,8 @@ encryption or isolate mutually untrusted same-user processes. `auth_flows::real_
 verifies missing/invalid credentials, URL-token rejection, Host/Origin policy,
 and successful same-origin access; parser coverage verifies duplicate
 security/framing header rejection. Validation: `cargo fmt --all --check`,
-`cargo nextest run -p nexus-server --locked --offline` (149 passed), and
-`cargo clippy -p nexus-server --all-targets --locked --offline -- -D warnings`
+`cargo nextest run -p nxa-server --locked --offline` (149 passed), and
+`cargo clippy -p nxa-server --all-targets --locked --offline -- -D warnings`
 passed.
 
 **Findings:** P1.6. **Paths:** server entry/HTTP/route code and tests; security/setup documentation. **Dependencies:** explicit decision D2 below; M1.6 for integration.
@@ -260,11 +264,11 @@ still requires the host allowlist and validated resource authorization.
 Regression tests cover self-described read claims versus host registration,
 name/category disagreement, unknown tools, read-only denial, and no-handler
 denial. Validation: `cargo fmt --all --check`; `cargo nextest run
--p nexus-runtime --locked --offline` (246 passed); affected-package nextest
+-p nxa-runtime --locked --offline` (246 passed); affected-package nextest
 and clippy checks reported passing during implementation; independent
-`cargo clippy -p nexus-core -p nexus-runtime -p nexus-tools -p nexus-fakes
--p nexus-headless -p nexus-server -p nexus-tui -p nexus-openai
--p nexus-integration --all-targets --locked --offline -- -D warnings` passed.
+`cargo clippy -p nxa-core -p nxa-runtime -p nxa-tools -p nxa-fakes
+-p nxa-headless -p nxa-server -p nxa-tui -p nxa-openai
+-p nxa-integration --all-targets --locked --offline -- -D warnings` passed.
 The optional ignored/all-features suite was not run.
 
 **Findings:** P2.1. **Paths:** runtime policy/registration, core tool contracts only where needed, concrete tool/fake registration and tests. **Dependencies:** M1; keep existing automatic behavior covered by tests.
@@ -279,16 +283,16 @@ The optional ignored/all-features suite was not run.
 
 **Implementation status: Verified.** Shared construction and exact matching
 for canonical file, exec-directory, and exec-workspace scope forms now live in
-`nexus-permissions`; runtime policy and the development file/exec adapters use
+`nxa-permissions`; runtime policy and the development file/exec adapters use
 those helpers while preserving the existing serialized strings and opaque,
 bounded `ApprovedScope`. A custom process registration without the concrete
 built-in exec resource remains approval-gated. Validation: `cargo fmt --all
---check`; `cargo test -p nexus-permissions --locked --offline` (4 passed);
-`cargo test -p nexus-runtime --lib --locked --offline` (140 passed);
-`cargo test -p nexus-runtime --test cov_approval_dispatch --locked --offline
--- --test-threads=1` (13 passed); `cargo test -p nexus-tools --test behavior
+--check`; `cargo test -p nxa-permissions --locked --offline` (4 passed);
+`cargo test -p nxa-runtime --lib --locked --offline` (140 passed);
+`cargo test -p nxa-runtime --test cov_approval_dispatch --locked --offline
+-- --test-threads=1` (13 passed); `cargo test -p nxa-tools --test behavior
 --locked --offline -- --test-threads=1` (41 passed); and clippy for
-`nexus-permissions`, `nexus-runtime`, and `nexus-tools` passed with warnings
+`nxa-permissions`, `nxa-runtime`, and `nxa-tools` passed with warnings
 denied. A combined nextest invocation timed out after compilation without
 reporting results; the affected test suites were run sequentially via Cargo's
 test harness instead. No Linux filesystem or sandbox claim is made here.
@@ -321,7 +325,7 @@ workspace/file acceptance suite pass on their documented reference environments.
 This does not establish ACL preservation, every inode flag, all filesystem race
 guarantees, or behavior on every Linux filesystem/distribution.
 
-**Findings:** P1.5. **Paths:** permissions, `crates/nexus-tools/src/fs.rs`, `development.rs`, filesystem tests; platform/security docs. **Dependencies:** M2.2 and accepted D3.
+**Findings:** P1.5. **Paths:** permissions, `crates/nxa-tools/src/fs.rs`, `development.rs`, filesystem tests; platform/security docs. **Dependencies:** M2.2 and accepted D3.
 
 - Inventory read/list/search/write/patch check/use gaps. Choose narrow platform file-access code or a mature capability dependency for supported Linux/macOS guarantees; do not add repeated canonicalization as a claimed race fix.
 - Define symlink, parent traversal, new-file, hardlink, metadata, permission, and file-identity behavior. Preserve current documented behavior or approve and document intentional differences.
@@ -335,14 +339,14 @@ guarantees, or behavior on every Linux filesystem/distribution.
 **Implementation status: macOS and Linux reference backends verified.** On macOS 26.3.1
 (Darwin 25.3.0, arm64), `/usr/bin/sandbox-exec` is present and the serialized
 tools behavior suite passed all 44 tests, including all six exec sandbox tests:
-`cargo test -p nexus-tools --locked --offline --test behavior --
+`cargo test -p nxa-tools --locked --offline --test behavior --
 --test-threads=1`. An earlier parallel test run hit backend-availability
 assertions; use the serialized invocation for this evidence. On the Linux
 reference VM, Bubblewrap 0.11.1 was available and the four explicitly enabled
 Linux tests passed after the M2.3 workspace validation. These results apply to
 the recorded Ubuntu profile only.
 
-**Findings:** P1 validation gap. **Paths:** `crates/nexus-tools/tests/exec_sandbox.rs`, `tests/behavior.rs`, CI workflow if authorized, platform documentation. **Dependencies:** M1.4; repeat relevant tests after M2.3.
+**Findings:** P1 validation gap. **Paths:** `crates/nxa-tools/tests/exec_sandbox.rs`, `tests/behavior.rs`, CI workflow if authorized, platform documentation. **Dependencies:** M1.4; repeat relevant tests after M2.3.
 
 - Maintain separate coverage for backend-unavailable denial and actual sandbox isolation. Add a Linux test lane/environment where the intended backend must be available.
 - Verify allowed project writes, denied outside writes, denied network, protected credential paths, declared external write scope, and cancellation/descendant cleanup. State deliberate platform differences.
@@ -379,15 +383,15 @@ keep the in-memory update.
 
 **Acceptance/tests:** two sessions finish in either order and retain both updates; creating/switching sessions does not overwrite unrelated config; failed saves preserve in-memory changes; per-run attribution and next-run selection remain consistent.
 
-**Validation evidence:** `cargo test -p nexus-tui --locked --offline` (504
-passed, 11 ignored); `cargo clippy -p nexus-tui --all-targets --locked
+**Validation evidence:** `cargo test -p nxa-tui --locked --offline` (504
+passed, 11 ignored); `cargo clippy -p nxa-tui --all-targets --locked
 --offline -- -D warnings` (passed). Added regressions cover serialized
 writeback from two slots and a new session booting from the latest shared
 recent model. No live provider call was made.
 
 ### M3.2 — Share concrete wiring functions, not an application layer
 
-**Implementation status: Verified.** `nexus-tools` now owns shared strict and
+**Implementation status: Verified.** `nxa-tools` now owns shared strict and
 development real-tool set construction. TUI and server still own runtime
 policy, config, and concrete provider assembly; fake/headless wiring remains
 entrypoint-specific. Provider selection resolution also remains frontend
@@ -397,17 +401,17 @@ run time; a common helper would obscure rather than remove those contracts.
 
 **Findings:** P2.8 composition duplication; review target-boundary recommendations. **Paths:** tools constructors, config selection helpers, TUI/server entrypoints and tests. **Dependencies:** M1.1, M2.1–M2.2; M3.1 for TUI integration.
 
-- Extract shared construction of current strict/development tool sets into `nexus-tools`. Keep runtime config and concrete provider assembly at the entrypoints.
+- Extract shared construction of current strict/development tool sets into `nxa-tools`. Keep runtime config and concrete provider assembly at the entrypoints.
 - Put pure configured-provider/model reference resolution in config only where both callers genuinely need it. Config must not import a concrete provider or runtime policy implementation.
 - Preserve frontend-specific credentials/readiness errors and approval-handler defaults. No fake fallback for an invalid live selection, and no new execution loop.
 
 **Acceptance/tests:** equivalent supported configurations yield matching tool identities and permission behavior through both composition roots; custom modes and unknown references fail explicitly; fake/headless limitations remain documented. The runtime does not gain dependencies on concrete adapters or frontends.
 
-**Validation evidence:** `cargo test -p nexus-tools --locked --offline --
---test-threads=1` (53 passed); `cargo test -p nexus-tui --locked --offline`
-(504 passed, 11 ignored); `cargo test -p nexus-server --locked --offline`
+**Validation evidence:** `cargo test -p nxa-tools --locked --offline --
+--test-threads=1` (53 passed); `cargo test -p nxa-tui --locked --offline`
+(504 passed, 11 ignored); `cargo test -p nxa-server --locked --offline`
 (151 passed). No live provider or external endpoint was used. The default
-parallel `nexus-tools` invocation had two sandbox probe availability failures;
+parallel `nxa-tools` invocation had two sandbox probe availability failures;
 the serialized run passed, consistent with the recorded macOS probe-cap
 concurrency sensitivity in M2.4.
 
@@ -430,8 +434,8 @@ remain run-bound as established in M1.5.
 
 **Acceptance/tests:** a limited-capability adapter fixture cannot bypass admission through the wrapper; model changes affect only future runs; demo identity is explicit; existing conversation/history remains valid.
 
-**Validation evidence:** `cargo test -p nexus-tui --locked --offline` (504
-passed, 11 ignored); `cargo clippy -p nexus-tui --all-targets --locked
+**Validation evidence:** `cargo test -p nxa-tui --locked --offline` (504
+passed, 11 ignored); `cargo clippy -p nxa-tui --all-targets --locked
 --offline -- -D warnings` (passed). The capability equality and limited-adapter
 admission tests make no network requests.
 
@@ -450,7 +454,7 @@ TUI config has one mutable owner and accepted runs have one actual selection. Sh
 
 ### M4.1 — Unify ordered event consumption where it is actually shared
 
-**Implementation status: Verified.** `nexus-runtime::transport::OrderedEventConsumer`
+**Implementation status: Verified.** `nxa-runtime::transport::OrderedEventConsumer`
 now owns the common bounded merge, run/sequence rejection, gap accounting, and
 terminal cutoff. Saturation returns the unaccepted event without skipping a
 sequence. The TUI explicitly retains its counted, best-effort presentation gap
@@ -479,8 +483,8 @@ stream. Formatting, retention, and reconnection stay frontend-owned.
 
 **Acceptance/tests:** reordered channels, duplicates, stale/post-terminal events, missing sequences, saturation, closure, and reconnect policies. Server output sequence is monotonic; TUI output is not duplicated; headless encoding/exit codes remain compatible. Cross-frontend tests exercise the same lifecycle fixtures.
 
-**Validation evidence:** `cargo nextest run -p nexus-runtime -p nexus-tui
--p nexus-headless -p nexus-server --locked --offline` (1031 passed, 11 skipped).
+**Validation evidence:** `cargo nextest run -p nxa-runtime -p nxa-tui
+-p nxa-headless -p nxa-server --locked --offline` (1031 passed, 11 skipped).
 Shared transport regressions cover reordering, duplicate/stale and
 post-terminal rejection, ownership-preserving saturation, predecessor reserve,
 gap flush, and reconnect start. SSE regressions cover partial write/flush
@@ -505,7 +509,7 @@ external/temp target can use the same operation; access remains behind the
 private development adapter's exact scope check and descriptor-relative
 no-follow walk.
 
-**Validation evidence:** `cargo nextest run -p nexus-tools --locked --offline`
+**Validation evidence:** `cargo nextest run -p nxa-tools --locked --offline`
 (56 passed), including strict/development operation parity, plus all-target
 Clippy with `-D warnings`, formatting, and diff checks. Development tests cover
 external-scope read/search/write/patch, exact scope refusal, protected
@@ -624,7 +628,7 @@ For each task:
 2. Add a targeted regression or characterization fixture before the fix where feasible. Use barriers/channels or injected I/O failures instead of timing-dependent correctness tests; any watchdog is a failure bound, not synchronization.
 3. Make one focused implementation slice. Keep fixes separate from moves, renames, formatting churn, dependency changes, or unrelated frontend work.
 4. Follow [Development tests](../testing.md). Register new tools/server/TUI integration modules in their `tests/behavior.rs` entrypoints. Run default-feature tests for affected packages and callers, then clippy, sequentially against the shared target directory.
-5. For shared contract changes, include concrete adapters, fakes, and `nexus-integration` as applicable. Run Linux/macOS platform tests for affected OS behavior; report unavailable platforms as unverified.
+5. For shared contract changes, include concrete adapters, fakes, and `nxa-integration` as applicable. Run Linux/macOS platform tests for affected OS behavior; report unavailable platforms as unverified.
 6. Update affected contract/setup/security documentation and record results in the task status or existing evidence location. No extra report scaffolding is required.
 7. Inspect the diff for accidental changes and sensitive data. Advance the gate only on evidence, not on implementation intent.
 
@@ -632,8 +636,8 @@ Typical affected-package commands (replace the package list for the slice; these
 
 ```sh
 cargo fmt --all --check
-cargo nextest run -p nexus-runtime -p nexus-tools -p nexus-server -p nexus-tui --locked --offline
-cargo clippy -p nexus-runtime -p nexus-tools -p nexus-server -p nexus-tui --all-targets --locked --offline -- -D warnings
+cargo nextest run -p nxa-runtime -p nxa-tools -p nxa-server -p nxa-tui --locked --offline
+cargo clippy -p nxa-runtime -p nxa-tools -p nxa-server -p nxa-tui --all-targets --locked --offline -- -D warnings
 ```
 
 Do not run redundant `cargo check` immediately before clippy. Optional/ignored tests follow `docs/testing.md`; the complete suite is appropriate for explicit final full validation or when changing its subject:
