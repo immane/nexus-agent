@@ -1106,7 +1106,11 @@ function editProjectName(project) {
   const dialog = node('dialog', 'project-edit-dialog');
   dialog.setAttribute('aria-label', 'Edit project name');
   const form = node('form');
+  const heading = node('header', 'dialog-heading');
+  const headingIcon = projectActionIcon('edit');
+  headingIcon.setAttribute('class', 'dialog-icon');
   const title = node('h2', '', 'Edit project');
+  heading.append(headingIcon, title);
   const label = node('label', '', 'Name');
   const input = node('input');
   input.type = 'text';
@@ -1122,8 +1126,8 @@ function editProjectName(project) {
   const save = node('button', 'primary', 'Save');
   save.type = 'submit';
   actions.append(cancel, save);
-  form.append(title, label, error, actions);
-  dialog.append(form);
+  form.append(label, error, actions);
+  dialog.append(heading, form);
   document.body.append(dialog);
   dialog.addEventListener('close', () => dialog.remove());
   dialog.addEventListener('cancel', (event) => { if (save.disabled) event.preventDefault(); });
@@ -5346,19 +5350,25 @@ function delegateUsageText(input, output) {
 let openHelperResponse = null;
 let helperResponseDialog = null;
 
+function helperInspect(onInspect) {
+  const inspect = node('button', 'helper-inspect', 'Inspect');
+  inspect.type = 'button';
+  inspect.setAttribute('aria-haspopup', 'dialog');
+  inspect.addEventListener('click', onInspect);
+  return inspect;
+}
+
+function helperSectionHeading(label, inspect) {
+  const heading = node('div', 'helper-response-heading');
+  heading.append(node('span', 'tool-label', label), inspect);
+  return heading;
+}
+
 function createHelperResponse(record, job) {
   const section = node('div', 'tool-section helper-response');
-  const heading = node('div', 'helper-response-heading');
-  heading.append(node('span', 'tool-label', 'Response'));
-  const expand = node('button', 'helper-response-expand', 'Open Markdown');
-  expand.type = 'button';
-  heading.append(expand);
   const text = node('pre');
   const note = node('p', 'tool-note');
   note.setAttribute('role', 'status');
-  section.append(heading, note, text);
-  record.resultSlot.append(section);
-
   const helper = {
     role: record.delegate.role, task: record.delegate.task, state: 'running',
     run: state.historyRender?.run ?? state.run,
@@ -5366,22 +5376,26 @@ function createHelperResponse(record, job) {
     record, job, text: '', truncated: false, response: { text, note },
     controller: null,
   };
+  section.append(helperSectionHeading('Response', helperInspect(() => showHelperResponse(helper))), note, text);
+  record.resultSlot.append(section);
   record.root.addEventListener('toggle', () => watchHelperResponse(helper));
-  expand.addEventListener('click', () => showHelperResponse(helper));
   paintHelperResponse(helper);
   if (record.root.open) watchHelperResponse(helper);
   return helper;
 }
 
-function paintHelperResponse(helper) {
-  const { text, note } = helper.response;
-  const label = delegateStatusLabel(helper.state);
-  const message = helper.unavailable ? 'Live preview unavailable.'
+function helperResponseNotice(helper) {
+  return helper.unavailable ? 'Live preview unavailable.'
     : helper.truncated ? 'Response preview truncated.'
-    : helper.text ? ''
+    : helper.text || helper.diff ? ''
     : helper.role === 'propose' ? 'Proposals are shown in Collect after verification.'
     : helper.state === 'running' ? helper.session ? 'Waiting for a reply…' : 'Live replies are not saved.'
     : 'No reply available.';
+}
+
+function paintHelperResponse(helper) {
+  const { text, note } = helper.response;
+  const message = helperResponseNotice(helper);
   if (text.textContent !== helper.text) {
     const follow = text.scrollHeight - text.scrollTop - text.clientHeight < 48;
     text.textContent = helper.text;
@@ -5390,15 +5404,24 @@ function paintHelperResponse(helper) {
   text.hidden = !helper.text;
   note.textContent = message;
   note.hidden = !message;
-  if (openHelperResponse === helper) {
-    const status = helperResponseDialog.querySelector('#helper-response-status');
-    const prose = helperResponseDialog.querySelector('#helper-response-markdown');
-    const body = helperResponseDialog.querySelector('.helper-response-modal-body');
-    const follow = helperResponseDialog.open && body.scrollHeight - body.scrollTop - body.clientHeight < 48;
-    status.textContent = message ? `${label} · ${message}` : label;
+  if (openHelperResponse === helper) paintHelperDialog(helper);
+}
+
+function paintHelperDialog(helper) {
+  const status = helperResponseDialog.querySelector('#helper-response-status');
+  const prose = helperResponseDialog.querySelector('#helper-response-markdown');
+  const body = helperResponseDialog.querySelector('.helper-response-modal-body');
+  const follow = helperResponseDialog.open && body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+  const label = delegateStatusLabel(helper.state);
+  const message = helperResponseNotice(helper);
+  status.textContent = message ? `${label} · ${message}` : label;
+  if (helper.diff) {
+    prose.replaceChildren();
+    appendToolSection(prose, helper.diff);
+  } else {
     renderMarkdown(prose, helper.text);
-    if (follow) body.scrollTop = body.scrollHeight;
   }
+  if (follow) body.scrollTop = body.scrollHeight;
 }
 
 function updateHelperResponse(helper, status, text, truncated) {
@@ -5425,17 +5448,18 @@ function showHelperResponse(helper) {
       const previous = openHelperResponse;
       openHelperResponse = null;
       helperResponseDialog.querySelector('#helper-response-markdown').replaceChildren();
-      if (previous) watchHelperResponse(previous);
+      if (previous?.response) watchHelperResponse(previous);
     });
   }
   openHelperResponse = helper;
-  helperResponseDialog.querySelector('#helper-response-title').textContent = `${delegateRoleLabel(helper.role)} response`;
+  const title = helperResponseDialog.querySelector('#helper-response-title');
+  title.textContent = `${delegateRoleLabel(helper.role)} ${helper.response ? 'response' : 'result'}`;
   const task = helperResponseDialog.querySelector('#helper-response-task');
   task.textContent = helper.task || `Job ${shortJob(helper.job)}`;
   helperResponseDialog.querySelector('.helper-response-modal-body').scrollTop = 0;
-  paintHelperResponse(helper);
+  paintHelperDialog(helper);
   helperResponseDialog.showModal();
-  watchHelperResponse(helper);
+  if (helper.response) watchHelperResponse(helper);
 }
 
 async function watchHelperResponse(helper) {
@@ -5497,17 +5521,20 @@ function finishDelegateTool(record, content, toolSucceeded) {
     }
   } else if (job) {
     const known = state.delegateJobs.get(job);
+    const text = typeof value.text === 'string' ? value.text : '';
+    const truncated = value.truncated === true;
     if (known?.response && status && status !== 'collected') {
-      updateHelperResponse(known, status, typeof value.text === 'string' ? value.text : '', value.truncated === true);
+      updateHelperResponse(known, status, text, truncated);
     }
-    if (typeof value.text === 'string' && value.text) {
-      appendToolSection(record.resultSlot, { label: 'Result', text: value.text });
-    }
+    const result = { role: known?.role, task: known?.task, job, state: status, truncated, text };
+    if (text) appendToolSection(record.resultSlot, { label: 'Result', text },
+      helperInspect(() => showHelperResponse(result)));
     const proposal = value.proposal && typeof value.proposal === 'object' ? value.proposal : null;
-    if (proposal && typeof proposal.old_text === 'string' && typeof proposal.new_text === 'string') {
+    if (toolSucceeded && proposal && typeof proposal.old_text === 'string' && typeof proposal.new_text === 'string') {
       const diff = toolPatchDiff(proposal.old_text, proposal.new_text);
       diff.label = `Proposed edit · ${typeof proposal.path === 'string' ? proposal.path : 'file'}`;
-      appendToolSection(record.resultSlot, diff);
+      appendToolSection(record.resultSlot, diff,
+        helperInspect(() => showHelperResponse({ ...result, role: 'propose', diff })));
       record.resultSlot.append(node('p', 'tool-note', 'A proposal is data only; the agent applies it with its normal edit tool if it chooses to.'));
     }
     if (value.truncated === true) record.resultSlot.append(node('span', 'inline-warning', 'The helper result was truncated.'));
@@ -5556,9 +5583,9 @@ function toolPatchDiff(oldText, newText) {
   };
 }
 
-function appendToolSection(body, section) {
+function appendToolSection(body, section, inspect = null) {
   const root = node('div', 'tool-section');
-  root.append(node('span', 'tool-label', section.label));
+  root.append(inspect ? helperSectionHeading(section.label, inspect) : node('span', 'tool-label', section.label));
   if (section.rows) {
     const diff = node('pre', 'tool-diff');
     for (const row of section.rows) diff.append(node('span', `tool-diff-line ${row.style}`, row.text));
@@ -5871,7 +5898,7 @@ function finishTool(detail) {
     if (status !== 'Succeeded') record.root.open = false;
     else if (!record.userToggled) record.root.open = record.hasDiff;
   }
-  else if (!record.userToggled || tone !== 'ok') record.root.open = tone !== 'ok';
+  else if (!record.delegate?.start && (!record.userToggled || tone !== 'ok')) record.root.open = tone !== 'ok';
 
   record.meta.replaceChildren();
   if (typeof outcome.effect === 'string') record.meta.append(node('span', '', `Effect: ${outcome.effect}`));
@@ -5889,7 +5916,7 @@ function markUnfinishedTools() {
       setStatus(record.status, 'No final result received', 'error');
       record.root.dataset.state = 'error';
       if (record.group) finishCommandCard(record.group, false);
-      else record.root.open = record.kind !== 'patch';
+      else if (!record.delegate?.start) record.root.open = record.kind !== 'patch';
       record.meta.append(node('span', '', state.historyRender
         ? 'No result in the loaded history'
         : 'The run finished before this call reported a result'));

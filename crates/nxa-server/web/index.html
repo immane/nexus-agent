@@ -134,15 +134,13 @@
     </section>
   </div>
   <dialog class="side-question" id="side-question" aria-labelledby="side-question-title" aria-describedby="side-question-note">
-    <header class="side-question-head">
-      <span class="side-question-icon" aria-hidden="true"></span>
-      <div class="side-question-titles">
-        <h2 id="side-question-title">Side question</h2>
-        <p class="muted" id="side-question-note">Answered from this conversation. Not added to history and does not affect the current run.</p>
-      </div>
+    <header class="dialog-heading">
+      <span class="dialog-icon side-question-icon" aria-hidden="true"></span>
+      <h2 id="side-question-title">Side question</h2>
       <button class="icon-button" id="side-question-close" type="button" aria-label="Close side question">✕</button>
     </header>
     <div class="side-question-body">
+      <p class="muted" id="side-question-note">Answered from this conversation. Not added to history and does not affect the current run.</p>
       <p class="side-question-asked" id="side-question-text"></p>
       <div class="side-question-loading" id="side-question-loading" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span>Asking the model…</span></div>
       <div class="prose side-question-answer" id="side-question-answer" aria-live="polite"></div>
@@ -157,6 +155,7 @@
   </dialog>
   <dialog id="helper-response-dialog" class="helper-response-dialog" aria-labelledby="helper-response-title">
     <header class="dialog-heading">
+      <span class="dialog-icon helper-card-icon" aria-hidden="true"></span>
       <h2 id="helper-response-title">Helper response</h2>
       <form method="dialog"><button class="icon-button" type="submit" aria-label="Close helper response">✕</button></form>
     </header>
@@ -168,6 +167,7 @@
   </dialog>
   <dialog id="skills-dialog" class="skills-dialog" aria-labelledby="skills-title">
     <header class="dialog-heading">
+      <svg class="dialog-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6a8 8 0 0 0-9-1v14a8 8 0 0 1 9 1 8 8 0 0 1 9-1V5a8 8 0 0 0-9 1Zm0 0v14"/></svg>
       <h2 id="skills-title">Skills</h2>
       <form method="dialog"><button class="icon-button" type="submit" aria-label="Close skills">✕</button></form>
     </header>
@@ -187,10 +187,11 @@
     <img id="image-lightbox-image" alt="">
   </div>
   <dialog id="settings" aria-labelledby="settings-title">
-    <div class="dialog-heading">
+    <header class="dialog-heading">
+      <svg class="dialog-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="11" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
       <h2 id="settings-title">Settings</h2>
       <button class="icon-button" id="close-settings" type="button" aria-label="Close settings">✕</button>
-    </div>
+    </header>
     <div class="settings-layout">
     <nav class="settings-nav" aria-label="Settings categories">
       <button type="button" data-settings-section="appearance-panel" aria-controls="appearance-panel" aria-current="page">Appearance</button>
