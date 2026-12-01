@@ -230,24 +230,22 @@ independent children before awaiting any of them.
    their provenance; after restart, unconsumed results are unavailable and
    no job is replayed.
 
-### Starting budgets
+### Execution budgets
 
-Use these initial per-child limits for offline validation. They are not
+These bounds apply per child. They are not
 limits on the number of children.
 
-| Resource | Initial limit |
+| Resource | Limit |
 | --- | --- |
 | Admission | No child-count or child-concurrency cap; existing parent admission rules still apply. No nesting or implicit queue |
-| Time | Child gets at most 45 seconds and never more than the parent's remaining time; child tool deadline capped at 5 seconds |
-| Work | At most 4 child model turns and 12 child tool calls, also capped by the host's configured limits; count child summaries/auxiliary model calls or disable them for this path |
-| Context | Task ≤ 4 KiB, collected result including proposal ≤ 8 KiB, at most 8 file references; child context and tool output have their own bounded byte caps |
+| Time | The parent's configured run duration and per-tool timeout apply, bounded by the parent's remaining run time |
+| Work | The parent's configured model-turn and tool-call limits apply with independent counters per child |
+| Context | Task ≤ 4 KiB and collected result including proposal ≤ 8 KiB; the child uses the parent's configured runtime context and tool-output bounds |
 | Inference | No separate child input/generation cap beyond the selected model's configured context and output settings; report only provider-observed usage, never zero for unknown |
 | Status | Keep compact status and unconsumed child results for up to 60 seconds after both parent and children are terminal, or until session cleanup. Expiry is not dispatch; non-exited workers remain supervised independently |
 
-Use existing runtime and adapter controls where they fit. The implemented
-child limits are the 45-second cap, 4 model turns, 12 tool calls, a 5-second
-per-tool deadline, a 4 KiB brief, and an 8 KiB collected result. Input and
-generation token envelopes are not separately capped beyond the selected
+Children retain their read-only tool boundary. Input and generation token
+envelopes are not separately capped beyond the selected
 model's configured context and output settings; the host does not claim a
 pricing bound. Count child inference, including retries that actually reach
 the provider, separately from parent inference. Reuse transport limits,

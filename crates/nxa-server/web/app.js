@@ -6330,7 +6330,7 @@ dom.interfaceReset.addEventListener('click', () => saveInterfaceSettings({ ...IN
 /* Custom background */
 
 // The image never leaves the browser: it is decoded, resized, and re-encoded
-// locally (dropping metadata), then kept as a Blob in IndexedDB. Dim and blur
+// locally (dropping metadata), then kept as image bytes in IndexedDB. Dim and blur
 // are small settings in localStorage.
 const BACKGROUND_SETTINGS_KEY = 'nxa.background';
 const BACKGROUND_PALETTE_KEY = 'nxa.backgroundPalette';
@@ -6642,15 +6642,54 @@ async function encodeBackground(file) {
   } catch {
     throw new Error('This image could not be decoded.');
   }
-  const size = fitWithin(bitmap.width, bitmap.height, BACKGROUND_MAX_EDGE);
   const canvas = document.createElement('canvas');
-  canvas.width = size.width;
-  canvas.height = size.height;
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, size.width, size.height);
-  bitmap.close?.();
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86));
-  if (!blob) throw new Error('This image could not be converted.');
-  return blob;
+  try {
+    const size = fitWithin(bitmap.width, bitmap.height, BACKGROUND_MAX_EDGE);
+    canvas.width = size.width;
+    canvas.height = size.height;
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, size.width, size.height);
+  } finally {
+    bitmap.close();
+  }
+  try {
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+    if (!blob) throw new Error('Canvas did not return an image');
+    return await readBackgroundImage(blob);
+  } catch {
+    throw new Error('This image could not be converted.');
+  }
+}
+
+function backgroundImageBlob({ bytes, type }) {
+  return new Blob([bytes], { type });
+}
+
+async function readBackgroundImage(value) {
+  if (value === undefined) return null;
+  // Copy legacy and canvas blobs into owned bytes instead of persisting
+  // browser-managed Blob handles that may become unreadable.
+  const image = value instanceof Blob ? { bytes: await value.arrayBuffer(), type: value.type } : value;
+  if (!(image?.bytes instanceof ArrayBuffer) || !image.bytes.byteLength
+    || image.bytes.byteLength > BACKGROUND_MAX_INPUT_BYTES || !BACKGROUND_TYPES.has(image.type)) {
+    throw new Error('Invalid background image');
+  }
+  const bitmap = await createImageBitmap(backgroundImageBlob(image));
+  try {
+    if (!bitmap.width || !bitmap.height || Math.max(bitmap.width, bitmap.height) > BACKGROUND_MAX_EDGE) {
+      throw new Error('Invalid background image dimensions');
+    }
+    return image;
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function readStoredBackgroundImage(value) {
+  try {
+    return await readBackgroundImage(value);
+  } catch {
+    return null;
+  }
 }
 
 function applyBackgroundSettings(settings) {
@@ -6720,7 +6759,7 @@ function renderBackgroundHistory() {
     apply.title = entry.name;
     const thumbnail = document.createElement('img');
     thumbnail.alt = '';
-    const url = URL.createObjectURL(entry.blob);
+    const url = URL.createObjectURL(backgroundImageBlob(entry.image));
     recentBackgroundUrls.push(url);
     thumbnail.src = url;
     const name = document.createElement('span');
@@ -6772,17 +6811,16 @@ async function runBackgroundChange(action) {
 }
 
 async function useRecentBackground(entry) {
-  const next = rememberBackground(recentBackgrounds, entry);
-  showBackground(entry.blob);
+  showBackground(backgroundImageBlob(entry.image));
   currentBackgroundId = entry.id;
+  recentBackgrounds = rememberBackground(recentBackgrounds, entry);
+  renderBackgroundHistory();
   try {
     await backgroundTransaction('readwrite', (store) => {
-      store.put(entry.blob, 'current');
+      store.put(entry.image, 'current');
       store.put(entry.id, 'current-id');
-      return store.put(next, 'recent');
+      return store.put(recentBackgrounds, 'recent');
     });
-    recentBackgrounds = next;
-    renderBackgroundHistory();
     setFormStatus(dom.backgroundStatus, 'Background saved in this browser.', 'ok');
   } catch {
     setFormStatus(dom.backgroundStatus, 'Background applied, but this browser could not store it; it resets on reload.', 'error');
@@ -6801,8 +6839,8 @@ async function chooseBackground(file) {
   if (!file) return;
   setFormStatus(dom.backgroundStatus, 'Preparing image…', 'busy');
   try {
-    const blob = await encodeBackground(file);
-    await useRecentBackground({ id: crypto.randomUUID(), name: file.name.slice(0, 120), blob });
+    const image = await encodeBackground(file);
+    await useRecentBackground({ id: crypto.randomUUID(), name: file.name.slice(0, 120), image });
   } catch (error) {
     setFormStatus(dom.backgroundStatus, error.message, 'error');
   } finally {
@@ -6833,26 +6871,28 @@ async function restoreBackground() {
     applyBackgroundSettings({ ...BACKGROUND_DEFAULTS });
   }
   try {
-    const blob = await backgroundTransaction('readonly', (store) => store.get('current'));
-    if (blob instanceof Blob) {
+    const current = await readStoredBackgroundImage(
+      await backgroundTransaction('readonly', (store) => store.get('current')));
+    if (current) {
       try {
         dom.backgroundPalette.checked = localStorage.getItem(BACKGROUND_PALETTE_KEY) === 'image';
       } catch {
         // Keep the image without applying a saved palette preference.
       }
-      showBackground(blob);
+      showBackground(backgroundImageBlob(current));
     }
     const storedId = await backgroundTransaction('readonly', (store) => store.get('current-id'));
     const recent = await backgroundTransaction('readonly', (store) => store.get('recent'));
     if (Array.isArray(recent)) {
-      recentBackgrounds = recent.slice(0, BACKGROUND_HISTORY_LIMIT).filter((entry) =>
-        entry && typeof entry.id === 'string' && typeof entry.name === 'string' && entry.blob instanceof Blob);
+      for (const entry of recent.slice(0, BACKGROUND_HISTORY_LIMIT)) {
+        if (!entry || typeof entry.id !== 'string' || typeof entry.name !== 'string') continue;
+        const image = await readStoredBackgroundImage(entry.image ?? entry.blob);
+        if (image) recentBackgrounds.push({ id: entry.id, name: entry.name, image });
+      }
       // Older stores have no current-id; the front entry was the last one applied.
-      if (blob instanceof Blob) currentBackgroundId = typeof storedId === 'string' ? storedId : recentBackgrounds[0]?.id ?? null;
-    } else if (recent === undefined && blob instanceof Blob) {
-      const initial = [{ id: 'previous-background', name: 'Previous background', blob }];
-      await backgroundTransaction('readwrite', (store) => store.put(initial, 'recent'));
-      recentBackgrounds = initial;
+      if (current) currentBackgroundId = typeof storedId === 'string' ? storedId : recent[0]?.id ?? null;
+    } else if (recent === undefined && current) {
+      recentBackgrounds = [{ id: 'previous-background', name: 'Previous background', image: current }];
       currentBackgroundId = 'previous-background';
     }
   } catch {

@@ -26,7 +26,7 @@ The client supports:
 - an optional custom background image with dim and blur controls (Settings →
   Appearance). The image is decoded, resized to at most 2560 px on its longest
   edge, and re-encoded as JPEG in the browser (dropping metadata), then stored
-  as a Blob in same-origin IndexedDB; dim and blur stay in `localStorage`. PNG,
+  as image bytes in same-origin IndexedDB; dim and blur stay in `localStorage`. PNG,
   JPEG, WebP, GIF, and AVIF up to 40 MB are accepted; SVG is not. Nothing is
   sent to the server. While an image is active, the sidebar, top bar, and
   composer become translucent with a backdrop blur. If storage is blocked, the
@@ -46,7 +46,8 @@ The client supports:
 - **Recently used** keeps up to five backgrounds in the same browser's
   IndexedDB. Selecting a thumbnail applies the image and moves it to the
   front; the active entry is marked, and a dashed tile adds another image while
-  there is room. Deleting a history entry does not remove the active background;
+  there is room. Older Blob records remain readable; images that cannot be
+  decoded are skipped on restore. Deleting a history entry does not remove the active background;
   use **Remove** to clear the active image. The preview shows the dim level over
   a small mock of the workspace.
 - **Text and layout** settings (Appearance) are kept in `localStorage`

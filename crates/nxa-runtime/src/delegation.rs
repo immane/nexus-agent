@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nxa_core::provider::{ChildCompletion, ChildStatus};
 use nxa_core::{CancelCommand, RequestId, RunId, RunOutcome, SessionId, SubmitCommand, Usage};
@@ -12,7 +12,6 @@ use crate::{EventStreams, Runtime};
 
 pub(crate) const MAX_BRIEF_BYTES: usize = 4096;
 pub(crate) const MAX_RESULT_BYTES: usize = ChildCompletion::MAX_TEXT_BYTES;
-pub(crate) const MAX_DURATION: Duration = Duration::from_secs(45);
 
 type WorkerId = (RunId, RequestId);
 type WorkerMap = HashMap<WorkerId, Arc<Job>>;

@@ -1663,7 +1663,7 @@ impl Runtime {
         delivery: crate::ExplorationDelivery,
         role: crate::ExplorationRole,
     ) -> Result<Option<crate::ExplorationHandoff>, AgentError> {
-        use crate::delegation::{Job, MAX_BRIEF_BYTES, MAX_DURATION, MAX_RESULT_BYTES};
+        use crate::delegation::{Job, MAX_BRIEF_BYTES};
         if role == crate::ExplorationRole::Propose && delivery != crate::ExplorationDelivery::Await
         {
             return Err(runtime_error(
@@ -1709,7 +1709,10 @@ impl Runtime {
                 )
             })?;
         drop(state);
-        let deadline = parent_deadline.min(now + MAX_DURATION);
+        let mut limits = self.shared.limits;
+        // The child gets its own counters under the parent's configuration,
+        // but cannot extend the parent run's deadline.
+        let deadline = parent_deadline.min(now + limits.run_duration);
         let duration = deadline.saturating_duration_since(now);
         if duration.is_zero() {
             return Err(runtime_error(
@@ -1717,18 +1720,7 @@ impl Runtime {
                 "exploration deadline already elapsed",
             ));
         }
-        let mut limits = self.shared.limits;
-        limits.run_duration = duration.min(limits.run_duration);
-        limits.per_tool_timeout = limits
-            .per_tool_timeout
-            .min(Duration::from_secs(5))
-            .min(limits.run_duration);
-        limits.max_model_turns_per_run = limits.max_model_turns_per_run.min(4);
-        limits.max_tool_calls_per_run = limits.max_tool_calls_per_run.min(12);
-        limits.max_tool_calls_per_turn = limits
-            .max_tool_calls_per_turn
-            .min(limits.max_tool_calls_per_run);
-        limits.max_tool_output_bytes = limits.max_tool_output_bytes.min(MAX_RESULT_BYTES);
+        limits.run_duration = duration;
         let (child, streams) = Self::try_new_with_instructions(
             RuntimeConfig {
                 limits,
@@ -6481,14 +6473,14 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicUsize;
 
-    struct FakeProvider {
+    pub(super) struct FakeProvider {
         calls: AtomicUsize,
         script: StdMutex<VecDeque<Vec<ProviderEvent>>>,
         delay: Duration,
     }
 
     impl FakeProvider {
-        fn new(script: Vec<Vec<ProviderEvent>>) -> Self {
+        pub(super) fn new(script: Vec<Vec<ProviderEvent>>) -> Self {
             Self {
                 calls: AtomicUsize::new(0),
                 script: StdMutex::new(script.into()),
@@ -6504,7 +6496,7 @@ mod tests {
             }
         }
 
-        fn stop_turn(text: &str) -> Vec<ProviderEvent> {
+        pub(super) fn stop_turn(text: &str) -> Vec<ProviderEvent> {
             vec![
                 ProviderEvent::TextDelta {
                     item_key: "item-0".to_owned(),
@@ -6518,7 +6510,7 @@ mod tests {
             ]
         }
 
-        fn tool_turn(candidates: Vec<CallCandidate>) -> Vec<ProviderEvent> {
+        pub(super) fn tool_turn(candidates: Vec<CallCandidate>) -> Vec<ProviderEvent> {
             let mut events: Vec<ProviderEvent> = candidates
                 .into_iter()
                 .map(ProviderEvent::ToolCallReady)
@@ -6738,7 +6730,7 @@ mod tests {
         }
     }
 
-    struct FakeTool {
+    pub(super) struct FakeTool {
         spec: ToolSpec,
         executed: AtomicUsize,
         seen_args: StdMutex<Vec<String>>,
@@ -6748,7 +6740,7 @@ mod tests {
     }
 
     impl FakeTool {
-        fn succeeding(name: &str, revision: u32) -> Self {
+        pub(super) fn succeeding(name: &str, revision: u32) -> Self {
             Self::with_outcome(
                 name,
                 revision,
@@ -9496,6 +9488,66 @@ mod cov_runtime_private {
         ));
         assert!(runtime.deliver_steering(&parent).await.is_ok());
         assert!(streams.control.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn exploration_uses_the_parents_model_turn_and_tool_call_limits() {
+        use super::tests::{FakeProvider, FakeTool};
+
+        for (turns, calls, expected) in [
+            (5, 16, RunOutcome::Completed),
+            (4, 16, RunOutcome::LimitReached),
+            (5, 12, RunOutcome::LimitReached),
+        ] {
+            let mut limits = Limits::m0_test();
+            limits.max_model_turns_per_run = turns;
+            limits.max_tool_calls_per_run = calls;
+            let (runtime, _streams) = Runtime::new(
+                RuntimeConfig {
+                    limits,
+                    policy: Policy::m0_test(),
+                    has_approval_handler: false,
+                },
+                Arc::new(NoopProvider),
+                Vec::new(),
+            );
+            let parent = RunId::new("parent-budget").unwrap();
+            runtime.shared.state.lock().await.active = Some(active_for(&parent));
+            let job = RequestId::new("child-budget").unwrap();
+            let mut script = (0..4)
+                .map(|turn| {
+                    FakeProvider::tool_turn(
+                        (0..4)
+                            .map(|call| {
+                                let id = format!("read-{turn}-{call}");
+                                CallCandidate::new(&id, &id, "host_read", "{}").unwrap()
+                            })
+                            .collect(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            script.push(FakeProvider::stop_turn("child completed"));
+            let tools = vec![ToolRegistration::read(Arc::new(FakeTool::succeeding(
+                "host_read",
+                nxa_core::M0_REVISION,
+            )))];
+            runtime
+                .start_exploration(
+                    &parent,
+                    job.clone(),
+                    "read project files",
+                    Arc::new(FakeProvider::new(script)),
+                    tools,
+                )
+                .await
+                .unwrap();
+            let crate::ExplorationWait::Finished(result) =
+                runtime.await_exploration(&parent, &job).await
+            else {
+                panic!("expected exploration result");
+            };
+            assert_eq!(result.outcome, expected, "{turns} turns, {calls} calls");
+        }
     }
 
     struct GatedExplorationProvider {
