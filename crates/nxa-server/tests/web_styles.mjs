@@ -50,12 +50,6 @@ test('conversation results do not blur the backdrop', () => {
   }
 });
 
-test('session loading shows its indicator without a dimmed or blurred overlay', () => {
-  const loading = rule('.session-loading');
-  assert.match(loading, /display:\s*flex\s*;/);
-  assert.doesNotMatch(loading, /(?:background(?:-color)?|backdrop-filter)\s*:/);
-});
-
 test('focusing a visually hidden setting cannot scroll the settings dialog out of its frame', () => {
   // `overflow: hidden` boxes remain scrollable by focus; `clip` does not.
   const dialog = rules.filter((entry) => entry.selectors === 'dialog').map((entry) => entry.body).join('\n');

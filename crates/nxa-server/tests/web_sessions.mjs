@@ -179,6 +179,8 @@ test('saved actions disable during live work', () => {
   const start = source.lastIndexOf('  const savedBusy = state.active');
   const end = source.indexOf('  for (const record of state.approvals.values())');
   const context = vm.createContext({ state, dom });
+  vm.runInContext(source.slice(source.indexOf('function savedRestorePending('),
+    source.indexOf('function clearSavedView(')), context);
   vm.runInContext(source.slice(start, end), context);
   assert.equal(item.children[0].disabled, true);
   assert.equal(item.children[1].disabled, true);

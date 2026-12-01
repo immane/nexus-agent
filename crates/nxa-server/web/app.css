@@ -1133,20 +1133,6 @@ body[data-sidebar="closed"] .sidebar {
 
 main { position: relative; }
 
-.session-loading {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  color: var(--muted);
-}
-
-main[data-loading="true"] > .conversation,
-main[data-loading="true"] > .welcome { visibility: hidden; }
-
 .loading-spinner {
   width: 20px;
   height: 20px;

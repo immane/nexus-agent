@@ -18,30 +18,35 @@ test('project import matches session IDs, skips unknown projects and never overw
   assert.deepEqual(Array.from(rows, row => [row.session, row.project.id]), [['a', 'math']]);
 });
 
-test('long histories load the latest page and prioritize older important records', async () => {
+test('long histories request only the latest page until explicitly paginated', async () => {
   const paths = [];
   const context = vm.createContext({
     api: async (path) => {
       paths.push(path);
       if (paths.length === 1) return { last_sequence: 700, next_before: 601, items: [{ sequence: 700 }] };
-      if (paths.length === 2) return { next_before: 1, items: [{ sequence: 4 }, { sequence: 2 }] };
       return { next_before: 3, items: [{ sequence: 3 }, { sequence: 4, content: 'full result' }] };
     },
   });
-  vm.runInContext(source.slice(source.indexOf('async function loadHistoryPreview('),
+  vm.runInContext(source.slice(source.indexOf('function loadHistoryPreview('),
     source.indexOf('function renderHistoricalAssistant(')), context);
   const preview = await vm.runInContext(`loadHistoryPreview('/history')`, context);
-  assert.deepEqual(paths, ['/history?before=latest&limit=100', '/history?before=601&limit=100&view=important']);
-  assert.deepEqual(Array.from(preview.items, item => item.sequence), [2, 4, 700]);
-  assert.equal(preview.cursor, 601, 'hidden tool details remain available from the recent boundary');
+  assert.deepEqual(paths, ['/history?before=latest&limit=100']);
+  assert.deepEqual(Array.from(preview.items, item => item.sequence), [700]);
+  assert.equal(preview.cursor, 601);
   const result = await vm.runInContext(`(async () => {
-    const page = await loadOlderHistory('/history', 5, 1, false);
+     const page = await loadHistoryPage('/history', 5);
     return mergeHistoryItems([{ sequence: 4 }, { sequence: 9 }], page.items);
   })()`, context);
   assert.equal(paths.at(-1), '/history?before=5&limit=100');
   assert.deepEqual(Array.from(result, item => item.sequence), [3, 4, 9]);
   assert.equal(result[1].content, 'full result');
 });
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
 
 function fixture(respond) {
   const state = {
@@ -60,13 +65,25 @@ function fixture(respond) {
   const requests = [];
   const notices = [];
   const messages = [];
+  const rendered = [];
+  const statuses = [];
+  const timers = new Map();
+  let nextTimer = 0;
   const makeNode = (tag, css, text) => ({
-    tag, css, text, children: [],
+    tag, css, text, textContent: text, dataset: {}, children: [], isConnected: true,
+    get childElementCount() { return this.children.length; },
     setAttribute() {},
     append(...children) { this.children.push(...children); },
+    prepend(...children) { this.children.unshift(...children); },
+    replaceChildren(...children) { this.children = children; },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { top: 0, bottom: 1 }; },
     remove() { this.removed = true; },
     addEventListener(_, listener) { this.click = listener; },
   });
+  dom.conversation = makeNode('section');
+  dom.main.getBoundingClientRect = () => ({ top: 0 });
+  dom.main.scrollTop = 300;
   dom.message.focus = () => {};
   let release;
   let failure;
@@ -76,15 +93,35 @@ function fixture(respond) {
       requests.push({ path, ...options });
       if (release) await release.promise;
       if (failure) throw failure;
-      if (respond) return respond(path, requests.length, ApiError);
+      if (respond) return respond(path, requests.length, ApiError, options);
+      if (path.endsWith('/history?before=latest&limit=100')) return { items: [], next_before: 1 };
       return { session: 'saved' };
     },
     savedSessionMeta: () => ({}), rememberSession() {}, rememberCurrentSession() {},
     stopStream() {}, resetRunState() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
-    updateSessionDisplay() {}, populateModels() {}, loadSessionHistory: async () => {},
-    refreshSavedSessions: async () => {}, setRunStatus() {},
-    addNotice: (_, message) => {
+    updateSessionDisplay() {}, populateModels() {}, renderPromptInbox(inbox) { state.inbox = inbox; },
+    refreshSavedSessions: async () => {}, setRunStatus: (label) => statuses.push(label),
+    projectImageObserver: undefined, observeProjectImages() {},
+    plainTitle: (title) => title,
+    scrollToBottomSoon() { dom.main.scrollTop = 300; }, updateJumpLatest() {},
+    renderHistory(items, content) {
+      rendered.push(Array.from(items, item => item.sequence));
+      content.replaceChildren(...items.map((item, index) => {
+        const article = makeNode('article', '', item.sequence);
+        article.dataset.historySequence = String(item.sequence);
+        article.getBoundingClientRect = () => {
+          const top = index * 100 - dom.main.scrollTop;
+          return { top, bottom: top + 100 };
+        };
+        return article;
+      }));
+    },
+    AbortController,
+    setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
+    addNotice: (_, message, key, action) => {
       const notice = makeNode('div', 'notice', message);
+      notice.action = action;
       notices.push(notice);
       return notice;
     },
@@ -107,44 +144,173 @@ function fixture(respond) {
     context,
   );
   for (const [start, end] of [
-    ['async function openSavedSession(', 'function resetRunState('],
+    ['async function loadSessionHistory(', 'function renderHistoricalAssistant('],
+    ['function currentSavedView(', 'function resetRunState('],
     ['async function ensureSession(', '/* Sending */'],
-    ['function startDisplayingRun(', 'async function askSideQuestion('],
+    ['function inboxImageRetry(', 'async function askSideQuestion('],
     ['async function sendMessage(', '// True when an assistant message'],
   ]) vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
   return {
-    state, dom, requests, notices, messages, run: (code) => vm.runInContext(code, context),
+    state, dom, requests, notices, messages, rendered, statuses, run: (code) => vm.runInContext(code, context),
+    tick() {
+      for (const [id, fn] of [...timers]) if (timers.delete(id)) fn();
+    },
+    settled: () => new Promise(resolve => setImmediate(resolve)),
     pause() { release = {}; release.promise = new Promise((resolve) => { release.resolve = resolve; }); },
     resume() { release.resolve(); },
     fail() { failure = new Error('offline'); },
   };
 }
 
-test('session selection skips confirmation and blocks conflicting actions while loading', async () => {
-  const f = fixture();
-  f.pause();
-  const pending = f.run("openSavedSession('saved')");
-  assert.equal(f.state.historyLoading, true);
-  assert.equal(f.dom.sessionLoading.hidden, false);
+test('history is visible before restore and sending early preserves the draft without auto-submission', async () => {
+  const restoring = deferred();
+  const f = fixture(path => path.endsWith('/restore') ? restoring.promise
+    : path.endsWith('/inbox') ? { items: [] } : { items: [{ sequence: 9 }], next_before: 1 });
+  const opening = f.run("openSavedSession('saved')");
   assert.equal(f.dom.main['aria-busy'], 'true');
-  assert.equal(f.dom.send.disabled, true);
-  assert.equal(f.dom.newSession.disabled, true);
-  await f.run("openSavedSession('another')");
-  assert.equal(f.requests.length, 1);
-  f.resume();
-  await pending;
-  assert.equal(f.state.session, 'saved');
-  assert.equal(f.state.historyLoading, false);
-  assert.equal(f.dom.sessionLoading.hidden, true);
+  assert.equal(f.dom.message.disabled, false);
+  f.tick();
+  await opening;
+  assert.deepEqual(f.rendered, [[9]]);
+  assert.equal(f.dom.conversation.hidden, false);
+  assert.equal(f.dom.main['aria-busy'], 'false');
+  assert.equal(f.dom.send.disabled, false);
+  assert.equal(f.statuses.at(-1), 'Ready');
+  f.state.attachmentDraft = [{ name: 'notes.md', type: 'text/plain' }];
+  f.state.skillDraft = { id: 'review' };
+  await f.run('sendMessage()');
+  assert.equal(f.dom.message.value, 'draft');
+  assert.equal(f.state.attachmentDraft.length, 1);
+  assert.equal(f.state.skillDraft.id, 'review');
+  assert.equal(f.statuses.at(-1), 'Preparing model…');
+  restoring.resolve({ session: 'saved' });
+  await f.settled();
+  assert.equal(f.statuses.at(-1), 'Ready to send');
+  assert.equal(f.dom.message.value, 'draft');
+  assert.deepEqual(f.requests.map(r => r.path), [
+    '/sessions/saved/history?before=latest&limit=100', '/sessions/saved/restore', '/sessions/saved/inbox',
+  ]);
 });
 
-test('restore failures clear loading and preserve the current session', async () => {
-  const f = fixture();
-  f.fail();
+test('restore failure stays silent until send and never hides saved history', async () => {
+  let attempts = 0;
+  const f = fixture((path, _, ApiError) => {
+    if (path.endsWith('/restore')) {
+      if (++attempts === 1) throw new ApiError(503, 'provider credential is unavailable');
+      return { session: 'saved' };
+    }
+    return { items: [{ sequence: 2 }], next_before: 1 };
+  });
   await f.run("openSavedSession('saved')");
-  assert.equal(f.state.session, 'old');
-  assert.equal(f.dom.sessionLoading.hidden, true);
-  assert.equal(f.dom.main['aria-busy'], 'false');
+  f.tick();
+  await f.settled();
+  assert.equal(f.state.session, 'saved');
+  assert.deepEqual(f.rendered, [[2]]);
+  assert.equal(f.notices.length, 0);
+  await f.run('sendMessage()');
+  assert.match(f.notices.at(-1).text, /provider credential is unavailable/);
+  assert.equal(f.dom.message.value, 'draft');
+  f.notices.at(-1).action.run();
+  f.tick();
+  await f.settled();
+  assert.equal(f.state.savedView.restoreState, 'ready');
+  assert.equal(f.requests.some(r => r.path.endsWith('/runs')), false);
+  assert.equal(f.dom.message.value, 'draft');
+});
+
+test('upward scrolling loads one older page at a time, preserves the anchor, and retries on demand', async () => {
+  const older = deferred();
+  let retry = false;
+  const f = fixture(path => {
+    if (path.includes('before=latest')) return { items: [{ sequence: 5 }, { sequence: 6 }], next_before: 5 };
+    if (path.includes('before=5')) return older.promise;
+    if (!retry) throw new Error('offline');
+    return { items: [{ sequence: 2 }], next_before: 1 };
+  });
+  await f.run("openSavedSession('saved')");
+  f.dom.main.scrollTop = 40;
+  f.run('maybeLoadEarlierSavedHistory(40)');
+  f.run('maybeLoadEarlierSavedHistory(0, true)');
+  assert.equal(f.requests.length, 2, 'a second scroll cannot fetch the same page');
+  older.resolve({ items: [{ sequence: 4 }], next_before: 4 });
+  await f.settled();
+  assert.deepEqual(f.rendered, [[5, 6], [4, 5, 6]]);
+  assert.equal(f.dom.main.scrollTop, 140, 'the visible record keeps its screen position');
+
+  f.dom.main.scrollTop = 0;
+  f.run('maybeLoadEarlierSavedHistory(0)');
+  await f.settled();
+  assert.match(f.state.savedView.more.textContent, /Retry/);
+  f.run('maybeLoadEarlierSavedHistory(0, true)');
+  assert.equal(f.requests.length, 3, 'scrolling does not repeatedly retry a failure');
+  retry = true;
+  f.state.savedView.more.click();
+  await f.settled();
+  assert.equal(f.state.savedView.more.hidden, true);
+  assert.deepEqual(f.rendered.at(-1), [2, 4, 5, 6]);
+});
+
+test('rapid switching ignores old history and bounds restores to the active job and latest selection', async () => {
+  const historyA = deferred();
+  const restoreA = deferred();
+  const f = fixture(path => {
+    if (path === '/sessions/a/restore') return restoreA.promise;
+    if (path === '/sessions/c/restore') return { session: 'c' };
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.startsWith('/sessions/a/')) return historyA.promise;
+    return { items: [{ sequence: path.startsWith('/sessions/c/') ? 3 : 2 }], next_before: 1 };
+  });
+  const openingA = f.run("openSavedSession('a')");
+  f.tick();
+  await f.run("openSavedSession('b')");
+  await f.run("openSavedSession('c')");
+  f.tick();
+  assert.equal(f.requests[0].signal.aborted, true);
+  assert.deepEqual(f.requests.filter(r => r.method === 'POST').map(r => r.path), ['/sessions/a/restore']);
+  historyA.resolve({ items: [{ sequence: 1 }], next_before: 1 });
+  await openingA;
+  assert.deepEqual(f.rendered, [[2], [3]]);
+  restoreA.resolve({ session: 'a', project: 'other' });
+  await f.settled();
+  assert.equal(f.state.session, 'c');
+  assert.equal(f.state.sessionProjectId, null);
+  assert.deepEqual(f.requests.filter(r => r.method === 'POST').map(r => r.path), [
+    '/sessions/a/restore', '/sessions/c/restore',
+  ]);
+});
+
+test('reopening the same binding reuses an in-flight restore', async () => {
+  const restore = deferred();
+  const f = fixture(path => path.endsWith('/restore') ? restore.promise
+    : path.endsWith('/inbox') ? { items: [] } : { items: [], next_before: 1 });
+  await f.run("openSavedSession('saved')");
+  f.tick();
+  await f.run("openSavedSession('another')");
+  await f.run("openSavedSession('saved')");
+  restore.resolve({ session: 'saved' });
+  await f.settled();
+  assert.equal(f.state.savedView.restoreState, 'ready');
+  assert.equal(f.requests.filter(r => r.path.endsWith('/restore')).length, 1);
+});
+
+test('a live run is attached only after history is visible and its saved records are not repeated', async () => {
+  const history = deferred();
+  const f = fixture(path => {
+    if (path.endsWith('/restore')) return { session: 'saved' };
+    if (path.endsWith('/inbox')) return { active_run: 'live', recent: [{ run: 'live', input: 'existing run' }] };
+    return history.promise;
+  });
+  const opening = f.run("openSavedSession('saved')");
+  f.tick();
+  await f.settled();
+  assert.equal(f.state.active, undefined);
+  history.resolve({ items: [{ sequence: 1, run: 'past' }, { sequence: 2, run: 'live' }], next_before: 1 });
+  await opening;
+  assert.deepEqual(f.rendered, [[1]]);
+  assert.equal(f.state.run, 'live');
+  assert.equal(f.state.active, true);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.requests.some(r => r.path.endsWith('/runs')), false);
 });
 
 test('saved server assignments override the selected project and unknown desktop sessions are not rebound', async () => {
@@ -157,7 +323,9 @@ test('saved server assignments override the selected project and unknown desktop
   await f.run("openSavedSession('unknown')");
   assert.equal(f.requests.length, 0);
   await f.run("openSavedSession('saved')");
-  assert.equal(f.requests[0].body.project, 'math');
+  f.tick();
+  await f.settled();
+  assert.equal(f.requests.find(r => r.path.endsWith('/restore')).body.project, 'math');
   assert.equal(f.state.sessionProjectId, 'math');
 });
 

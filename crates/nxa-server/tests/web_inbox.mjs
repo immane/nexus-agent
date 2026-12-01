@@ -49,6 +49,7 @@ function fixture() {
     renderChildCompletion: item => children.push(item),
     appendUserMessage: text => messages.push(text),
     ensureSession: async () => {},
+    savedSessionCanSend: () => true,
     attachStream: async () => {},
     stopStream() {}, resetRunState() {}, setSessionTitleFromInput() {},
     updateControls() {}, setRunStatus() {}, updateSessionDisplay() {},

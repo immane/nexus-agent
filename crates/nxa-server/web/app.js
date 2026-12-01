@@ -184,7 +184,6 @@ const dom = {
   teamworkInfo: document.querySelector('#teamwork-info'),
   teamworkHelp: document.querySelector('#teamwork-help'),
   main: document.querySelector('#main'),
-  sessionLoading: document.querySelector('#session-loading'),
   welcome: document.querySelector('#welcome'),
   welcomeContext: document.querySelector('#welcome-context'),
   welcomeConnect: document.querySelector('#welcome-connect'),
@@ -214,6 +213,8 @@ const state = {
   savedSessions: [],
   savedPersistence: false,
   historyLoading: false,
+  savedView: null,
+  savedRestore: null,
   session: null,
   sessionProvider: null,
   sessionModel: null,
@@ -610,6 +611,7 @@ async function api(path, options = {}) {
 }
 
 function markUnauthorized() {
+  clearSavedView({ keepSelection: true });
   state.connected = false;
   state.savedPersistence = false;
   state.savedSessions = [];
@@ -866,6 +868,7 @@ function appendSessionTreeItem(panel, entry, savedBusy) {
   if (entry.saved) {
     const remove = node('button', 'tree-session-delete', '×');
     remove.type = 'button';
+    remove.dataset.session = entry.session;
     remove.title = 'Delete saved session';
     remove.setAttribute('aria-label', 'Delete saved session');
     remove.disabled = savedBusy;
@@ -1122,7 +1125,7 @@ function renderSidebarTree() {
   const visible = [...groups];
   if (unassigned.sessions.length) visible.push(unassigned);
 
-  const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading;
+  const savedBusy = state.active || state.submitting || state.connecting || state.inFlightUnknown;
   const projectBusy = state.active || state.submitting || state.connecting || state.projectSaving;
   if (projectsEnabled) {
     visible.forEach((group, index) => {
@@ -1868,12 +1871,16 @@ async function connect(candidate) {
     if (generation === state.connectGeneration) {
       state.connecting = false;
       updateControls();
+      if (state.connected && state.savedView && !currentSavedView(state.savedView)) {
+        void openSavedSession(state.savedView.id);
+      }
     }
   }
 }
 
 function disconnect() {
   if (state.active || state.submitting || state.connecting) return;
+  clearSavedView({ keepSelection: true });
   state.connectGeneration += 1;
   state.connected = false;
   state.credential = '';
@@ -1958,7 +1965,8 @@ async function refreshSavedSessions() {
 }
 
 async function deleteSavedSession(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting || state.historyLoading) return;
+  if (!state.connected || state.active || state.submitting || state.connecting || state.historyLoading
+    || savedRestorePending(id)) return;
   if (!window.confirm('Delete this saved session? This cannot be undone.')) return;
   try {
     await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -1973,82 +1981,90 @@ async function deleteSavedSession(id) {
   }
 }
 
-async function loadSessionHistory(id) {
-  const path = `/sessions/${encodeURIComponent(id)}/history`;
-  const history = await loadHistoryPreview(path);
-  let inbox = null;
-  try {
-    inbox = await api(`/sessions/${encodeURIComponent(id)}/inbox`);
-  } catch (error) {
-    if (error?.status !== 404) addNotice('warning', 'Could not recover queued prompts.', 'inbox-refresh');
-  }
-  if (state.session !== id) return;
-  renderPromptInbox(inbox);
-  const active = inbox?.recent?.find(item => item.run === inbox.active_run);
+async function loadSessionHistory(view) {
+  const history = await loadHistoryPreview(`${view.path}/history`, view.historyOptions);
+  if (!currentSavedView(view)) return;
   const section = node('div', 'saved-history');
   const content = node('div', 'saved-history');
-  const more = node('button', 'history-more', 'Load earlier history and tool details');
+  const more = node('button', 'history-more', 'Load earlier history');
   more.type = 'button';
-  section.append(more, content);
-  const visible = (records) => active ? records.filter(item => item.run !== active.run) : records;
-  renderHistory(visible(history.items), content);
   more.hidden = history.cursor <= 1;
-  dom.conversation.hidden = !content.childElementCount && more.hidden;
-  dom.conversation.replaceChildren(...(dom.conversation.hidden ? [] : [section]));
+  section.append(more, content);
+  Object.assign(view, { history, section, content, more });
+  renderSavedHistory(view);
+  if (content.childElementCount || !more.hidden) dom.conversation.prepend(section);
+  dom.conversation.hidden = !dom.conversation.childElementCount;
   dom.welcome.hidden = !dom.conversation.hidden;
   state.pinned = true;
   scrollToBottomSoon();
-  if (active) startDisplayingRun(active.run, active.input, inboxImageRetry(active));
-  more.addEventListener('click', async () => {
-    more.disabled = true;
-    try {
-      const page = await loadOlderHistory(path, history.cursor, 1, false);
-      if (state.session !== id || !section.isConnected) return;
-      const top = dom.main.getBoundingClientRect().top;
-      const anchor = [...content.children].find(element => element.getBoundingClientRect().bottom >= top);
-      const position = anchor?.getBoundingClientRect().top;
-      history.items = mergeHistoryItems(history.items, page.items);
-      history.cursor = page.cursor;
-      state.pinned = false;
-      renderHistory(visible(history.items), content);
-      more.hidden = history.cursor <= 1;
-      more.textContent = 'Load earlier history and tool details';
-      const replacement = anchor && [...content.children].find(element =>
-        element.dataset.historySequence === anchor.dataset.historySequence
-        || (element.dataset.historySequenceEnd
-          && Number(element.dataset.historySequence) <= Number(anchor.dataset.historySequence)
-          && Number(element.dataset.historySequenceEnd) >= Number(anchor.dataset.historySequence)));
-      if (replacement) dom.main.scrollTop += replacement.getBoundingClientRect().top - position;
-      updateJumpLatest();
-    } catch {
+  view.scrollTop = dom.main.scrollTop;
+  more.addEventListener('click', () => void loadEarlierSavedHistory(view));
+}
+
+function renderSavedHistory(view) {
+  const { content, history, recoveredRun } = view;
+  view.historyExcludesRun = recoveredRun?.run;
+  view.historyImagesReady = view.restoreState === 'ready';
+  renderHistory(recoveredRun ? history.items.filter(item => item.run !== recoveredRun.run) : history.items, content);
+}
+
+async function loadEarlierSavedHistory(view) {
+  if (!currentSavedView(view) || !view.section?.isConnected || view.more.disabled || view.history.cursor <= 1) return;
+  const { history, content, more } = view;
+  more.disabled = true;
+  view.olderFailed = false;
+  more.textContent = 'Loading earlier history…';
+  try {
+    const page = await loadHistoryPage(`${view.path}/history`, history.cursor, view.historyOptions);
+    if (!currentSavedView(view)) return;
+    const top = dom.main.getBoundingClientRect().top;
+    const anchor = [...content.children].find(element => element.getBoundingClientRect().bottom >= top);
+    const position = anchor?.getBoundingClientRect().top;
+    history.items = mergeHistoryItems(history.items, page.items);
+    history.cursor = page.cursor;
+    state.pinned = false;
+    renderSavedHistory(view);
+    more.hidden = history.cursor <= 1;
+    more.textContent = 'Load earlier history';
+    const replacement = anchor && [...content.children].find(element =>
+      element.dataset.historySequence === anchor.dataset.historySequence
+      || (element.dataset.historySequenceEnd
+        && Number(element.dataset.historySequence) <= Number(anchor.dataset.historySequence)
+        && Number(element.dataset.historySequenceEnd) >= Number(anchor.dataset.historySequence)));
+    if (replacement) dom.main.scrollTop += replacement.getBoundingClientRect().top - position;
+    view.scrollTop = dom.main.scrollTop;
+    updateJumpLatest();
+  } catch (error) {
+    if (!currentSavedView(view)) return;
+    if (error?.status === 401) markUnauthorized();
+    else {
+      view.olderFailed = true;
       more.textContent = 'Could not load earlier history. Retry';
-    } finally {
-      more.disabled = false;
     }
-  });
-}
-
-async function loadHistoryPreview(path) {
-  const latest = await api(`${path}?before=latest&limit=100`);
-  const condensed = latest.last_sequence > 500;
-  const older = await loadOlderHistory(path, latest.next_before, 4, condensed);
-  return {
-    items: mergeHistoryItems(older.items, latest.items),
-    cursor: condensed ? latest.next_before : older.cursor,
-  };
-}
-
-async function loadOlderHistory(path, cursor, pages, important) {
-  const items = [];
-  for (let i = 0; cursor > 1 && i < pages; i += 1) {
-    const reply = await api(`${path}?before=${cursor}&limit=100${important ? '&view=important' : ''}`);
-    if (!Number.isSafeInteger(reply.next_before) || reply.next_before < 1 || reply.next_before >= cursor) {
-      throw new Error('Invalid history pagination response.');
-    }
-    items.push(...reply.items);
-    cursor = reply.next_before;
+  } finally {
+    more.disabled = false;
   }
-  return { items, cursor };
+}
+
+function maybeLoadEarlierSavedHistory(scrollTop, upward = false) {
+  const view = state.savedView;
+  if (!view?.history) return;
+  const movedUp = upward || scrollTop < view.scrollTop;
+  view.scrollTop = scrollTop;
+  if (movedUp && scrollTop <= 120 && !view.olderFailed) void loadEarlierSavedHistory(view);
+}
+
+function loadHistoryPreview(path, options) {
+  return loadHistoryPage(path, 'latest', options);
+}
+
+async function loadHistoryPage(path, before, options) {
+  const reply = await api(`${path}?before=${before}&limit=100`, options);
+  if (!Array.isArray(reply?.items) || !Number.isSafeInteger(reply.next_before) || reply.next_before < 1
+    || (before !== 'latest' && reply.next_before >= before)) {
+    throw new Error('Invalid history pagination response.');
+  }
+  return { items: reply.items, cursor: reply.next_before };
 }
 
 function mergeHistoryItems(...pages) {
@@ -2168,11 +2184,197 @@ function renderHistoryItems(items) {
   markUnfinishedTools();
 }
 
+function currentSavedView(view) {
+  return state.savedView === view && state.session === view.id && state.connected
+    && !view.historyController.signal.aborted && state.credential === view.credential;
+}
+
+function savedRestorePending(id) {
+  return Boolean(id && (state.savedRestore?.view.id === id
+    || (state.savedView?.id === id && state.savedView.restoreState === 'pending')));
+}
+
+function clearSavedView({ keepSelection = false } = {}) {
+  const view = state.savedView;
+  if (!keepSelection) state.savedView = null;
+  state.historyLoading = false;
+  if (view?.timer != null) clearTimeout(view.timer);
+  view?.historyController.abort();
+}
+
+function scheduleSavedRestore(view) {
+  view.restoreState = 'pending';
+  view.restoreError = null;
+  const job = state.savedRestore;
+  if (job?.view.id === view.id && job.view.generation === view.generation
+      && job.view.credential === view.credential && job.binding === JSON.stringify(view.body)) {
+    job.view = view;
+    return;
+  }
+  // Don't abort a restore POST: closing fetch would not stop server-side work.
+  // A single slot plus the current view bounds work during rapid switching.
+  view.timer = setTimeout(() => {
+    view.timer = null;
+    startSavedRestore();
+  }, 200);
+}
+
+function startSavedRestore() {
+  const view = state.savedView;
+  if (state.savedRestore || !view || !currentSavedView(view)
+      || view.restoreState !== 'pending' || view.timer != null) return;
+  const job = { view, binding: JSON.stringify(view.body) };
+  state.savedRestore = job;
+  void restoreSavedView(job);
+}
+
+async function restoreSavedView(job) {
+  const { view: requested } = job;
+  const options = { credential: requested.credential };
+  try {
+    const reply = await api(`${requested.path}/restore`, { ...options, method: 'POST', body: requested.body });
+    if (reply?.session !== requested.id) throw new Error('Server returned an unexpected session identity.');
+    if (!currentSavedView(job.view)) return;
+    let inbox = null;
+    try {
+      inbox = await api(`${requested.path}/inbox`, options);
+    } catch (error) {
+      if (error?.status === 401) throw error;
+    }
+    const { view } = job;
+    if (!currentSavedView(view)) return;
+    if (Object.hasOwn(reply, 'project')) {
+      state.sessionProjectId = reply.project ?? null;
+      const project = state.projectChoices.find(entry => entry.id === state.sessionProjectId);
+      if (project) state.projectSelection = project;
+      ensureProjectExpanded(state.sessionProjectId || '');
+    }
+    state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
+    rememberSession(view.id, {
+      title: state.sessionTitle,
+      provider: state.sessionProvider,
+      model: state.sessionModel,
+      project: state.sessionProjectId,
+    });
+    view.inbox = inbox;
+    view.recoveredRun = inbox?.recent?.find(item => item.run === inbox.active_run);
+    view.restoreState = 'ready';
+    finishSavedRestore(view);
+  } catch (error) {
+    const { view } = job;
+    if (!currentSavedView(view)) return;
+    if (error?.status === 401) markUnauthorized();
+    else {
+      view.restoreState = 'failed';
+      view.restoreError = error instanceof ApiError ? error.message : 'Check the server connection and try again.';
+      if (view.waitingToSend) showSavedRestoreError(view);
+    }
+  } finally {
+    state.savedRestore = null;
+    startSavedRestore();
+    updateControls();
+  }
+}
+
+function finishSavedRestore(view) {
+  if (view.restoreState !== 'ready' || state.historyLoading || view.historyFailed) return;
+  renderPromptInbox(view.inbox);
+  if (view.recoveredRun && !state.active) {
+    if (view.historyExcludesRun !== view.recoveredRun.run
+      && view.history?.items.some(item => item.run === view.recoveredRun.run)) renderSavedHistory(view);
+    const active = view.recoveredRun;
+    startDisplayingRun(active.run, active.input, inboxImageRetry(active));
+  } else if (view.waitingToSend) {
+    setRunStatus('Ready to send', 'ok');
+  }
+  view.waitingToSend = false;
+  if (!view.historyImagesReady) {
+    for (const prose of view.content?.querySelectorAll('.prose') || []) {
+      observeProjectImages(prose, view.id);
+    }
+  }
+  updateSessionDisplay();
+}
+
+function showSavedRestoreError(view) {
+  view.waitingToSend = true;
+  setRunStatus('Could not prepare session', 'error');
+  addNotice('error', `Could not prepare the session: ${view.restoreError}`, 'restore-session-failed', {
+    label: 'Retry',
+    run: () => {
+      if (!currentSavedView(view) || view.restoreState !== 'failed') return;
+      scheduleSavedRestore(view);
+      savedSessionCanSend();
+    },
+  });
+}
+
+function savedSessionCanSend() {
+  const view = state.savedView;
+  if (!view || state.session !== view.id) return true;
+  if (!currentSavedView(view)) {
+    setRunStatus('Reopen the session before sending', 'error');
+    return false;
+  }
+  if (view.restoreState === 'failed') {
+    showSavedRestoreError(view);
+    return false;
+  }
+  if (view.historyFailed) {
+    showSavedHistoryError(view);
+    return false;
+  }
+  if (view.restoreState !== 'ready' || state.historyLoading) {
+    view.waitingToSend = true;
+    setRunStatus(view.restoreState === 'ready' ? 'Loading history…' : 'Preparing model…', 'busy');
+    return false;
+  }
+  return true;
+}
+
+function showSavedHistoryError(view) {
+  setRunStatus('History unavailable', 'error');
+  addNotice('error', 'Could not load saved history.', 'history-load-failed', {
+    label: 'Retry',
+    run: () => {
+      if (currentSavedView(view) && view.historyFailed) return loadLatestSavedHistory(view);
+    },
+  });
+}
+
+async function loadLatestSavedHistory(view) {
+  view.historyFailed = false;
+  state.historyLoading = true;
+  setRunStatus('Loading history…', 'busy');
+  updateControls();
+  try {
+    await loadSessionHistory(view);
+  } catch (error) {
+    if (!currentSavedView(view)) return;
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+    else {
+      view.historyFailed = true;
+      showSavedHistoryError(view);
+    }
+  } finally {
+    if (currentSavedView(view)) {
+      state.historyLoading = false;
+      if (!view.historyFailed) {
+        if (!view.waitingToSend) setRunStatus('Ready', 'ok');
+        else if (view.restoreState !== 'ready') savedSessionCanSend();
+      }
+      finishSavedRestore(view);
+      updateControls();
+    }
+  }
+}
+
 async function openSavedSession(id) {
   if (!state.connected || !id || state.active || state.submitting || state.connecting
-    || state.historyLoading || state.projectSaving) return;
-  if (state.session === id) return;
-  if (state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
+    || state.inFlightUnknown || state.projectSaving) return;
+  const switching = state.session !== id;
+  if (!switching && (!state.savedView || currentSavedView(state.savedView))) return;
+  if (switching && state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
@@ -2199,73 +2401,60 @@ async function openSavedSession(id) {
   }
   if (state.projects?.enabled && project) body.project = project.id;
   if (state.teamwork === false) body.delegation = false;
-  state.historyLoading = true;
+  clearSavedView();
+  flushText();
+  stopStream();
+  resetRunState();
+  projectImageObserver?.disconnect();
+  state.session = id;
+  renderPromptInbox(null);
+  if (switching && state.attachmentDraft?.length) clearDraftAttachments();
+  state.sessionProvider = body.provider || null;
+  state.sessionModel = body.model || null;
+  state.sessionProjectId = project?.id || null;
+  state.sessionDelegation = body.delegation !== false;
+  state.sessionDelegationActive = null;
+  state.context = null;
+  state.selection = choice || state.selection;
+  populateModels();
+  if (project) state.projectSelection = project;
+  ensureProjectExpanded(state.sessionProjectId || '');
+  state.sessionTitle = plainTitle(typeof meta.title === 'string' ? meta.title : listed?.title) || 'Saved session';
+  rememberCurrentSession(id);
+  const historyController = new AbortController();
+  const view = {
+    id, path: `/sessions/${encodeURIComponent(id)}`, body,
+    generation: state.connectGeneration, credential: state.credential,
+    historyController, historyOptions: { credential: state.credential, signal: historyController.signal },
+  };
+  state.savedView = view;
+  dom.conversation.replaceChildren();
+  dom.conversation.hidden = true;
+  dom.welcome.hidden = true;
   dom.main.scrollTop = 0;
-  setRunStatus('Restoring session…', 'busy');
-  updateControls();
-  try {
-    const reply = await api(`/sessions/${encodeURIComponent(id)}/restore`, { method: 'POST', body });
-    if (reply && Object.hasOwn(reply, 'project')) {
-      project = state.projectChoices.find((entry) => entry.id === reply.project) || null;
-    }
-    stopStream();
-    resetRunState();
-    state.session = reply?.session || id;
-    if (state.attachmentDraft?.length) clearDraftAttachments();
-    state.sessionProvider = body.provider || null;
-    state.sessionModel = body.model || null;
-    state.sessionProjectId = project?.id || null;
-    state.sessionDelegation = state.teamwork !== false;
-    state.sessionDelegationActive = typeof reply?.delegation === 'boolean' ? reply.delegation : null;
-    state.context = null;
-    state.selection = choice || state.selection;
-    populateModels();
-    if (project) state.projectSelection = project;
-    ensureProjectExpanded(state.sessionProjectId || '');
-    state.sessionTitle = plainTitle(typeof meta.title === 'string' ? meta.title : listed?.title) || 'Saved session';
-    rememberSession(state.session, {
-      title: state.sessionTitle,
-      provider: state.sessionProvider,
-      model: state.sessionModel,
-      project: state.sessionProjectId,
-    });
-    rememberCurrentSession(state.session);
-    renderSidebarTree();
-    updateSessionDisplay();
-    await loadSessionHistory(state.session);
-    if (!state.active) setRunStatus('Ready', 'ok');
-    await refreshSavedSessions();
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) markUnauthorized();
-    else {
-      setRunStatus('Restore failed', 'error');
-      addNotice('error', `Could not restore the saved session: ${error.message}`, 'restore-session-failed');
-    }
-  } finally {
-    state.historyLoading = false;
-    updateControls();
-  }
+  scheduleSavedRestore(view);
+  renderSidebarTree();
+  updateSessionDisplay();
+  await loadLatestSavedHistory(view);
 }
 
 function updateControls() {
   updateComposerActivity();
   updateConfigBusy();
   updateProjectFormControls();
-  dom.sessionLoading.hidden = !state.historyLoading;
   dom.main.setAttribute('aria-busy', String(state.historyLoading));
-  dom.main.dataset.loading = String(state.historyLoading);
   const connected = state.connected;
-  const busy = state.active || state.submitting || state.connecting || state.historyLoading;
+  const busy = state.active || state.submitting || state.connecting;
   const blocked = state.inFlightUnknown;
   const canNewSession = connected && !busy && !blocked;
 
   dom.newSession.disabled = !canNewSession;
   dom.newSessionMobile.disabled = !canNewSession;
-  dom.message.disabled = !connected || blocked || state.historyLoading;
+  dom.message.disabled = !connected || blocked;
   if (dom.attachFile) {
     dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
   }
-  dom.send.disabled = !connected || state.submitting || state.connecting || state.historyLoading || state.projectSaving
+  dom.send.disabled = !connected || state.submitting || state.connecting || state.projectSaving
     || blocked || (!state.session && !state.selection)
     || (!dom.message.value.trim() && !state.attachmentDraft?.length);
   const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
@@ -2303,12 +2492,12 @@ function updateControls() {
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
         : 'Message or run a task · / commands · @ project files';
-  const savedBusy = state.active || state.submitting || state.connecting || state.historyLoading || state.projectSaving;
+  const savedBusy = state.active || state.submitting || state.connecting || state.inFlightUnknown || state.projectSaving;
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-delete')) {
-    button.disabled = savedBusy;
+    button.disabled = savedBusy || state.historyLoading || savedRestorePending(button.dataset?.session);
   }
   for (const record of state.approvals.values()) {
     const available = connected && !record.attempted && !state.runTerminal;
@@ -2368,7 +2557,7 @@ function stopStream() {
 }
 
 function startNewSession({ force = false } = {}) {
-  if (!state.connected || state.active || state.submitting || state.connecting || state.historyLoading) return;
+  if (!state.connected || state.active || state.submitting || state.connecting) return;
   if (state.inFlightUnknown && !force) {
     addNotice(
       'error',
@@ -2384,6 +2573,7 @@ function startNewSession({ force = false } = {}) {
     if (!window.confirm(question)) return;
   }
   flushText();
+  clearSavedView();
   stopStream();
   resetRunState();
   state.session = null;
@@ -2639,13 +2829,14 @@ async function sendMessage({ steer = false } = {}) {
   const text = draft.trim();
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting
-    || state.historyLoading || state.projectSaving || state.inFlightUnknown) return;
+    || state.projectSaving || state.inFlightUnknown) return;
   if (text.toLowerCase() === '/skills') {
     dom.message.value = '';
     updateControls();
     await openSkills();
     return;
   }
+  if (!savedSessionCanSend()) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
   const skill = state.skillDraft;
   if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection || state.selection.demo)) {
@@ -3161,6 +3352,8 @@ async function loadProjectImage(placeholder, session, target) {
 }
 
 function observeProjectImages(container, session) {
+  const view = state.savedView;
+  if (view && view.id === session && view.restoreState !== 'ready') return;
   const previews = Array.from(container.querySelectorAll('[data-project-image]')).slice(0, 4);
   if (!previews.length) return;
   projectImageObserver ??= new IntersectionObserver((entries, observer) => {
@@ -7862,7 +8055,11 @@ dom.newSessionMobile.addEventListener('click', () => startNewSession());
 dom.main.addEventListener('scroll', () => {
   state.pinned = nearBottom();
   updateJumpLatest();
+  maybeLoadEarlierSavedHistory(dom.main.scrollTop);
 });
+dom.main.addEventListener('wheel', (event) => {
+  if (event.deltaY < 0 && dom.main.scrollTop <= 0) maybeLoadEarlierSavedHistory(0, true);
+}, { passive: true });
 
 dom.jumpLatest.addEventListener('click', () => {
   state.pinned = true;
