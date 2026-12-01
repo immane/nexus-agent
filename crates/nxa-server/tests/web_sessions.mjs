@@ -102,8 +102,7 @@ function fixture() {
     ${source.slice(source.indexOf('const SESSION_INDEX_KEY'), source.indexOf('function rememberCurrentSession('))}
     ${source.slice(source.indexOf('function describeModelLabel('), source.indexOf('function updateModelDisplay('))}
     ${source.slice(source.indexOf('function selectedOutcome('), source.indexOf('function outcomeTone('))}
-    ${source.slice(source.indexOf('function currentSessionStateLabel('), source.indexOf('function syncCurrentSessionTree('))}
-    ${source.slice(source.indexOf('function sessionSwitchLocked('), source.indexOf('function updateProjectTreeState('))}
+    ${source.slice(source.indexOf('function currentSessionStateLabel('), source.indexOf('function updateProjectTreeState('))}
     ${source.slice(source.indexOf('function savedRestorePending('), source.indexOf('function clearSavedView('))}
     ${source.slice(source.indexOf('const COLLAPSED_PROJECTS_KEY'), source.indexOf('function setFormStatus('))}
     ${source.slice(source.indexOf('function renderPromptInbox('), source.indexOf('async function changePromptInbox('))}
@@ -294,6 +293,83 @@ test('live work keeps session navigation available and prevents deleting only th
   const [waiting] = dom.sidebarTree.querySelectorAll('.tree-session');
   assert.equal(waiting.dataset.state, 'approval');
   assert.match(waiting.children[0].title, /Awaiting approval/);
+});
+
+test('a running session shows its spinner in the delete action slot', () => {
+  const { state, dom, run, setIndex } = fixture();
+  state.savedSessions = [
+    { session: 'sess-a', title: 'Running task', messages: 2, active: true },
+    { session: 'sess-b', title: 'Idle task', messages: 1, active: false },
+  ];
+  setIndex({ 'sess-a': { project: 'proj-a' }, 'sess-b': { project: 'proj-a' } });
+  state.session = 'sess-a';
+  state.active = true;
+  run();
+  const rows = () => dom.sidebarTree.querySelectorAll('.tree-session');
+  const running = rows().find(row => row.dataset.session === 'sess-a');
+  const idle = rows().find(row => row.dataset.session === 'sess-b');
+  assert.equal(running.dataset.state, 'active');
+  assert.equal(running.querySelectorAll('.tree-session-activity').length, 1);
+  assert.equal(running.querySelectorAll('.tree-session-delete').length, 0);
+  assert.equal(idle.querySelectorAll('.tree-session-delete').length, 1);
+
+  state.active = false;
+  run();
+  const settled = rows().find(row => row.dataset.session === 'sess-a');
+  assert.equal(settled.querySelectorAll('.tree-session-activity').length, 0);
+  assert.equal(settled.querySelectorAll('.tree-session-delete').length, 1);
+});
+
+test('the current session swaps its action when a run starts or ends without a sidebar refresh', () => {
+  const { state, dom, run, evaluate } = fixture();
+  state.savedSessions = [{ session: 'sess-a', title: 'Task', project: 'proj-a' }];
+  state.session = 'sess-a';
+  state.sessionProjectId = 'proj-a';
+  run();
+
+  const [row] = dom.sidebarTree.querySelectorAll('.tree-session');
+  const [open, remove] = row.children;
+  assert.equal(remove.className, 'tree-session-delete');
+
+  state.active = true;
+  evaluate('syncCurrentSessionTree()');
+  const [activity] = row.querySelectorAll('.tree-session-activity');
+  assert.ok(activity, 'the spinner appears immediately');
+  assert.equal(row.children[1], activity);
+  assert.equal(row.querySelectorAll('.tree-session-delete').length, 0);
+  evaluate('syncCurrentSessionTree()');
+  assert.equal(row.children[1], activity, 'unchanged activity stays attached');
+
+  state.active = false;
+  state.historyLoading = true;
+  evaluate('syncCurrentSessionTree()');
+  assert.equal(row.querySelectorAll('.tree-session-activity').length, 0);
+  assert.equal(row.children[1].className, 'tree-session-delete');
+  assert.equal(row.children[1].disabled, true, 'the restored delete button respects locks');
+  assert.equal(row.children[0], open);
+});
+
+test('the project menu stays available during runs while removal waits', () => {
+  const { state, dom, run, setIndex } = fixture();
+  state.savedSessions = [{ session: 'sess-a', title: 'Task', messages: 2, active: false }];
+  setIndex({ 'sess-a': { project: 'proj-a' } });
+  run();
+  const [project] = dom.sidebarTree.querySelectorAll('.tree-project');
+  const [menu] = project.querySelectorAll('.tree-project-menu');
+  const remove = menu.removeAction;
+  assert.equal(Boolean(menu.disabled), false);
+  assert.equal(Boolean(remove.disabled), false);
+
+  state.active = true;
+  run();
+  assert.equal(Boolean(menu.disabled), false, 'the menu opens while a run is active');
+  assert.equal(Boolean(remove.disabled), true);
+  assert.match(remove.title, /Wait for active work/);
+
+  state.active = false;
+  run();
+  assert.equal(Boolean(remove.disabled), false);
+  assert.equal(remove.title, '');
 });
 
 test('without projects the sidebar lists sessions directly under a sessions label', () => {
