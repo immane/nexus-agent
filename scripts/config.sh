@@ -1,9 +1,19 @@
 #!/bin/sh
 set -eu
 
+if [ -t 1 ]; then
+    printf '\033[38;2;57;255;136m%s\033[0m%s\n' \
+        '██    ' '    ████████     ██      ██   ████████' \
+        '  ██  ' '    ██      ██     ██  ██           ██' \
+        '    ██' '    ██      ██       ██       ████████' \
+        '  ██  ' '    ██      ██     ██  ██     ██    ██' \
+        '██    ' '    ██      ██   ██      ██   ████████'
+    printf '\n'
+fi
+
 usage() {
     cat <<'EOF'
-Usage: nxa-config [provider|model]
+Usage: nxa config [provider|model]
 
 Interactively create or update a provider or model in the nxa user config.
 Credentials can be stored privately or referenced by environment-variable name.
@@ -19,13 +29,20 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != provider ] && [ "$1" != model
     exit 2
 fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
-case "$0" in
-    */*) script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-         if [ -x "$script_dir/nxa-server" ]; then PATH="$script_dir:$PATH"; export PATH; fi ;;
+case "${0##*/}" in
+    nxa-config)
+        script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+        validator="$script_dir/nxa-server"
+        if [ ! -f "$validator" ] || [ ! -x "$validator" ]; then
+            printf '%s\n' 'nxa config: bundled validator is missing or not executable; reinstall nxa.' >&2
+            exit 1
+        fi ;;
+    *)
+        validator=$(command -v nxa-server) ||
+            { echo "nxa-server is required on PATH for config validation" >&2; exit 1; } ;;
 esac
-command -v nxa-server >/dev/null 2>&1 || { echo "nxa-server is required on PATH for config validation" >&2; exit 1; }
 
-exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nxa-config", "exec"))' "${1-menu}" 3<<'PY'
+exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nxa-config", "exec"))' "${1-menu}" "$validator" 3<<'PY'
 import json
 import getpass
 import os
@@ -91,7 +108,7 @@ def optional_uint(label, old=None):
     return int(raw)
 
 def validate(path):
-    result = subprocess.run(["nxa-server", "--config", str(path), "--check-config"],
+    result = subprocess.run([sys.argv[2], "--config", str(path), "--check-config"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise ValueError("nxa rejected the configuration: " + result.stderr.strip())

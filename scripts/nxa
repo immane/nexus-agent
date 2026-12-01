@@ -37,9 +37,10 @@ case "$0" in
     */*) directory=./${0%/*}/ ;;
     *) directory=./ ;;
 esac
-if [ ! -f "$directory$command_name" ] || [ ! -x "$directory$command_name" ]; then
-    printf 'nxa: %s is missing or not executable next to nxa; reinstall nxa.\n' \
+target="$directory../libexec/nxa/$command_name"
+if [ ! -f "$target" ] || [ ! -x "$target" ]; then
+    printf 'nxa: %s is missing or not executable in libexec/nxa; reinstall nxa.\n' \
         "$command_name" >&2
     exit 127
 fi
-exec "$directory$command_name" "$@"
+exec "$target" "$@"

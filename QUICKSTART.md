@@ -3,7 +3,7 @@
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.3.1-alpha**, built on the M0 runtime:
+- Implementation stage: **0.4.0-beta.1**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through the system `openssl` TLS bridge) and development-mode file
@@ -69,9 +69,9 @@ Omit `--offline` only when dependency downloads are intended. The output is
 Existing output files are never overwritten; use `--output-dir PATH` for a new
 build. Packaging rejects mismatched Python/Rust architectures (including mixed
 Rosetta/native tooling) before building; platform labels come from the Rust
-target. The archive contains the `nxa` launcher and its `nxa-tui`, `nxa-server`,
-`nxa-headless`, and `nxa-config` companions, `LICENSE`, `install.py`, and
-`manifest.json` with per-file checksums and build provenance.
+target. The archive contains `bin/nxa`, four private programs in `libexec/nxa/`,
+`LICENSE`, `install.py`, and `manifest.json` with per-file checksums and build
+provenance.
 The manifest records commit, dirty state, tracked-diff hash, a content hash of
 existing tracked files plus the release scripts, lockfile hash, compiler and
 features. A dirty or untracked tree is explicitly marked and is
@@ -93,7 +93,7 @@ The installer checks host OS/architecture and all five command checksums before
 copying; it refuses symlink command destinations. It replaces existing regular
 command files, but does not change configuration or history. Installation is
 not transactional: a filesystem error during copying can leave a partial
-installation. Python 3 is also needed by `nxa-config`. Native runtime
+installation. Python 3 is also needed by `nxa config`. Native runtime
 dependencies (system OpenSSL and OS sandbox support, and compatible Linux
 glibc) still apply. Checksums detect corruption, not authenticity. These local
 artifacts are not signed or security-certified releases; container support
@@ -112,8 +112,10 @@ nxa headless "hello"  # Scripted test runner, not a live-model client
 ```
 
 In an interactive terminal, `nxa` alone opens the TUI. Otherwise it prints help.
-The launcher passes arguments through to its companion in the same directory.
-The `nxa-*` commands remain available for direct use, including scripts.
+Only `nxa` is installed in the command directory. Its private programs are
+installed in `libexec/nxa/` beside that directory (by default,
+`~/.local/libexec/nxa/`). Keep both directories together and add only the command
+directory to `PATH`. Use a separate installation prefix for each copy of nxa.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and
@@ -289,24 +291,24 @@ provider `--config` flag:
 export NXA_CONFIG=/path/to/config.json
 ```
 
-From the repository root, build and install the TUI, server, headless binary,
-and interactive config helper to `~/.local/bin` (or pass another install
-directory). Installation requires Cargo, Python 3, and the locked dependencies;
+From the repository root, build and install `nxa` to `~/.local/bin` (or pass
+another command directory). Installation requires Cargo, Python 3, and the
+locked dependencies;
 Cargo may use the network if they are not cached. The installed TUI and server
 include experimental container support; local execution remains the default.
 
 ```sh
 ./scripts/install.sh
-nxa-config
-nxa-config provider
-nxa-config model
-nxa-tui
+nxa config
+nxa config provider
+nxa config model
+nxa
 ```
 
-Installed command names use the `nxa-*` prefix. Cargo package names remain
-`nxa-*`; for example, `cargo run -p nxa-tui` builds and launches `nxa-tui`.
+Cargo package names remain unchanged; for example,
+`cargo run -p nxa-tui` still builds and launches the TUI from source.
 
-Run `nxa-config` for the interactive configuration menu. Provider presets
+Run `nxa config` for the interactive configuration menu. Provider presets
 include DeepSeek, OpenCode Go, local Ollama, OpenAI, Anthropic, OpenRouter,
 and custom endpoints.
 Review the selected endpoint before supplying credentials. Deleting a provider
@@ -319,6 +321,10 @@ availability and account privacy settings remain subject to the service.
 To remove the installed commands while retaining configuration and credentials,
 run `./scripts/uninstall.sh` and confirm. Pass the same install directory if you
 used a custom one: `./scripts/uninstall.sh /path/to/bin`.
+If upgrading from a release that installed `nxa-tui`, `nxa-server`,
+`nxa-headless`, and `nxa-config` directly into `bin`, remove those exact old
+files manually after confirming they belong to that installation. Neither
+installer nor the new uninstaller removes them automatically.
 
 The helper uses the same `NXA_CONFIG`/XDG default path. It can save an API key
 in a separate `$XDG_CONFIG_HOME/nxa/credentials.json` file (or
@@ -506,7 +512,7 @@ validation remains blocked. See the [migration record](docs/tasks/08-architectur
 
 **Migration:** local real tools previously denied networking. They now enable it
 by default, in both development and strict modes. To retain the previous offline
-behavior, pass `--network disabled` to `nxa-tui` or `nxa-server`, or supply an
+  behavior, pass `--network disabled` to `nxa tui` or `nxa server`, or supply an
 operational settings overlay before upgrading/restarting:
 
 ```json
@@ -519,11 +525,11 @@ operational settings overlay before upgrading/restarting:
 ```
 
 ```sh
-nxa-tui --network disabled
-nxa-server --network disabled --tools real --tools-root /absolute/project \
+nxa tui --network disabled
+nxa server --network disabled --tools real --tools-root /absolute/project \
   --auth-token-env NXA_SERVER_TOKEN
 # Or use the operational overlay, not the provider/model config.json:
-nxa-tui --config-overlay /absolute/offline.jsonc
+nxa tui --config-overlay /absolute/offline.jsonc
 ```
 
 `--network enabled|disabled` overrides the operational base/overlays. Duplicate
@@ -831,7 +837,7 @@ Real local tools remain an explicit startup choice; the web page cannot switch
 the server out of fake mode. Use, for example:
 
 ```sh
-nxa-server --tools real --tools-root /absolute/project \
+nxa server --tools real --tools-root /absolute/project \
   --auth-token-env NXA_SERVER_TOKEN
 ```
 

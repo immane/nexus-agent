@@ -1,10 +1,21 @@
-# nxa
+<p align="center" role="img" aria-label="nxa">
+  <samp>
+    🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;████████&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;████████&nbsp;&nbsp;<br />
+    &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
+    &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;████████<br />
+    &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
+    🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;████████
+  </samp>
+</p>
 
-**Fast to start. Small on disk. A lean Rust coding agent with real tools.**
+<h3 align="center">Native execution automation.</h3>
+<p align="center">Small by design.</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Stage: Alpha](https://img.shields.io/badge/Stage-0.3.1--alpha-orange.svg)](docs/tasks/08-architecture-migration.md)
-[![CI](https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg)](https://github.com/immane/nxa/actions/workflows/ci.yml)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.0--beta.1-orange.svg" alt="Stage: Beta" /></a>
+  <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+</p>
 
 One Rust runtime powers a native terminal, an Apple Silicon desktop app, and an
 embedded Web client. Stream model responses, work in local projects, and pick up
@@ -33,11 +44,11 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Latest macOS arm64 preview build | **1.32 MiB** DMG · **1.75 MiB** App ZIP · **4.44 MiB** installed |
+| Local macOS arm64 build (0.4.0-beta.1) | **1.30 MiB** DMG · **4.41 MiB** installed app bundle |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
-The macOS first-execution security scan is reported separately. Package sizes
-are from the [latest macOS preview release](https://github.com/immane/nxa/releases/tag/v0.3.1-alpha).
+The macOS first-execution security scan is reported separately. The DMG and
+app bundle sizes were measured from a local beta build, not a published release.
 [Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
 
 ## What you can do
@@ -232,8 +243,8 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.3.1-alpha.** The scoped M0–M4 gates are complete for their recorded reference
-environments. Beta and production/security readiness are not claimed.
+**0.4.0-beta.1.** The scoped M0–M4 gates are complete for their recorded reference
+environments. Production and security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
 ### Vision

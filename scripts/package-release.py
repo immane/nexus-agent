@@ -46,16 +46,16 @@ def create_archive(root, binary_dir, destination, version, target, provenance):
     sidecar_path = archive.with_suffix(archive.suffix + ".sha256")
     if archive.exists() or sidecar_path.exists() or sidecar_path.is_symlink():
         raise FileExistsError(f"release output already exists: {archive}")
-    files = {f"bin/{binary}": ((binary_dir / binary).read_bytes(), 0o755)
+    files = {f"libexec/nxa/{binary}": ((binary_dir / binary).read_bytes(), 0o755)
              for binary in BINARIES}
     files.update({
         "bin/nxa": ((root / "scripts/nxa").read_bytes(), 0o755),
-        "bin/nxa-config": ((root / "scripts/config.sh").read_bytes(), 0o755),
+        "libexec/nxa/nxa-config": ((root / "scripts/config.sh").read_bytes(), 0o755),
         "install.py": ((root / "scripts/install-release.py").read_bytes(), 0o755),
         "LICENSE": ((root / "LICENSE").read_bytes(), 0o644),
     })
     manifest = {
-        "schema": "nxa.release/1", "version": version, "target": target,
+        "schema": "nxa.release/2", "version": version, "target": target,
         "system": system, "machine": machine,
         "build": provenance,
         "files": {path: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),

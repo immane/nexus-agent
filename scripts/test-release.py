@@ -26,6 +26,7 @@ def load(name):
 package = load("package-release")
 installer = load("install-release")
 SCRIPTS = Path(__file__).resolve().parent
+PRIVATE = Path("libexec/nxa")
 
 
 class ReleaseTests(unittest.TestCase):
@@ -66,11 +67,12 @@ class ReleaseTests(unittest.TestCase):
         root = self.extract()
         destination = self.root / "installed"
         installer.install(root, destination)
-        self.assertEqual({path.name for path in destination.iterdir()},
-                         {"nxa", "nxa-tui", "nxa-server", "nxa-headless", "nxa-config"})
+        self.assertEqual({path.name for path in destination.iterdir()}, {"nxa"})
+        self.assertEqual({path.name for path in (destination.parent / PRIVATE).iterdir()},
+                         {"nxa-tui", "nxa-server", "nxa-headless", "nxa-config"})
         self.assertEqual((destination / "nxa").stat().st_mode & 0o777, 0o755)
-        self.assertEqual((destination / "nxa-tui").stat().st_mode & 0o777, 0o755)
-        (root / "bin/nxa-headless").write_text("tampered")
+        self.assertEqual((destination.parent / PRIVATE / "nxa-tui").stat().st_mode & 0o777, 0o755)
+        (root / PRIVATE / "nxa-headless").write_text("tampered")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             installer.install(root, self.root / "rejected")
         self.assertFalse((self.root / "rejected").exists())
@@ -120,7 +122,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_interactive_bare_launcher_execs_tui(self):
         root = self.extract()
-        tui = root / "bin/nxa-tui"
+        tui = root / PRIVATE / "nxa-tui"
         tui.write_text("#!/bin/sh\nprintf '%s:%s\\n' \"$$\" \"$#\" >&2\nkill -TERM \"$$\"\n")
         master, terminal = pty.openpty()
         try:
@@ -135,7 +137,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_missing_companion_does_not_fall_back_to_path(self):
         root = self.extract()
-        sibling = root / "bin/nxa-server"
+        sibling = root / PRIVATE / "nxa-server"
         other = self.root / "other"
         other.mkdir()
         alternate = other / sibling.name
@@ -148,15 +150,36 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 127)
         self.assertIn("nxa-server is missing", result.stderr)
 
+    def test_installed_config_requires_its_private_validator(self):
+        (self.root / "scripts/config.sh").write_bytes((SCRIPTS / "config.sh").read_bytes())
+        destination = self.root / "installed"
+        installer.install(self.extract(), destination)
+        server = self.root / PRIVATE / "nxa-server"
+        server.unlink()
+        alternate = destination / server.name
+        alternate.write_text("#!/bin/sh\nexit 0\n")
+        alternate.chmod(0o755)
+        config = self.root / "config.json"
+        env = dict(os.environ, NXA_CONFIG=str(config),
+                   PATH=f"{destination}{os.pathsep}{os.environ['PATH']}")
+        result = subprocess.run([destination / "nxa", "config", "provider"], input="",
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("bundled validator is missing", result.stderr)
+        self.assertFalse(config.exists())
+
     def test_uninstall_removes_launcher_and_companions_only(self):
         destination = self.root / "installed"
         installer.install(self.extract(), destination)
         unrelated = destination / "unrelated"
         unrelated.touch()
+        previous = destination / "nxa-server"
+        previous.touch()
         result = subprocess.run(["sh", SCRIPTS / "uninstall.sh", destination], input="y\n",
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(list(destination.iterdir()), [unrelated])
+        self.assertEqual(set(destination.iterdir()), {unrelated, previous})
+        self.assertFalse((destination.parent / PRIVATE).exists())
 
     def test_source_and_destination_symlinks_rejected(self):
         root = self.extract()
@@ -164,14 +187,32 @@ class ReleaseTests(unittest.TestCase):
         destination.mkdir()
         victim = self.root / "victim"
         victim.write_text("unchanged")
-        (destination / "nxa-tui").symlink_to(victim)
+        private = destination.parent / PRIVATE
+        private.mkdir(parents=True)
+        (private / "nxa-tui").symlink_to(victim)
         with self.assertRaisesRegex(ValueError, "symbolic-link destination"):
             installer.install(root, destination)
         self.assertEqual(victim.read_text(), "unchanged")
-        (root / "bin/nxa-tui").unlink()
-        (root / "bin/nxa-tui").symlink_to(victim)
+        (root / PRIVATE / "nxa-tui").unlink()
+        (root / PRIVATE / "nxa-tui").symlink_to(victim)
         with self.assertRaisesRegex(ValueError, "regular release file"):
             installer.install(root, self.root / "rejected")
+
+    def test_install_and_uninstall_reject_symlinked_private_directory(self):
+        root = self.extract()
+        destination = self.root / "installed"
+        (self.root / PRIVATE.parent).mkdir()
+        victim = self.root / "victim"
+        victim.mkdir()
+        (victim / "nxa-tui").touch()
+        (self.root / PRIVATE).symlink_to(victim, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symbolic-link destination"):
+            installer.install(root, destination)
+        self.assertFalse(destination.exists())
+        result = subprocess.run(["sh", SCRIPTS / "uninstall.sh", destination], input="y\n",
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((victim / "nxa-tui").exists())
 
     def test_wrong_platform_rejected_before_install(self):
         root = self.extract()
@@ -189,22 +230,24 @@ class ReleaseTests(unittest.TestCase):
         destination.mkdir()
         victim = self.root / "victim"
         victim.write_text("old binary")
-        (destination / "nxa-tui").hardlink_to(victim)
+        private = destination.parent / PRIVATE
+        private.mkdir(parents=True)
+        (private / "nxa-tui").hardlink_to(victim)
         installer.install(root, destination)
         self.assertEqual(victim.read_text(), "old binary")
-        self.assertEqual((destination / "nxa-tui").read_text(), "test binary nxa-tui")
+        self.assertEqual((private / "nxa-tui").read_text(), "test binary nxa-tui")
 
     def test_verified_bytes_survive_source_change(self):
         root = self.extract()
         original_mkdir = Path.mkdir
 
         def mutate_source(path, *args, **kwargs):
-            (root / "bin/nxa-tui").write_text("changed after verification")
+            (root / PRIVATE / "nxa-tui").write_text("changed after verification")
             return original_mkdir(path, *args, **kwargs)
 
         with patch.object(Path, "mkdir", mutate_source):
             installer.install(root, self.root / "installed")
-        self.assertEqual((self.root / "installed/nxa-tui").read_text(), "test binary nxa-tui")
+        self.assertEqual((self.root / PRIVATE / "nxa-tui").read_text(), "test binary nxa-tui")
 
     def test_dangling_checksum_symlink_does_not_get_followed(self):
         destination = self.root / "dist"

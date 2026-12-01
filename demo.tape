@@ -1,4 +1,4 @@
-Output docs/images/demo.mp4
+Output docs/images/demo.gif
 
 # Terminal appearance
 Set Width 1440
@@ -7,8 +7,8 @@ Set FontSize 20
 Set TypingSpeed 80ms
 Set Theme "Dracula"
 
-# 1. Launch Nexus TUI
-Type "nexus-tui"
+# 1. Launch NXA TUI
+Type "nxa-tui"
 Enter
 
 # Wait for the application to initialize
@@ -43,4 +43,4 @@ Type "Please summarize @README.md for me."
 Enter
 
 # 8. Wait for the Agent response
-Sleep 40s
+Sleep 15s
