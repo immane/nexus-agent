@@ -49,6 +49,7 @@ def create_archive(root, binary_dir, destination, version, target, provenance):
     files = {f"bin/{binary}": ((binary_dir / binary).read_bytes(), 0o755)
              for binary in BINARIES}
     files.update({
+        "bin/nxa": ((root / "scripts/nxa").read_bytes(), 0o755),
         "bin/nxa-config": ((root / "scripts/config.sh").read_bytes(), 0o755),
         "install.py": ((root / "scripts/install-release.py").read_bytes(), 0o755),
         "LICENSE": ((root / "LICENSE").read_bytes(), 0o644),
@@ -95,7 +96,8 @@ def main():
     status = output(["git", "status", "--porcelain", "--untracked-files=all"], root)
     source_paths = set(subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0"))
     source_paths.update(f"scripts/{name}.py" for name in
-                        ("package-release", "install-release", "test-release"))
+                         ("package-release", "install-release", "test-release"))
+    source_paths.add("scripts/nxa")
     source_hash = hashlib.sha256()
     for path in sorted(source_paths - {""}):
         file = root / path

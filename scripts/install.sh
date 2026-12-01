@@ -1,11 +1,6 @@
 #!/bin/sh
 set -eu
 
-cat <<'EOF'
-█▄ █ █▀▀ ▀▄▀ █ █ █▀▀   ▄▀█ █▀▀ █▀▀ █▄ █ ▀█▀
-█ ▀█ ██▄ █ █ █▄█ ▄▄█ ▄ █▀█ █▄█ ██▄ █ ▀█  █
-EOF
-
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
 destination=${1:-"${HOME:?HOME must be set}/.local/bin"}
@@ -20,6 +15,7 @@ for binary in nxa-tui nxa-server nxa-headless; do
     install -m 755 "$repo_dir/target/release/$binary" "$destination/$binary"
 done
 install -m 755 "$script_dir/config.sh" "$destination/nxa-config"
-printf 'Installed nxa-tui, nxa-server, nxa-headless and nxa-config to %s\n' "$destination"
+install -m 755 "$script_dir/nxa" "$destination/nxa"
+printf 'Installed nxa and its four companion commands to %s\n' "$destination"
 printf 'Ensure %s is in your PATH.\n' "$destination"
-printf 'Start the TUI with: nxa-tui\n'
+printf 'Start the TUI with: nxa\n'

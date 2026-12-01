@@ -80,6 +80,9 @@ jobs:
       - name: Benchmark tooling tests (offline)
         run: python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'
 
+      - name: CLI and release packaging tests (offline)
+        run: python3 -B scripts/test-release.py
+
   doc:
     timeout-minutes: 15
     runs-on: ubuntu-latest

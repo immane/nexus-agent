@@ -70,9 +70,10 @@ are from the [latest macOS preview release](https://github.com/immane/nxa/releas
 - **macOS desktop:** download the Apple Silicon DMG and drag nxa to
   Applications. The app opens a built-in WebKit workspace using its local server.
 - **Terminal:** build from source using the [Quickstart](QUICKSTART.md), or
-  install a native CLI archive from a release that provides your platform. The
-  current preview ships a macOS build only.
-- **Browser:** run `nxa-server` and open `http://127.0.0.1:8471/`. Real project
+  install a native CLI archive and run `nxa` (`nxa --help` lists commands).
+  Use `nxa config` to set up a provider and model. The current preview ships
+  a macOS build only.
+- **Browser:** run `nxa server` and open `http://127.0.0.1:8471/`. Real project
   tools require explicit server configuration. See [Web setup](docs/design/14-web-client.md).
 
 ## Architecture

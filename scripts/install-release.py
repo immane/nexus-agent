@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an extracted nxa release and install its four commands locally."""
+"""Verify an extracted nxa release and install its commands locally."""
 
 import argparse
 import hashlib
@@ -16,7 +16,7 @@ def install(root, destination):
         raise ValueError("unsupported release manifest")
     if (manifest["system"], manifest["machine"]) != (platform.system(), platform.machine()):
         raise ValueError("release platform does not match this host")
-    names = ("nxa-tui", "nxa-server", "nxa-headless", "nxa-config")
+    names = ("nxa-tui", "nxa-server", "nxa-headless", "nxa-config", "nxa")
     verified = {}
     # Verify every installed file before modifying the destination. Checksums
     # detect corruption, not authenticity: obtain the archive from a trusted source.

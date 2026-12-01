@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf '%s\n' \
+        'Usage: nxa [tui|server|config|headless] [args...]' \
+        '' \
+        '  tui       Open the terminal interface (default in an interactive terminal)' \
+        '  server    Start the local HTTP server' \
+        '  config    Run the configuration wizard [provider|model]' \
+        '  headless  Run the scripted test frontend (not a live-model client)' \
+        '' \
+        'Use nxa <command> --help for command-specific options where supported.'
+}
+
+if [ "$#" -eq 0 ]; then
+    if [ ! -t 0 ] || [ ! -t 1 ]; then
+        usage
+        exit 0
+    fi
+    set -- tui
+fi
+
+case "$1" in
+    tui|server|config|headless) command_name="nxa-$1"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *)
+        printf 'nxa: unknown command: %s\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+# Pair the launcher with its own installation, not another version on PATH.
+case "$0" in
+    /*) directory=${0%/*}/ ;;
+    */*) directory=./${0%/*}/ ;;
+    *) directory=./ ;;
+esac
+if [ ! -f "$directory$command_name" ] || [ ! -x "$directory$command_name" ]; then
+    printf 'nxa: %s is missing or not executable next to nxa; reinstall nxa.\n' \
+        "$command_name" >&2
+    exit 127
+fi
+exec "$directory$command_name" "$@"

@@ -69,9 +69,9 @@ Omit `--offline` only when dependency downloads are intended. The output is
 Existing output files are never overwritten; use `--output-dir PATH` for a new
 build. Packaging rejects mismatched Python/Rust architectures (including mixed
 Rosetta/native tooling) before building; platform labels come from the Rust
-target. The archive contains the `nxa-tui`, `nxa-server`, `nxa-headless`, and
-`nxa-config` commands, `LICENSE`, `install.py`, and `manifest.json` with
-per-file checksums and build provenance.
+target. The archive contains the `nxa` launcher and its `nxa-tui`, `nxa-server`,
+`nxa-headless`, and `nxa-config` companions, `LICENSE`, `install.py`, and
+`manifest.json` with per-file checksums and build provenance.
 The manifest records commit, dirty state, tracked-diff hash, a content hash of
 existing tracked files plus the release scripts, lockfile hash, compiler and
 features. A dirty or untracked tree is explicitly marked and is
@@ -89,7 +89,7 @@ cd nxa-<version>-<rust-host-target>
 python3 install.py "$HOME/.local/bin"
 ```
 
-The installer checks host OS/architecture and all four command checksums before
+The installer checks host OS/architecture and all five command checksums before
 copying; it refuses symlink command destinations. It replaces existing regular
 command files, but does not change configuration or history. Installation is
 not transactional: a filesystem error during copying can leave a partial
@@ -100,6 +100,20 @@ artifacts are not signed or security-certified releases; container support
 remains experimental and local execution remains the default. Extracted-install
 smoke checks have been run on macOS arm64 and Linux x86_64 reference hosts;
 other architectures and older OS/glibc versions have not been validated.
+
+With the installation directory on `PATH`, use:
+
+```sh
+nxa --help
+nxa config
+nxa tui
+nxa server --port 8471
+nxa headless "hello"  # Scripted test runner, not a live-model client
+```
+
+In an interactive terminal, `nxa` alone opens the TUI. Otherwise it prints help.
+The launcher passes arguments through to its companion in the same directory.
+The `nxa-*` commands remain available for direct use, including scripts.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and

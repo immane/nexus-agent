@@ -1,12 +1,6 @@
 #!/bin/sh
 set -eu
 
-cat <<'EOF'
-█▄ █ █▀▀ ▀▄▀ █ █ █▀▀   ▄▀█ █▀▀ █▀▀ █▄ █ ▀█▀
-█ ▀█ ██▄ █ █ █▄█ ▄▄█ ▄ █▀█ █▄█ ██▄ █ ▀█  █
-
-EOF
-
 usage() {
     cat <<'EOF'
 Usage: nxa-config [provider|model]
