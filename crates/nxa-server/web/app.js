@@ -776,10 +776,9 @@ function plainTitle(text) {
 }
 
 function compareSessionEntries(left, right) {
-  if (left.current !== right.current) return left.current ? -1 : 1;
   const messages = (right.messages || 0) - (left.messages || 0);
   if (messages) return messages;
-  return String(left.title || '').localeCompare(String(right.title || ''));
+  return left.title.localeCompare(right.title) || left.session.localeCompare(right.session);
 }
 
 function buildSessionGroups() {
@@ -804,28 +803,12 @@ function buildSessionGroups() {
     path: '',
     sessions: [],
   };
-  const savedById = new Map();
+  const entries = new Map();
   for (const saved of state.savedSessions) {
-    if (saved && typeof saved.session === 'string') savedById.set(saved.session, saved);
-  }
-  const entries = [];
-  if (state.session) {
-    const saved = savedById.get(state.session);
-    savedById.delete(state.session);
-    entries.push({
-      session: state.session,
-      title: state.sessionTitle || saved?.title || 'New conversation',
-      messages: Number(saved?.messages) || 0,
-      active: state.active,
-      current: true,
-      saved: Boolean(saved),
-      project: enabled ? (state.sessionProjectId || '') : '',
-    });
-  }
-  for (const saved of savedById.values()) {
+    if (!saved || typeof saved.session !== 'string') continue;
     const meta = savedSessionMeta(saved.session) || {};
     const project = Object.hasOwn(saved, 'project') ? saved.project : state.embedded ? null : meta.project;
-    entries.push({
+    entries.set(saved.session, {
       session: saved.session,
       title: plainTitle(saved.title || (typeof meta.title === 'string' ? meta.title : '')) || 'Saved session',
       messages: Number(saved.messages) || 0,
@@ -836,16 +819,29 @@ function buildSessionGroups() {
     });
   }
   for (const [id, view] of state.parkedSessions || []) {
-    const found = entries.find(entry => entry.session === id);
+    const found = entries.get(id);
     const activity = view.activity;
     if (found) Object.assign(found, { activity, outcome: view.outcome });
-    else entries.push({
+    else entries.set(id, {
       session: id, title: view.fields.sessionTitle || 'New conversation', messages: 0,
       activity, outcome: view.outcome, active: false, current: false, saved: false,
       project: enabled ? view.fields.sessionProjectId || '' : '',
     });
   }
-  for (const entry of entries) {
+  if (state.session) {
+    const listed = entries.get(state.session);
+    entries.set(state.session, {
+      session: state.session,
+      // Keep the sort title stable; the row can display the current view's title.
+      title: listed?.title || state.sessionTitle || 'New conversation',
+      messages: listed?.messages || 0,
+      active: state.active,
+      current: true,
+      saved: listed?.saved === true,
+      project: enabled ? (state.sessionProjectId || '') : '',
+    });
+  }
+  for (const entry of entries.values()) {
     const group = enabled ? byId.get(entry.project) : null;
     (group || unassigned).sessions.push(entry);
   }
@@ -875,8 +871,9 @@ function appendSessionTreeItem(panel, entry, savedBusy) {
   open.type = 'button';
   open.disabled = savedBusy;
   const meta = sessionTreeMeta(entry);
-  open.title = `${entry.title || 'Saved session'}\n${meta}`;
-  open.append(node('span', 'tree-session-title', entry.title || 'Saved session'));
+  const title = (entry.current && state.sessionTitle) || entry.title;
+  open.title = `${title}\n${meta}`;
+  open.append(node('span', 'tree-session-title', title));
   // Rows stay single-line; the meta text remains available to assistive tech.
   open.append(node('span', 'tree-session-meta', meta));
   if (entry.current) open.setAttribute('aria-current', 'true');

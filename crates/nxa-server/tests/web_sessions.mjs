@@ -130,6 +130,40 @@ test('project tree renders projects with their sessions nested underneath', () =
   assert.equal(second.dataset.state, 'idle');
 });
 
+test('selecting saved or parked sessions changes the highlight without reordering rows', () => {
+  const { state, dom, evaluate, setIndex } = fixture();
+  state.savedSessions = [
+    { session: 'sess-a', title: 'Same title', messages: 4, project: 'proj-a' },
+    { session: 'sess-b', title: 'Same title', messages: 4, project: 'proj-a' },
+    { session: 'sess-c', title: 'Alpha', messages: 2, project: 'proj-a' },
+  ];
+  setIndex({ 'sess-b': { title: 'Different local title' } });
+  state.parkedSessions = new Map();
+  evaluate(`function openSavedSession(id) {
+    if (state.session === 'sess-live') {
+      state.parkedSessions.set('sess-live', {
+        fields: { sessionTitle: 'Live task', sessionProjectId: 'proj-a' }, activity: 'active',
+      });
+    }
+    state.parkedSessions.delete(id);
+    state.session = id;
+    state.sessionTitle = id === 'sess-live' ? 'Live task' : savedSessionMeta(id)?.title || '';
+    state.sessionProjectId = 'proj-a';
+    renderSidebarTree();
+  }`);
+  evaluate("openSavedSession('sess-live')");
+  const rows = () => dom.sidebarTree.querySelectorAll('.tree-session');
+  const expected = ['sess-a', 'sess-b', 'sess-c', 'sess-live'];
+  assert.deepEqual(rows().map(row => row.dataset.session), expected);
+  for (const id of ['sess-b', 'sess-c', 'sess-a', 'sess-live']) {
+    rows().find(row => row.dataset.session === id).children[0].listeners.click();
+    assert.deepEqual(rows().map(row => row.dataset.session), expected);
+    assert.deepEqual(rows().filter(row => row.dataset.current).map(row => row.dataset.session), [id]);
+  }
+  rows()[1].children[0].listeners.click();
+  assert.match(rows()[1].textContent, /Different local title/);
+});
+
 test('projects collapse without losing session entries', () => {
   const { state, dom, run, setIndex } = fixture();
   state.savedSessions = [{ session: 'sess-a', title: 'First task', messages: 9, active: false }];

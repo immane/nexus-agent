@@ -223,10 +223,11 @@ Markdown markers such as `**`, backticks, headings, and link syntax, but keep
 single `*`/`_` characters.
 
 The sidebar follows a flat thread-list layout: a New session row, then projects
-as folder rows with their sessions indented as single-line titles. The current
-session has a filled row, a running session shows a spinner, and a saved
-session whose runtime is still loaded on the server shows a small dot; model and status text stay in the
-row tooltip and accessible name. Add and delete actions appear on hover or focus.
+as folder rows with their sessions indented as single-line titles. Selecting a
+session highlights its row without moving it. A running session shows a spinner,
+and a saved session whose runtime is still loaded on the server shows a small dot.
+Model and status text stay in the row tooltip and accessible name. Add and delete
+actions appear on hover or focus.
 Without projects, sessions are listed directly under a Sessions label. Rows show
 no timestamps because `GET /sessions` does not report one. **Settings** is the
 last row of the sidebar; with the sidebar collapsed it is reached by expanding
