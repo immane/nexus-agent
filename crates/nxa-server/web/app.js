@@ -253,6 +253,11 @@ const state = {
   sessionDelegationActive: null,
   pinned: true,
   connectGeneration: 0,
+  healthWatching: false,
+  healthTimer: 0,
+  healthFailures: 0,
+  healthChecking: false,
+  serverDown: false,
 };
 
 const pendingText = new Map();
@@ -612,9 +617,11 @@ async function api(path, options = {}) {
 }
 
 function markUnauthorized() {
+  stopConnectionWatch();
   stopAllSessionStreams();
   clearSavedView({ keepSelection: true });
   state.connected = false;
+  clearServerDown();
   state.savedPersistence = false;
   state.savedSessions = [];
   if (readSavedCredential() === state.credential) saveCredential('');
@@ -626,6 +633,103 @@ function markUnauthorized() {
   setRunStatus('Authentication required', 'error');
   renderSidebarTree();
   updateControls();
+}
+
+/* Connection health */
+
+// /health is unauthenticated, so this detects a stopped service but not a
+// rotated token; the next authenticated request still reports a 401.
+const HEALTH_INTERVAL_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 2_500;
+const HEALTH_FAILURES_TO_LOSE = 2;
+
+function stopConnectionWatch() {
+  state.healthWatching = false;
+  state.healthFailures = 0;
+  if (state.healthTimer) {
+    clearTimeout(state.healthTimer);
+    state.healthTimer = 0;
+  }
+}
+
+function startConnectionWatch() {
+  state.healthWatching = state.connected;
+  state.healthFailures = 0;
+  scheduleConnectionWatch();
+}
+
+function clearServerDown() {
+  if (!state.serverDown) return;
+  state.serverDown = false;
+  removeNotice('server-unreachable');
+}
+
+function scheduleConnectionWatch(delay = HEALTH_INTERVAL_MS) {
+  if (state.healthTimer) {
+    clearTimeout(state.healthTimer);
+    state.healthTimer = 0;
+  }
+  if (!state.healthWatching || !state.connected || document.hidden) return;
+  state.healthTimer = setTimeout(() => {
+    state.healthTimer = 0;
+    void checkServerHealth();
+  }, delay);
+}
+
+async function checkServerHealth() {
+  if (!state.healthWatching || state.healthChecking || state.connecting || !state.connected) return;
+  if (document.hidden) return;
+  const generation = state.connectGeneration;
+  const credential = state.credential;
+  state.healthChecking = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  let healthy = false;
+  try {
+    const health = await api('/health', { credential: '', signal: controller.signal });
+    healthy = health?.status === 'ok';
+  } catch {
+    healthy = false;
+  } finally {
+    clearTimeout(timeout);
+    state.healthChecking = false;
+  }
+  if (!state.healthWatching || generation !== state.connectGeneration
+      || credential !== state.credential) return;
+  if (healthy) {
+    state.healthFailures = 0;
+    await markServerReachable();
+  } else {
+    state.healthFailures += 1;
+    if (state.healthFailures >= HEALTH_FAILURES_TO_LOSE) markServerUnreachable();
+  }
+  scheduleConnectionWatch();
+}
+
+function markServerUnreachable() {
+  if (!state.serverDown) {
+    state.serverDown = true;
+    setConnectionStatus('Server unreachable', 'error');
+    dom.connectionDetail.textContent = 'The local nxa server is not responding. Waiting to reconnect…';
+    if (!state.active && !state.submitting) setRunStatus('Server unreachable', 'error');
+    updateControls();
+  }
+  addNotice(
+    'error',
+    'The local nxa server stopped responding. The page keeps checking and reconnects automatically.',
+    'server-unreachable',
+    { label: 'Retry now', run: () => checkServerHealth() },
+  );
+}
+
+async function markServerReachable() {
+  if (!state.serverDown) return;
+  clearServerDown();
+  setConnectionStatus('Connected', 'ok');
+  updateConnectionDetail();
+  updateControls();
+  await refreshSavedSessions();
+  if (state.active && !state.sessionStreams.has(state.session)) await resumeIfNeeded();
 }
 
 /* Configuration and model choices */
@@ -1883,6 +1987,8 @@ async function connect(candidate) {
     dom.token.value = '';
     setConnectionStatus('Connected', 'ok');
     updateConnectionDetail();
+    clearServerDown();
+    startConnectionWatch();
     if (!saveCredential(candidate)) {
       dom.connectionDetail.textContent += ' Browser storage is unavailable; this connection will not be remembered.';
     }
@@ -1937,6 +2043,11 @@ async function connect(candidate) {
     clearTimeout(timeout);
     if (generation === state.connectGeneration) {
       state.connecting = false;
+      if (state.connected) {
+        if (!state.healthWatching) startConnectionWatch();
+      } else {
+        stopConnectionWatch();
+      }
       updateControls();
       if (state.connected && state.savedView && !currentSavedView(state.savedView)) {
         void openSavedSession(state.savedView.id);
@@ -1947,14 +2058,17 @@ async function connect(candidate) {
 
 function disconnect() {
   if (anyRunningSession() || state.submitting || state.connecting) return;
+  stopConnectionWatch();
   stopAllSessionStreams();
   state.parkedSessions.clear();
   clearSavedView({ keepSelection: true });
   state.connectGeneration += 1;
   state.connected = false;
   state.credential = '';
+  state.serverDown = false;
   state.savedPersistence = false;
   state.savedSessions = [];
+  removeNotice('server-unreachable');
   const forgotten = saveCredential('');
   setConnectionStatus('Not connected', '');
   setRunStatus('Not connected', '');
@@ -8463,15 +8577,35 @@ window.addEventListener('beforeunload', (event) => {
 
 window.addEventListener('pagehide', () => {
   flushText();
+  stopConnectionWatch();
   stopAllSessionStreams();
 });
 
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && state.connected && state.active) void resumeIfNeeded();
-  if (event.persisted) resumeInboxFollowers();
+  if (!event.persisted) return;
+  if (state.connected) {
+    startConnectionWatch();
+    void checkServerHealth();
+    if (state.active) void resumeIfNeeded();
+  }
+  resumeInboxFollowers();
 });
 
-document.addEventListener('visibilitychange', resumeInboxFollowers);
+document.addEventListener('visibilitychange', () => {
+  resumeInboxFollowers();
+  if (document.hidden) {
+    if (state.healthTimer) {
+      clearTimeout(state.healthTimer);
+      state.healthTimer = 0;
+    }
+    return;
+  }
+  if (state.healthWatching) void checkServerHealth();
+});
+
+window.addEventListener('focus', () => {
+  if (state.healthWatching && !document.hidden && !state.healthChecking) void checkServerHealth();
+});
 
 window.addEventListener('beforeunload', (event) => {
   if (!anyRunningSession() && !state.inFlightUnknown) return;

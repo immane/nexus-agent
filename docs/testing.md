@@ -138,6 +138,10 @@ Editor regressions cover separate list/create/edit states, unsaved draft protect
 duplicate-ID refusal, cross-editor save locking, failure preservation, and deletion
 dependency hints. Palette tests cover the radio-card inventory, restored selection,
 immediate application/persistence, system fallback, and unavailable browser storage.
+Connection-liveness tests use an injected clock and fake HTTP responses to cover the
+two-failure threshold, the quiet single failure, recovery that reloads saved
+sessions, a foreground-run snapshot check, timeout abort, and pausing while the
+page is hidden or unloaded. They do not run a live server.
 The opt-in live context-endurance regression starts a real server using the default
 configured provider, grows a saved session past the local 1 MiB byte budget,
 restarts the server, and resumes the same session:

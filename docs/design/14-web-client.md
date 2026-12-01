@@ -207,6 +207,14 @@ is also persisted. Same-origin scripts can read the saved token; use only a
 trusted browser profile. Different hostnames, ports, profiles, or isolated app
 storage may require connecting once again.
 
+While connected, the page checks `GET /health` every five seconds and again when
+the window gains focus or the tab becomes visible. Two consecutive failures mark
+the top-bar status as **Server unreachable**; the token, saved-session list, and
+conversation stay in place, and an explicit **Retry now** action is offered. A
+successful check restores the status, reloads the saved-session list, and asks
+the foreground run for its snapshot again. `/health` does not authenticate, so a
+rotated token is still detected by the next authenticated request's `401`.
+
 The server permits one SSE subscriber per session. A second tab or client that
 attaches while another is streaming receives `409`; the UI shows that conflict
 and does not treat it as a run failure. Disconnecting an SSE read does not cancel
