@@ -14,8 +14,10 @@ function fixture(globals = {}, includeHistory = false) {
   ), context);
   if (includeHistory) {
     for (const [start, end] of [
+      ['async function encodeBackground(', 'function applyBackgroundSettings('],
       ['function rememberBackground(', 'function updateBackgroundControls('],
       ['async function useRecentBackground(', 'async function chooseBackground('],
+      ['async function restoreBackground(', "dom.backgroundChoose.addEventListener("],
     ]) {
       vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
     }
@@ -151,6 +153,7 @@ test('recent backgrounds are capped, reuse moves an entry to the front, and dele
   let active;
   const run = fixture({
     dom: {},
+    Blob,
     backgroundTransaction: async (mode, action) => {
       assert.equal(mode, 'readwrite');
       action({ put: (value, key) => stored.set(key, value) });
@@ -159,21 +162,24 @@ test('recent backgrounds are capped, reuse moves an entry to the front, and dele
     renderBackgroundHistory() {},
     setFormStatus() {},
   }, true);
-  for (const id of 'abcdef') await run(`useRecentBackground({ id: '${id}', blob: '${id}' })`);
+  for (const id of 'abcdef') {
+    await run(`useRecentBackground({ id: '${id}', image: { bytes: [ '${id}' ], type: 'image/jpeg' } })`);
+  }
   assert.deepEqual(Array.from(stored.get('recent'), ({ id }) => id), ['f', 'e', 'd', 'c', 'b']);
 
   await run("useRecentBackground(recentBackgrounds.find(({ id }) => id === 'c'))");
   assert.deepEqual(Array.from(stored.get('recent'), ({ id }) => id), ['c', 'f', 'e', 'd', 'b']);
   await run("deleteRecentBackground('c')");
   assert.deepEqual(Array.from(stored.get('recent'), ({ id }) => id), ['f', 'e', 'd', 'b']);
-  assert.equal(stored.get('current'), 'c');
-  assert.equal(active, 'c');
+  assert.equal(stored.get('current').bytes[0], 'c');
+  assert.equal(await active.text(), 'c');
 });
 
 test('the applied history entry is stored as the current background', async () => {
   const stored = new Map();
   const run = fixture({
     dom: {},
+    Blob,
     backgroundTransaction: async (mode, action) => {
       action({ put: (value, key) => stored.set(key, value) });
     },
@@ -181,9 +187,90 @@ test('the applied history entry is stored as the current background', async () =
     renderBackgroundHistory() {},
     setFormStatus() {},
   }, true);
-  await run(`useRecentBackground({ id: 'a', blob: 'a' })`);
-  await run(`useRecentBackground({ id: 'b', blob: 'b' })`);
+  await run(`useRecentBackground({ id: 'a', image: { bytes: ['a'], type: 'image/jpeg' } })`);
+  await run(`useRecentBackground({ id: 'b', image: { bytes: ['b'], type: 'image/jpeg' } })`);
   await run("useRecentBackground(recentBackgrounds.find(({ id }) => id === 'a'))");
   assert.equal(stored.get('current-id'), 'a');
   assert.equal(run('currentBackgroundId'), 'a');
+});
+
+test('an unreadable canvas result is rejected before it can replace the background', async () => {
+  const type = 'image/jpeg';
+  const file = new Blob(['source'], { type });
+  const encoded = new Blob(['unreadable'], { type });
+  let closed = 0;
+  const run = fixture({
+    file, Blob, ArrayBuffer,
+    document: { createElement: () => ({
+      getContext: () => ({ drawImage() {} }),
+      toBlob: (callback) => callback(encoded),
+    }) },
+    createImageBitmap: async (blob) => {
+      if (blob !== file) throw new Error('Cannot decode output');
+      return { width: 10, height: 10, close: () => { closed += 1; } };
+    },
+  }, true);
+  await assert.rejects(run('encodeBackground(file)'), /could not be converted/);
+  assert.equal(closed, 1);
+});
+
+test('restore reads legacy and byte-backed images but skips unreadable images', async () => {
+  const type = 'image/jpeg';
+  const legacy = new Blob(['legacy'], { type });
+  const unreadable = new Blob(['missing'], { type });
+  unreadable.arrayBuffer = async () => { throw new Error('Blob data is no longer available'); };
+  const good = { bytes: new TextEncoder().encode('good').buffer, type };
+  const corrupt = { bytes: new TextEncoder().encode('corrupt').buffer, type };
+  const store = new Map([
+    ['current', unreadable],
+    ['current-id', 'missing'],
+    ['recent', [
+      { id: 'missing', name: 'Missing', blob: unreadable },
+      { id: 'corrupt', name: 'Corrupt', image: corrupt },
+      { id: 'old', name: 'Old', blob: legacy },
+      { id: 'new', name: 'New', image: good },
+    ]],
+  ]);
+  const displayed = [];
+  const run = fixture({
+    Blob, ArrayBuffer,
+    dom: { backgroundPalette: {} },
+    localStorage: { getItem: () => null },
+    updateBackgroundControls() {},
+    applyBackgroundSettings() {},
+    renderBackgroundHistory() {},
+    showBackground: (blob) => displayed.push(blob),
+    backgroundTransaction: async (mode, action) => {
+      assert.equal(mode, 'readonly');
+      return action(store);
+    },
+    createImageBitmap: async (blob) => {
+      if (await blob.text() === 'corrupt') throw new Error('Cannot decode');
+      return { width: 10, height: 10, close() {} };
+    },
+  }, true);
+  await run('restoreBackground()');
+  assert.deepEqual(displayed, []);
+  const entries = run('recentBackgrounds');
+  assert.deepEqual(Array.from(entries, ({ id }) => id), ['old', 'new']);
+  assert.equal(new TextDecoder().decode(entries[0].image.bytes), 'legacy');
+  assert.equal(run('currentBackgroundId'), null);
+});
+
+test('a failed save leaves the preview and active history entry in sync for this page', async () => {
+  const displayed = [];
+  const statuses = [];
+  const run = fixture({
+    Blob,
+    dom: {},
+    showBackground: (blob) => displayed.push(blob),
+    backgroundTransaction: async () => { throw new Error('Quota exceeded'); },
+    renderBackgroundHistory() {},
+    setFormStatus: (_, message, tone) => statuses.push({ message, tone }),
+  }, true);
+  await run(`useRecentBackground({ id: 'new', image: { bytes: ['new'], type: 'image/jpeg' } })`);
+  assert.equal(await displayed[0].text(), 'new');
+  assert.equal(run('recentBackgrounds[0].id'), run('currentBackgroundId'));
+  assert.equal(statuses[0].tone, 'error');
+  assert.match(statuses[0].message, /resets on reload/);
 });
