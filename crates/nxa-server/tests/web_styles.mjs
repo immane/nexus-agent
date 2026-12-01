@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const css = readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
   .map(([, selectors, body]) => ({ selectors: selectors.trim(), body }));
 const rule = (selector) => rules.filter((entry) => entry.selectors === selector).at(-1)?.body ?? '';
@@ -29,6 +30,24 @@ test('compact dialogs size to their content instead of the settings frame', () =
   for (const selector of ['.project-edit-dialog', 'dialog.side-question']) {
     assert.match(rule(selector), /height:\s*fit-content\s*;/, selector);
   }
+});
+
+test('Web dialogs share a compact heading with a decorative icon', () => {
+  const dialogs = [...html.matchAll(/<dialog\b[^>]*>([\s\S]*?)<\/dialog>/g)];
+  assert.ok(dialogs.length >= 4);
+  for (const [, content] of dialogs) {
+    assert.match(content, /^\s*<header class="dialog-heading">\s*<(?:svg|span) class="dialog-icon\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<h2\b/);
+  }
+  const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const projectEdit = app.slice(app.indexOf('function editProjectName('), app.indexOf('async function removeSidebarProject('));
+  assert.match(projectEdit, /node\('header', 'dialog-heading'\)/);
+  assert.match(projectEdit, /projectActionIcon\('edit'\)/);
+  assert.match(rule('.dialog-heading'), /min-height:\s*40px\s*;/);
+  assert.match(rule('.dialog-heading h2'), /font-size:\s*14px\s*;/);
+  const settingsLayout = rules.filter(({ selectors }) => selectors === '.settings-layout')
+    .map(({ body }) => body).join('\n');
+  assert.match(settingsLayout, /flex:\s*1\s*;/);
+  assert.doesNotMatch(settingsLayout, /height:\s*calc/);
 });
 
 test('collapsed command summaries stay on one line and only open summaries wrap', () => {

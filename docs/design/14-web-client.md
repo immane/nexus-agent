@@ -345,6 +345,7 @@ session is created. The client sends the selected project id in
 Settings uses a wide dialog with category navigation for Appearance, Connection,
 Thinking, Projects, Providers, Models, and About. On narrow screens the navigation becomes
 a horizontally scrollable row. Switching categories preserves unsaved form values.
+Web dialogs share a compact title bar with a function-specific icon.
 About displays the running server's package version from the additive `version`
 field in `GET /config`; it is not the configuration schema's `revision`.
 
@@ -433,8 +434,15 @@ re-reads the file and may apply it with its normal patch tool. The child
 never writes. See [background delegation](../tasks/12-background-delegation.md).
 
 `delegate_start` and `delegate_await` render as **HELPER** and **COLLECT**
-cards showing the role and task instead of raw JSON. A collected result shows
-its text, or a verified proposal as a diff, plus helper usage; output that is
+cards showing the role and a compact task summary instead of raw JSON. An
+expanded Helper card shows the latest assistant reply from its Explore job;
+**Inspect** shows the same reply in a Markdown dialog that updates while open.
+Collect results also offer an **Inspect** link for the final reply or verified diff.
+While either view is open, the client polls
+`GET /sessions/{sid}/runs/{rid}/helpers/{job}` for a bounded, non-consuming
+preview. Live previews are in-memory only; completed replies can also be shown
+from their saved Collect or delivered result. A collected result shows its
+text, or a verified proposal as a diff, plus helper usage; output that is
 not valid JSON keeps the raw view. While the parent runs, the composer counts
 helpers it started that have not reported; after it ends, the count comes from
 the inbox's `pending_child_results`. Helper usage is listed separately from the

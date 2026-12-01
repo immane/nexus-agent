@@ -159,9 +159,12 @@ jails), and `nxa-config` (model/thinking allowlist resolution). The loopback
 `nxa-server` tests exercise `delegate_start`/`delegate_await`, explicit
 `queue` delivery waking an idle session with a read-only tool-free follow-up,
 and Propose returning a valid exact replacement or rejecting a stale one
-without modifying the file. The TUI binary tests verify that registrations
-require explicit collection (no delivery field) and that the awaited result
-channel is driven by the TUI's current-thread runtime. A manual live TUI run
+without modifying the file. Helper preview tests cover incremental text before
+completion, run and authentication checks, and the Web card and Markdown dialog
+updating without replacing a completed reply with a stale poll. The TUI binary
+tests verify that registrations require explicit collection (no delivery field)
+and that the awaited result channel is driven by the TUI's current-thread
+runtime. A manual live TUI run
 has exercised parent/child Chat Completions inference and explicit await;
 those tests do not run a live provider automatically, measure concurrency
 capacity, or verify restart recovery; unconsumed child results are in-memory

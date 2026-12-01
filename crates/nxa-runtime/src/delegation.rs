@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use nxa_core::provider::{ChildCompletion, ChildStatus};
-use nxa_core::{CancelCommand, RequestId, RunId, RunOutcome, SessionId, SubmitCommand, Usage};
+use nxa_core::{
+    CancelCommand, EventPayload, RequestId, RunId, RunOutcome, SessionId, SubmitCommand, Usage,
+};
 use tokio::sync::watch;
 
 use crate::{EventStreams, Runtime};
@@ -34,6 +36,14 @@ impl ExplorationWorkers {
 
     pub(crate) fn len(&self) -> usize {
         self.0.lock().expect("child workers lock").len()
+    }
+
+    pub(crate) fn get(&self, parent: &RunId, job: &RequestId) -> Option<Arc<Job>> {
+        self.0
+            .lock()
+            .expect("child workers lock")
+            .get(&(parent.clone(), job.clone()))
+            .cloned()
     }
 
     pub(crate) fn stop(&self) {
@@ -72,6 +82,17 @@ pub struct ExplorationResult {
     pub role: ExplorationRole,
     /// Child inference usage, kept separate from the parent's counters.
     pub usage: Option<Usage>,
+}
+
+/// Bounded display-only text. It does not take part in delivery or model context.
+#[derive(Clone, Debug, Default)]
+pub struct ExplorationPreview {
+    /// `None` while the child is still running.
+    pub status: Option<ChildStatus>,
+    /// Latest Explore reply; raw Propose output is never previewed.
+    pub text: String,
+    /// The visible reply reached its byte limit.
+    pub truncated: bool,
 }
 
 /// Which read-only instructions to give the child.
@@ -283,6 +304,7 @@ pub(crate) struct Job {
     cancel: watch::Sender<bool>,
     completion: watch::Sender<Completion>,
     parent_completed: watch::Sender<bool>,
+    preview: Mutex<ExplorationPreview>,
 }
 
 /// A non-consuming notification and atomic claim for automatic queue delivery.
@@ -331,17 +353,58 @@ impl Job {
             cancel: watch::channel(false).0,
             completion: watch::channel(Completion::Pending).0,
             parent_completed: watch::channel(false).0,
+            preview: Mutex::default(),
         })
     }
 
     fn stop(&self) {
-        self.completion.send_replace(Completion::ParentStopped);
+        self.completion.send_modify(|state| {
+            *state = Completion::ParentStopped;
+            let mut preview = self.preview.lock().expect("child preview lock");
+            if preview.status.is_none() {
+                *preview = ExplorationPreview {
+                    status: Some(ChildStatus::Cancelled),
+                    ..Default::default()
+                };
+            }
+        });
         self.cancel.send_replace(true);
+    }
+
+    pub(crate) fn preview(&self) -> ExplorationPreview {
+        self.preview.lock().expect("child preview lock").clone()
+    }
+
+    fn append_preview(&self, text: &str, new_turn: bool) {
+        let mut preview = self.preview.lock().expect("child preview lock");
+        if preview.status.is_some() {
+            return;
+        }
+        if new_turn {
+            preview.text.clear();
+            preview.truncated = false;
+        }
+        if !preview.truncated {
+            let remaining = MAX_RESULT_BYTES - preview.text.len();
+            let end = text.floor_char_boundary(text.len().min(remaining));
+            preview.text.push_str(&text[..end]);
+            preview.truncated = end < text.len();
+        }
     }
 
     pub(crate) fn finish(&self, result: ExplorationResult) {
         self.completion.send_if_modified(|state| {
             if matches!(state, Completion::Pending) {
+                let explore = result.role == ExplorationRole::Explore;
+                *self.preview.lock().expect("child preview lock") = ExplorationPreview {
+                    status: Some(result.status()),
+                    text: if explore {
+                        result.text.clone()
+                    } else {
+                        String::new()
+                    },
+                    truncated: explore && result.truncated,
+                };
                 *state = Completion::Finished(result);
                 true
             } else {
@@ -442,6 +505,7 @@ impl Job {
             let mut control_open = true;
             let mut data_open = true;
             let mut usage = None;
+            let mut preview_turn = None;
             let outcome = loop {
                 tokio::select! {
                     result = &mut terminal => break result.unwrap_or(RunOutcome::Failed),
@@ -468,7 +532,19 @@ impl Job {
                         }
                         control_open = event.is_some();
                     }
-                    event = data.recv(), if data_open => data_open = event.is_some(),
+                    event = data.recv(), if data_open => {
+                        if role == ExplorationRole::Explore
+                            && let Some(event) = &event
+                            && let EventPayload::AssistantTextDelta(fragment) = event.payload()
+                        {
+                            let new_turn = preview_turn.as_ref() != Some(&fragment.turn);
+                            self.append_preview(&fragment.text, new_turn);
+                            if new_turn {
+                                preview_turn = Some(fragment.turn.clone());
+                            }
+                        }
+                        data_open = event.is_some();
+                    }
                 }
             };
             let mut result = if let Some(timed_out) = stop {
@@ -517,6 +593,26 @@ async fn completed(runtime: &Runtime, session: &SessionId) -> ExplorationResult 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exploration_preview_bounds_utf8_resets_between_turns_and_hides_proposals() {
+        let job = Job::new();
+        job.append_preview(&"a".repeat(MAX_RESULT_BYTES - 1), true);
+        job.append_preview("中", false);
+        assert_eq!(job.preview().text.len(), MAX_RESULT_BYTES - 1);
+        assert!(job.preview().truncated);
+        job.append_preview("next turn", true);
+        assert_eq!(job.preview().text, "next turn");
+        assert!(!job.preview().truncated);
+        job.finish(ExplorationResult {
+            role: ExplorationRole::Propose,
+            outcome: RunOutcome::Completed,
+            text: "unverified proposal".into(),
+            ..stopped(RunOutcome::Failed, false)
+        });
+        assert_eq!(job.preview().status, Some(ChildStatus::Completed));
+        assert!(job.preview().text.is_empty());
+    }
 
     #[tokio::test]
     async fn exploration_claim_retains_declined_handoff_for_explicit_wait() {
