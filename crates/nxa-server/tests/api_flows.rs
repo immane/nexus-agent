@@ -962,6 +962,14 @@ fn a_profile_override_is_accepted_and_the_run_still_completes() {
     let terminal = terminal_event(&events);
     assert_eq!(terminal["detail"]["outcome"], "completed");
 
+    // The session permits one subscriber. Reading the terminal event alone
+    // does not mean the server has released it; wait for the stream to close.
+    assert_eq!(
+        stream.socket.read(&mut [0]).expect("stream closes"),
+        0,
+        "the server closes the stream after the terminal event"
+    );
+
     // An empty profile is not a profile: the submit is refused and no run is
     // minted. The status is pinned, not the shared diagnostic text.
     let empty = r#"{"input":"profile flow","profile":""}"#;
