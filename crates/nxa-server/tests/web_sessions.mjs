@@ -13,10 +13,23 @@ class Element {
     this.listeners = {};
     this.disabled = false;
   }
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  append(...children) { for (const child of children) this.insertBefore(child, null); }
+  insertBefore(child, next) {
+    child.remove();
+    const index = next ? this.children.indexOf(next) : this.children.length;
+    assert.notEqual(index, -1);
+    this.children.splice(index, 0, child);
+    child.parent = this;
+  }
+  remove() {
+    if (!this.parent) return;
+    this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = null;
+  }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   setAttribute(name, value) { this[name] = value; }
+  getAttribute(name) { return this[name] ?? null; }
+  removeAttribute(name) { delete this[name]; }
   querySelectorAll(selector) {
     const tag = selector.replace(/^\./, '');
     const found = [];
@@ -66,6 +79,7 @@ function fixture() {
     sidebarTree: new Element('div'),
     treeLabel: new Element('span'),
     addProjectSidebar: new Element('button'),
+    promptInbox: new Element('div'),
   };
   const context = vm.createContext({
     state,
@@ -79,7 +93,9 @@ function fixture() {
       createElement: (tag) => new Element(tag),
       createElementNS: (namespaceURI, tag) => Object.assign(new Element(tag), { namespaceURI }),
       createTextNode: (text) => new Element('#text', text),
+      getElementById: (id) => dom.sidebarTree.querySelectorAll('div').find(element => element.id === id),
     },
+    hidePopoverIfOpen() {}, renderHelperStatus() {},
   });
   vm.runInContext(`
     const node = ${source.slice(source.indexOf('function node('), source.indexOf('function clip('))}
@@ -90,6 +106,7 @@ function fixture() {
     ${source.slice(source.indexOf('function sessionSwitchLocked('), source.indexOf('function updateProjectTreeState('))}
     ${source.slice(source.indexOf('function savedRestorePending('), source.indexOf('function clearSavedView('))}
     ${source.slice(source.indexOf('const COLLAPSED_PROJECTS_KEY'), source.indexOf('function setFormStatus('))}
+    ${source.slice(source.indexOf('function renderPromptInbox('), source.indexOf('async function changePromptInbox('))}
   `, context);
   return {
     state,
@@ -176,6 +193,62 @@ test('projects collapse without losing session entries', () => {
   assert.equal(toggle['aria-expanded'], 'false');
   assert.equal(panel.hidden, true);
   assert.match(panel.textContent, /First task/);
+});
+
+test('a background sidebar refresh leaves existing click targets attached', () => {
+  const { state, dom, run, evaluate } = fixture();
+  evaluate('function openSavedSession(id) { state.opened = id; }');
+  state.savedSessions = [{ session: 'sess-a', title: 'First task', messages: 9, project: 'proj-a' }];
+  run();
+  const [project] = dom.sidebarTree.querySelectorAll('.tree-project');
+  const [toggle] = project.querySelectorAll('.tree-project-toggle');
+  const [open] = project.querySelectorAll('.tree-session-open');
+  const [menu] = project.querySelectorAll('.tree-project-menu');
+  const [remove] = project.querySelectorAll('.tree-session-delete');
+  // Fail even if a renderer detaches the same element and then puts it back.
+  for (const selector of ['.tree-project', '.tree-sessions', '.tree-session', '.tree-project-row']) {
+    const [element] = dom.sidebarTree.querySelectorAll(selector);
+    element.remove = () => assert.fail(`detached existing ${selector}`);
+  }
+  state.parkedSessions = new Map([['sess-a', { activity: 'approval' }]]);
+  state.savedSessions.push({ session: 'sess-b', title: 'Second task', messages: 10, project: 'proj-a' });
+  state.submitting = true;
+  run();
+  assert.equal(toggle.disabled, false, 'expanding a project must not wait for submission');
+  state.submitting = false;
+  run();
+  assert.equal(project.querySelectorAll('.tree-project-toggle')[0], toggle);
+  assert.equal(project.querySelectorAll('.tree-project-menu')[0], menu);
+  assert.equal(project.querySelectorAll('.tree-session-open')[1], open);
+  assert.equal(project.querySelectorAll('.tree-session-delete')[1], remove);
+  assert.match(open.title, /Awaiting approval/);
+  open.listeners.click();
+  assert.equal(state.opened, 'sess-a');
+});
+
+test('queue refresh preserves actions for waiting prompts and binds them to the right session', () => {
+  const { state, dom, evaluate } = fixture();
+  evaluate('function changePromptInbox(session, id, resume) { state.action = [session, id, resume]; }');
+  state.session = 'sess-a';
+  evaluate("renderPromptInbox({ paused: 'Paused', items: [{ id: 'first', input: 'One' }, { id: 'second', input: 'Two' }] })");
+  const [, first, second] = dom.promptInbox.children;
+  const [resume, remove] = second.children[1].children;
+  assert.equal(resume.hidden, true);
+  second.remove = () => assert.fail('detached an unchanged prompt');
+  evaluate("renderPromptInbox({ paused: 'Paused', items: [{ id: 'second', input: 'Two' }] })");
+  assert.equal(first.parent, null);
+  assert.equal(dom.promptInbox.children[1], second);
+  assert.equal(resume.hidden, false);
+  assert.equal(second.children[1].children[1], remove);
+  resume.listeners.click();
+  assert.deepEqual(Array.from(state.action), ['sess-a', 'second', true]);
+
+  delete second.remove;
+  state.session = 'sess-b';
+  evaluate("renderPromptInbox({ items: [{ id: 'second', input: 'Different conversation' }] })");
+  assert.equal(second.parent, null);
+  dom.promptInbox.children[1].children[1].children[1].listeners.click();
+  assert.deepEqual(Array.from(state.action), ['sess-b', 'second', false]);
 });
 
 test('sessions without a project stay in an unassigned group', () => {

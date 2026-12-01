@@ -10,6 +10,14 @@ private final class TitlebarDragView: NSView {
     }
 }
 
+private final class WorkspaceWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        // Let one click activate the window and reach the WebKit control.
+        if event?.type == .leftMouseDown { return true }
+        return super.acceptsFirstMouse(for: event)
+    }
+}
+
 private final class WorkspaceWindow: NSWindow {
     private var mouseDownForDrag: NSEvent?
 
@@ -571,7 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 forMainFrameOnly: true,
                 in: .defaultClient
             ))
-            let view = WKWebView(frame: .zero, configuration: configuration)
+            let view = WorkspaceWebView(frame: .zero, configuration: configuration)
             view.navigationDelegate = self
             view.uiDelegate = self
             webView = view

@@ -859,37 +859,53 @@ function sessionTreeMeta(entry) {
   return `${entry.messages || 0} items · ${entry.active ? 'open' : 'saved'}`;
 }
 
-function appendSessionTreeItem(panel, entry, savedBusy) {
+function createSessionTreeItem(id) {
   const item = node('div', 'tree-session');
-  item.dataset.session = entry.session;
+  item.dataset.session = id;
+  const open = node('button', 'tree-session-open');
+  open.type = 'button';
+  open.append(node('span', 'tree-session-title'), node('span', 'tree-session-meta'));
+  open.addEventListener('click', () => void openSavedSession(id));
+  item.append(open);
+  return item;
+}
+
+function updateSessionTreeLabel(open, title, meta) {
+  const [titleLabel, metaLabel] = open.children;
+  const tooltip = `${title}\n${meta}`;
+  if (open.title !== tooltip) open.title = tooltip;
+  if (titleLabel.textContent !== title) titleLabel.textContent = title;
+  if (metaLabel.textContent !== meta) metaLabel.textContent = meta;
+}
+
+function updateSessionTreeItem(item, entry, savedBusy) {
   if (entry.current) item.dataset.current = 'true';
+  else delete item.dataset.current;
   if (entry.outcome) item.dataset.outcome = entry.outcome;
+  else delete item.dataset.outcome;
   item.dataset.state = entry.current
     ? state.active ? 'active' : 'current'
     : entry.activity || (entry.active ? 'open' : 'idle');
-  const open = node('button', 'tree-session-open');
-  open.type = 'button';
+  const [open, oldRemove] = item.children;
   open.disabled = savedBusy;
-  const meta = sessionTreeMeta(entry);
   const title = (entry.current && state.sessionTitle) || entry.title;
-  open.title = `${title}\n${meta}`;
-  open.append(node('span', 'tree-session-title', title));
-  // Rows stay single-line; the meta text remains available to assistive tech.
-  open.append(node('span', 'tree-session-meta', meta));
+  updateSessionTreeLabel(open, title, sessionTreeMeta(entry));
   if (entry.current) open.setAttribute('aria-current', 'true');
-  open.addEventListener('click', () => void openSavedSession(entry.session));
-  item.append(open);
-  if (entry.saved) {
-    const remove = node('button', 'tree-session-delete', '×');
+  else open.removeAttribute('aria-current');
+  if (!entry.saved) {
+    oldRemove?.remove();
+    return;
+  }
+  const remove = oldRemove || node('button', 'tree-session-delete', '×');
+  if (!oldRemove) {
     remove.type = 'button';
     remove.dataset.session = entry.session;
     remove.title = 'Delete saved session';
     remove.setAttribute('aria-label', 'Delete saved session');
-    remove.disabled = savedBusy || sessionDeleteLocked(entry.session);
     remove.addEventListener('click', () => void deleteSavedSession(entry.session));
     item.append(remove);
   }
-  panel.append(item);
+  remove.disabled = savedBusy || state.historyLoading || sessionDeleteLocked(entry.session);
 }
 
 function projectActionIcon(kind) {
@@ -1078,20 +1094,18 @@ function appendProjectMenu(row, project, index, disabled) {
   row.append(trigger, panel);
 }
 
-function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }) {
-  const expanded = !state.collapsedProjects.has(projectCollapseKey(group.id));
-  const panelId = `project-sessions-${index}`;
+function createProjectGroup(group) {
+  const key = encodeURIComponent(group.id);
+  const panelId = `project-sessions-${key}`;
   const section = node('section', 'tree-project');
   section.dataset.project = group.id;
+  section.dataset.label = group.label;
+  section.dataset.path = group.path;
+  section.dataset.embedded = String(Boolean(state.embedded));
   const row = node('div', 'tree-project-row');
-  const current = Boolean(state.session) && group.id === currentProject;
-  const selected = !state.session && group.id === (state.projectSelection?.id || '');
-  row.dataset.state = current ? 'current' : selected ? 'selected' : 'idle';
 
   const toggle = node('button', 'tree-project-toggle');
   toggle.type = 'button';
-  toggle.disabled = !state.connected || projectBusy;
-  toggle.setAttribute('aria-expanded', String(expanded));
   toggle.setAttribute('aria-controls', panelId);
   if (group.path) toggle.title = group.path;
   const folder = node('span', 'tree-folder');
@@ -1102,10 +1116,9 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
   row.append(toggle);
 
   if (group.id) {
-    appendProjectMenu(row, group, index, !state.connected || projectBusy || anyRunningSession());
+    appendProjectMenu(row, group, key, false);
     const add = node('button', 'tree-project-add');
     add.type = 'button';
-    add.disabled = !state.connected || projectBusy;
     add.title = `New session in ${group.label}`;
     add.setAttribute('aria-label', `New session in ${group.label}`);
     add.addEventListener('click', () => startSessionInProject(group.id));
@@ -1116,68 +1129,108 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
   panel.id = panelId;
   panel.setAttribute('role', 'group');
   panel.setAttribute('aria-label', `Sessions in ${group.label}`);
-  panel.hidden = !expanded;
-  if (!group.sessions.length) {
-    panel.append(node('p', 'tree-empty', 'No sessions yet.'));
-  } else {
-    for (const entry of group.sessions) appendSessionTreeItem(panel, entry, savedBusy);
-  }
   section.append(row, panel);
   return section;
 }
 
-function renderSidebarTree() {
-  if (openFallbackProjectMenu) hidePopoverIfOpen(openFallbackProjectMenu);
-  dom.sidebarTree.replaceChildren();
-  const projectsEnabled = Boolean(state.projects?.enabled);
-  dom.treeLabel.textContent = state.connected && !projectsEnabled ? 'Sessions' : 'Projects';
-  if (!state.connected) {
-    dom.sidebarTree.append(node('p', 'sidebar-empty', 'Connect to load projects.'));
-    return;
+// Unchanged buttons stay attached so a refresh cannot interrupt a click or
+// discard keyboard focus.
+function syncListChildren(parent, children) {
+  const wanted = new Set(children);
+  for (const child of [...parent.children]) {
+    if (!wanted.has(child)) child.remove();
   }
-  const { groups, unassigned, currentProject } = buildSessionGroups();
-  const visible = [...groups];
-  if (unassigned.sessions.length) visible.push(unassigned);
-
-  const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
-  const projectBusy = state.submitting || state.connecting || state.projectSaving;
-  if (projectsEnabled) {
-    visible.forEach((group, index) => {
-      dom.sidebarTree.append(renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }));
-    });
-  } else {
-    // Without projects there is only one group, so its header adds nothing.
-    const list = node('div', 'tree-sessions tree-flat');
-    list.setAttribute('role', 'group');
-    list.setAttribute('aria-label', 'Sessions');
-    for (const entry of unassigned.sessions) appendSessionTreeItem(list, entry, savedBusy);
-    if (unassigned.sessions.length) dom.sidebarTree.append(list);
-  }
-  if (!visible.length) {
-    dom.sidebarTree.append(node(
-      'p',
-      'sidebar-empty',
-      projectsEnabled ? 'No projects available.' : 'Sessions will appear here after you start one.',
-    ));
-  }
-  if (!state.savedPersistence) {
-    const note = node('p', 'tree-note', 'History is off. Start the server with ');
-    note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
-    dom.sidebarTree.append(note);
+  for (const [index, child] of children.entries()) {
+    const current = parent.children[index];
+    if (current !== child) parent.insertBefore(child, current || null);
   }
 }
 
+function renderSessionTreeList(panel, entries, savedBusy, showEmpty = false) {
+  const existing = new Map([...panel.children].map(item => [item.dataset.session, item]));
+  const items = entries.map(entry => {
+    const item = existing.get(entry.session) || createSessionTreeItem(entry.session);
+    updateSessionTreeItem(item, entry, savedBusy);
+    return item;
+  });
+  if (showEmpty && !items.length) items.push(existing.get(undefined) || node('p', 'tree-empty', 'No sessions yet.'));
+  syncListChildren(panel, items);
+}
+
+function renderProjectGroup(group, section, savedBusy, currentProject) {
+  if (!section || section.dataset.label !== group.label || section.dataset.path !== group.path
+    || section.dataset.embedded !== String(Boolean(state.embedded))) {
+    section = createProjectGroup(group);
+  }
+  const [row, panel] = section.children;
+  const [toggle] = row.children;
+  const expanded = !state.collapsedProjects.has(projectCollapseKey(group.id));
+  const current = Boolean(state.session) && group.id === currentProject;
+  const selected = !state.session && group.id === (state.projectSelection?.id || '');
+  row.dataset.state = current ? 'current' : selected ? 'selected' : 'idle';
+  toggle.setAttribute('aria-expanded', String(expanded));
+  panel.hidden = !expanded;
+  renderSessionTreeList(panel, group.sessions, savedBusy, true);
+  return section;
+}
+
+function renderSidebarTree() {
+  const projectsEnabled = Boolean(state.projects?.enabled);
+  dom.treeLabel.textContent = state.connected && !projectsEnabled ? 'Sessions' : 'Projects';
+  const previous = [...dom.sidebarTree.children];
+  const existing = new Map(previous.map(child => [child.dataset.project ?? child.className, child]));
+  const children = [];
+  if (!state.connected) {
+    children.push(node('p', 'sidebar-empty', 'Connect to load projects.'));
+  } else {
+    const { groups, unassigned, currentProject } = buildSessionGroups();
+    const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
+    if (projectsEnabled) {
+      if (unassigned.sessions.length) groups.push(unassigned);
+      for (const group of groups) {
+        children.push(renderProjectGroup(group, existing.get(group.id), savedBusy, currentProject));
+      }
+    } else if (unassigned.sessions.length) {
+      const list = existing.get('tree-sessions tree-flat') || node('div', 'tree-sessions tree-flat');
+      list.setAttribute('role', 'group');
+      list.setAttribute('aria-label', 'Sessions');
+      renderSessionTreeList(list, unassigned.sessions, savedBusy);
+      children.push(list);
+    }
+    if (!children.length) {
+      children.push(node('p', 'sidebar-empty',
+        projectsEnabled ? 'No projects available.' : 'Sessions will appear here after you start one.'));
+    }
+    if (!state.savedPersistence) {
+      let note = existing.get('tree-note');
+      if (!note) {
+        note = node('p', 'tree-note', 'History is off. Start the server with ');
+        note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
+      }
+      children.push(note);
+    }
+  }
+  if (openFallbackProjectMenu && (children.length !== previous.length
+    || children.some((child, index) => child !== previous[index]))) hidePopoverIfOpen(openFallbackProjectMenu);
+  syncListChildren(dom.sidebarTree, children);
+  updateSidebarProjectControls();
+}
+
 function updateSidebarProjectControls() {
-  const busy = state.submitting || state.connecting || state.cancelling || state.deciding;
+  const switchLocked = sessionSwitchLocked();
+  const menuLocked = !state.connected || switchLocked || anyRunningSession() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-toggle')) {
-    button.disabled = !state.connected || busy;
+    button.disabled = !state.connected || state.connecting;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-add')) {
-    button.disabled = !state.connected || busy;
+    button.disabled = !state.connected || switchLocked;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-menu')) {
-    button.disabled = !state.connected || busy || anyRunningSession() || Boolean(state.projectSaving);
-    if (button.disabled) hidePopoverIfOpen(document.getElementById(button.getAttribute('popovertarget')));
+    button.disabled = menuLocked;
+    if (button.disabled) {
+      const menu = document.getElementById(button.getAttribute('popovertarget'));
+      if (menu) hidePopoverIfOpen(menu);
+    }
   }
   dom.addProjectSidebar.disabled = !state.connected || !state.projects?.enabled;
   dom.addProjectSidebar.hidden = state.connected && !state.projects?.enabled;
@@ -1926,10 +1979,9 @@ function syncCurrentSessionTree() {
   for (const item of dom.sidebarTree.querySelectorAll('.tree-session')) {
     if (item.dataset.session !== state.session) continue;
     item.dataset.state = state.active ? 'active' : 'current';
-    const [title] = item.querySelectorAll('.tree-session-title');
-    if (title) title.textContent = state.sessionTitle || 'New conversation';
-    const [meta] = item.querySelectorAll('.tree-session-meta');
-    if (meta) meta.textContent = `${describeModelLabel()} · ${currentSessionStateLabel()}`;
+    const [open] = item.children;
+    updateSessionTreeLabel(open, state.sessionTitle || open.children[0].textContent,
+      `${describeModelLabel()} · ${currentSessionStateLabel()}`);
   }
 }
 
@@ -2831,34 +2883,51 @@ async function ensureSession({ restore = false } = {}) {
 function renderPromptInbox(inbox) {
   state.inbox = inbox;
   renderHelperStatus();
+  const session = state.session || '';
+  const panel = dom.promptInbox;
+  const previous = panel.dataset.session === session ? [...panel.children] : [];
+  panel.dataset.session = session;
   const items = inbox?.items || [];
   const expired = inbox?.expired_child_results || 0;
-  dom.promptInbox.replaceChildren();
-  dom.promptInbox.hidden = !items.length && !expired;
-  if (expired) dom.promptInbox.append(node('div', '', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`));
-  if (!items.length) return;
-  dom.promptInbox.append(node('div', '', inbox.paused || 'Pending prompts'));
-  const session = state.session;
+  const rows = [];
+  const statusRow = (kind, text) => {
+    const row = previous.find(child => child.dataset.inboxStatus === kind) || node('div');
+    row.dataset.inboxStatus = kind;
+    if (row.textContent !== text) row.textContent = text;
+    rows.push(row);
+  };
+  if (expired) statusRow('expired', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`);
+  if (items.length) statusRow('heading', inbox.paused || 'Pending prompts');
+  const byId = new Map(previous.filter(row => row.dataset.promptId).map(row => [row.dataset.promptId, row]));
   for (const [index, item] of items.entries()) {
-    const row = node('div', 'prompt-inbox-row');
+    const row = byId.get(item.id) || createPromptInboxRow(session, item.id);
     const label = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
       : item.delivery === 'steer' ? `Steer: ${item.input}` : item.input;
     const details = [item.mode === 'read_only' ? 'Read only' : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
-    row.append(node('span', '', [label, ...details].join(' · ')));
-    const actions = node('span');
-    if (index === 0 && inbox.paused) {
-      const resume = node('button', '', 'Resume');
-      resume.type = 'button';
-      resume.addEventListener('click', () => void changePromptInbox(session, item.id, true));
-      actions.append(resume);
-    }
-    const remove = node('button', '', 'Remove');
-    remove.type = 'button';
-    remove.addEventListener('click', () => void changePromptInbox(session, item.id, false));
-    actions.append(remove);
-    row.append(actions);
-    dom.promptInbox.append(row);
+    const [text, actions] = row.children;
+    const summary = [label, ...details].join(' · ');
+    if (text.textContent !== summary) text.textContent = summary;
+    const [resume] = actions.children;
+    resume.hidden = index !== 0 || !inbox.paused;
+    rows.push(row);
   }
+  panel.hidden = !rows.length;
+  syncListChildren(panel, rows);
+}
+
+function createPromptInboxRow(session, id) {
+  const row = node('div', 'prompt-inbox-row');
+  row.dataset.promptId = id;
+  const actions = node('span');
+  const resume = node('button', '', 'Resume');
+  resume.type = 'button';
+  resume.addEventListener('click', () => void changePromptInbox(session, id, true));
+  const remove = node('button', '', 'Remove');
+  remove.type = 'button';
+  remove.addEventListener('click', () => void changePromptInbox(session, id, false));
+  actions.append(resume, remove);
+  row.append(node('span'), actions);
+  return row;
 }
 
 async function changePromptInbox(session, id, resume) {
