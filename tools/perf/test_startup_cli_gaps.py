@@ -134,7 +134,7 @@ class JsonRecordSchemaTests(CliContractTestCase):
         return self.run_cli(*argv), out
 
     def test_record_has_exactly_schema_methodology_and_modes(self):
-        self.assertEqual(startup.SCHEMA, "nexus.perf.startup/1")
+        self.assertEqual(startup.SCHEMA, "nxa.perf.startup/1")
         with tempfile.TemporaryDirectory() as tmp:
             proc, out = self.run_benign(tmp, "--build-profile", "gap/test")
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -290,7 +290,7 @@ class NaNFreeOutputTests(CliContractTestCase):
 
     # Deliberately free of "nan"/"inf" so a stray non-finite value in the
     # record text cannot be mistaken for part of this path.
-    MISSING = "/nonexistent/nexus-perf-nonfinite-target"
+    MISSING = "/nonexistent/nxa-perf-nonfinite-target"
 
     def test_record_text_is_strict_json_without_nonfinite_literals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -379,7 +379,7 @@ class NaNFreeOutputTests(CliContractTestCase):
 class AllLaunchErrorsExitTests(CliContractTestCase):
     """A batch in which nothing launches cleanly must exit 1 and say why."""
 
-    MISSING = "/nonexistent/nexus-perf-launch-error-target"
+    MISSING = "/nonexistent/nxa-perf-launch-error-target"
 
     def test_all_launch_errors_exit_1_with_stdout_and_record_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:

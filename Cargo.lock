@@ -208,153 +208,153 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexus-config"
-version = "0.3.1-alpha"
+name = "nxa-config"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-core",
- "nexus-validation",
+ "nxa-core",
+ "nxa-validation",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "nexus-container"
-version = "0.3.1-alpha"
+name = "nxa-container"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-config",
- "nexus-core",
- "nexus-tools",
- "nexus-validation",
+ "nxa-config",
+ "nxa-core",
+ "nxa-tools",
+ "nxa-validation",
  "rustix",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "nexus-context"
-version = "0.3.1-alpha"
+name = "nxa-context"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-core",
+ "nxa-core",
 ]
 
 [[package]]
-name = "nexus-core"
-version = "0.3.1-alpha"
+name = "nxa-core"
+version = "0.4.0-beta.1"
 
 [[package]]
-name = "nexus-fakes"
-version = "0.3.1-alpha"
+name = "nxa-fakes"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-core",
+ "nxa-core",
 ]
 
 [[package]]
-name = "nexus-headless"
-version = "0.3.1-alpha"
+name = "nxa-headless"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-config",
- "nexus-core",
- "nexus-fakes",
- "nexus-runtime",
+ "nxa-config",
+ "nxa-core",
+ "nxa-fakes",
+ "nxa-runtime",
  "tokio",
 ]
 
 [[package]]
-name = "nexus-integration"
-version = "0.3.1-alpha"
+name = "nxa-integration"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-config",
- "nexus-core",
- "nexus-fakes",
- "nexus-headless",
- "nexus-openai",
- "nexus-runtime",
- "nexus-tui",
+ "nxa-config",
+ "nxa-core",
+ "nxa-fakes",
+ "nxa-headless",
+ "nxa-openai",
+ "nxa-runtime",
+ "nxa-tui",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "nexus-openai"
-version = "0.3.1-alpha"
+name = "nxa-openai"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-config",
- "nexus-core",
- "nexus-runtime",
- "nexus-tools",
+ "nxa-config",
+ "nxa-core",
+ "nxa-runtime",
+ "nxa-tools",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "nexus-permissions"
-version = "0.3.1-alpha"
+name = "nxa-permissions"
+version = "0.4.0-beta.1"
 
 [[package]]
-name = "nexus-runtime"
-version = "0.3.1-alpha"
+name = "nxa-runtime"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-context",
- "nexus-core",
- "nexus-permissions",
- "nexus-session",
- "nexus-validation",
+ "nxa-context",
+ "nxa-core",
+ "nxa-permissions",
+ "nxa-session",
+ "nxa-validation",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "nexus-server"
-version = "0.3.1-alpha"
+name = "nxa-server"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-config",
- "nexus-container",
- "nexus-core",
- "nexus-fakes",
- "nexus-openai",
- "nexus-runtime",
- "nexus-session",
- "nexus-tools",
- "nexus-validation",
+ "nxa-config",
+ "nxa-container",
+ "nxa-core",
+ "nxa-fakes",
+ "nxa-openai",
+ "nxa-runtime",
+ "nxa-session",
+ "nxa-tools",
+ "nxa-validation",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "nexus-session"
-version = "0.3.1-alpha"
+name = "nxa-session"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-core",
- "nexus-validation",
+ "nxa-core",
+ "nxa-validation",
  "rustix",
  "serde_json",
 ]
 
 [[package]]
-name = "nexus-tools"
-version = "0.3.1-alpha"
+name = "nxa-tools"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-config",
- "nexus-core",
- "nexus-permissions",
- "nexus-validation",
+ "nxa-config",
+ "nxa-core",
+ "nxa-permissions",
+ "nxa-validation",
  "rustix",
  "serde_json",
 ]
 
 [[package]]
-name = "nexus-tui"
-version = "0.3.1-alpha"
+name = "nxa-tui"
+version = "0.4.0-beta.1"
 dependencies = [
  "crossterm",
- "nexus-config",
- "nexus-container",
- "nexus-core",
- "nexus-fakes",
- "nexus-openai",
- "nexus-runtime",
- "nexus-session",
- "nexus-tools",
+ "nxa-config",
+ "nxa-container",
+ "nxa-core",
+ "nxa-fakes",
+ "nxa-openai",
+ "nxa-runtime",
+ "nxa-session",
+ "nxa-tools",
  "pulldown-cmark",
  "ratatui",
  "rustix",
@@ -364,10 +364,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexus-validation"
-version = "0.3.1-alpha"
+name = "nxa-validation"
+version = "0.4.0-beta.1"
 dependencies = [
- "nexus-core",
+ "nxa-core",
  "serde",
  "serde_json",
 ]

@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#080808">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="nxa">
+  <title>nxa · Workspace</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="manifest" href="/assets/manifest.webmanifest">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <div class="app-backdrop" id="app-backdrop" aria-hidden="true" hidden></div>
+  <a class="skip" href="#main">Skip to conversation</a>
+  <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+    <a class="brand" href="/" aria-label="nxa home"><span class="mark" aria-hidden="true">&gt;</span> nxa<span class="badge">WEB</span></a>
+    <div class="sidebar-scroll" tabindex="0" role="region" aria-label="Projects and sessions">
+      <button class="nav-row new-session" id="new-session" type="button" disabled><span class="nav-icon" aria-hidden="true"></span>New session</button>
+      <div class="section-label"><span id="tree-label">Projects</span><button class="section-add" id="add-project-sidebar" type="button" aria-label="Add project" title="Add project" disabled></button></div>
+      <div class="project-tree" id="sidebar-tree" aria-label="Projects and sessions">
+        <p class="sidebar-empty" id="sidebar-note">Connect to load projects.</p>
+      </div>
+      <p class="tree-note" id="sidebar-project-status" role="status" hidden></p>
+    </div>
+    <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" aria-valuemin="200" aria-valuemax="480" aria-valuenow="260" tabindex="0" title="Drag to resize · double-click to reset"></div>
+    <div class="sidebar-bottom"><button class="nav-row settings-button" id="open-settings" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg><span>Settings</span></button></div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+  <div class="shell" id="shell">
+    <header class="topbar">
+      <div class="topbar-start">
+        <button class="icon-button sidebar-toggle" id="toggle-sidebar" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
+        <nav class="crumb" aria-label="Current session"><span class="project-crumb" id="project-badge">No project</span><span class="separator">/</span><strong id="conversation-title">New conversation</strong></nav>
+      </div>
+      <div class="toolbar">
+        <span class="status connection-status" id="connection-status" role="status">Not connected</span>
+        <a id="desktop-reconnect" href="nxa://sign-in" hidden>Sign in with nxa</a>
+        <button class="icon-button" id="new-session-mobile" type="button" aria-label="New session" disabled>＋</button>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <div class="session-loading" id="session-loading" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span>Loading session…</span></div>
+      <section class="welcome" id="welcome" aria-labelledby="welcome-title">
+        <h1 id="welcome-title">What should we work on?</h1>
+        <p class="welcome-context" id="welcome-context">Connect to your local nxa server to start.</p>
+        <button class="primary" id="welcome-connect" type="button">Connect…</button>
+        <a id="welcome-desktop-sign-in" href="nxa://sign-in" hidden>Sign in with nxa</a>
+        <ul class="welcome-tips" aria-label="Tips">
+          <li><kbd>Enter</kbd> sends, <kbd>Shift</kbd> + <kbd>Enter</kbd> adds a line.</li>
+          <li>Tool activity, approvals, and the final outcome stream into the conversation. You can cancel a run at any time.</li>
+          <li>Live session client · saved history when the server runs with <code>--session-store</code>.</li>
+        </ul>
+      </section>
+      <div class="conversation" id="conversation" hidden aria-label="Conversation"></div>
+      <noscript><p class="noscript">JavaScript is required to connect, send tasks, and view runs.</p></noscript>
+    </main>
+    <section class="composer-region" aria-label="Message composer">
+      <button class="jump-latest" id="jump-latest" type="button" hidden>Jump to latest ↓</button>
+      <div class="prompt-inbox" id="prompt-inbox" aria-label="Queued prompts" hidden></div>
+      <div class="composer-shell">
+        <div class="composer-palette" id="composer-palette" role="listbox" aria-label="Composer suggestions" hidden></div>
+      <form class="composer" id="composer">
+        <label class="sr-only" for="message">Message</label>
+        <input id="attachment-picker" type="file" multiple hidden>
+        <div id="attachment-draft" class="attachment-draft" aria-label="Draft attachments" hidden></div>
+        <textarea id="message" rows="1" disabled aria-controls="composer-palette" aria-autocomplete="list" placeholder="Connect to start a task…"></textarea>
+        <div id="skill-draft" class="skill-draft" hidden>
+          <span id="skill-draft-name"></span>
+          <button id="remove-skill" type="button" aria-label="Remove selected skill">×</button>
+        </div>
+        <p id="attachment-status" class="attachment-status" role="status" hidden></p>
+        <div class="composer-footer">
+          <div class="composer-context">
+            <button class="round-button attach-button" id="attach-file" type="button" title="Attach files" aria-label="Attach files" disabled>+</button>
+            <span class="composer-project">
+              <label class="sr-only" for="project">Project</label>
+              <select id="project" disabled aria-label="Project"></select>
+              <span class="model-label" id="project-label" hidden></span>
+            </span>
+            <button class="mode-chip" id="tools-mode" type="button" popovertarget="tools-mode-menu" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+            <span class="composer-activity" id="composer-activity" aria-hidden="true" hidden><i></i><i></i><i></i></span>
+            <span class="status" id="run-status" role="status" aria-live="polite">Not connected</span>
+            <span class="helper-chip" id="helper-status" hidden></span>
+          </div>
+          <div class="composer-actions">
+            <button class="context-meter" id="context-meter" type="button" popovertarget="context-panel" aria-label="Context usage" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="context-track" cx="10" cy="10" r="7.5"/><circle class="context-fill" id="context-ring" cx="10" cy="10" r="7.5" pathLength="100"/></svg><span id="context-percent">0%</span></button>
+            <button class="model-trigger" id="model-trigger" type="button" popovertarget="model-menu" aria-haspopup="dialog" disabled><span class="model-trigger-name" id="model-trigger-name">No model</span><span class="model-trigger-effort" id="model-trigger-effort"></span><span class="chevron" aria-hidden="true"></span></button>
+            <label class="sr-only" for="model">Model</label>
+            <select id="model" disabled aria-label="Model" hidden></select>
+            <span class="model-label" id="model-label" hidden></span>
+            <button id="steer-run" type="button" hidden disabled>Steer</button>
+            <button class="round-button stop-button" id="cancel-run" type="button" aria-label="Cancel run" title="Cancel run" hidden disabled><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
+            <button class="round-button send-button" id="send" type="submit" aria-label="Send" title="Send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg></button>
+          </div>
+        </div>
+      </form>
+      </div>
+      <div class="popover-panel tools-mode-menu" id="tools-mode-menu" popover role="dialog" aria-label="Mode for next task">
+        <button id="tools-mode-auto" type="button" aria-pressed="true">Auto in project</button>
+        <button id="tools-mode-read-only" type="button" aria-pressed="false">Read only</button>
+      </div>
+      <div class="popover-panel context-panel" id="context-panel" popover role="dialog" aria-label="Context usage">
+        <div class="popover-head"><span><strong id="context-panel-percent">0%</strong> of model window used</span><span id="context-panel-total"></span></div>
+        <div class="context-bar" aria-hidden="true"><span id="context-bar-fill"></span><i id="context-bar-trigger"></i></div>
+        <dl class="popover-rows" id="context-rows"></dl>
+        <p class="popover-note">Token estimate for the latest model request. nxa also enforces a separate local context size limit. Provider usage is shown per reply.</p>
+      </div>
+      <div class="popover-panel model-menu" id="model-menu" popover role="dialog" aria-label="Model options">
+        <div class="menu-view" id="menu-main">
+          <button class="menu-row" id="menu-model" type="button"><span>Model</span><span class="menu-value" id="menu-model-value"></span><span class="chevron-right" aria-hidden="true"></span></button>
+          <button class="menu-row" id="menu-effort" type="button"><span>Effort</span><span class="menu-value" id="menu-effort-value"></span><span class="chevron-right" aria-hidden="true"></span></button>
+          <div class="menu-row menu-switch-row">
+            <span class="menu-switch-label" id="teamwork-label">Enable agent teamwork</span>
+            <button class="info-dot" id="teamwork-info" type="button" aria-label="About agent teamwork" aria-expanded="false" aria-controls="teamwork-help">i</button>
+            <button class="switch" id="teamwork-switch" type="button" role="switch" aria-checked="true" aria-labelledby="teamwork-label"><span></span></button>
+          </div>
+          <p class="menu-help" id="teamwork-help" hidden></p>
+        </div>
+        <div class="menu-view" id="menu-models" hidden>
+          <button class="menu-back" type="button" data-menu-back>Model</button>
+          <div class="menu-options" id="menu-model-options" role="group" aria-label="Models"></div>
+        </div>
+        <div class="menu-view" id="menu-efforts" hidden>
+          <button class="menu-back" type="button" data-menu-back>Effort</button>
+          <div class="menu-options" id="menu-effort-options" role="group" aria-label="Effort"></div>
+          <p class="menu-help" id="menu-effort-help"></p>
+        </div>
+      </div>
+    </section>
+  </div>
+  <dialog class="side-question" id="side-question" aria-labelledby="side-question-title" aria-describedby="side-question-note">
+    <header class="side-question-head">
+      <span class="side-question-icon" aria-hidden="true"></span>
+      <div class="side-question-titles">
+        <h2 id="side-question-title">Side question</h2>
+        <p class="muted" id="side-question-note">Answered from this conversation. Not added to history and does not affect the current run.</p>
+      </div>
+      <button class="icon-button" id="side-question-close" type="button" aria-label="Close side question">✕</button>
+    </header>
+    <div class="side-question-body">
+      <p class="side-question-asked" id="side-question-text"></p>
+      <div class="side-question-loading" id="side-question-loading" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span>Asking the model…</span></div>
+      <div class="prose side-question-answer" id="side-question-answer" aria-live="polite"></div>
+    </div>
+    <footer class="side-question-foot">
+      <span class="side-question-usage" id="side-question-usage"></span>
+      <div class="side-question-actions">
+        <button id="side-question-copy" type="button" disabled>Copy answer</button>
+        <form method="dialog"><button class="primary" type="submit">Done</button></form>
+      </div>
+    </footer>
+  </dialog>
+  <dialog id="skills-dialog" class="skills-dialog" aria-labelledby="skills-title">
+    <header class="dialog-heading">
+      <h2 id="skills-title">Skills</h2>
+      <form method="dialog"><button class="icon-button" type="submit" aria-label="Close skills">✕</button></form>
+    </header>
+    <div class="skills-body">
+      <p class="muted">Local user skills. A selected skill is sent only with your next task.</p>
+      <p id="skills-status" role="status"></p>
+      <ul id="skills-list" class="skills-list"></ul>
+      <section id="skill-preview" aria-labelledby="skill-preview-title" hidden>
+        <h3 id="skill-preview-title"></h3>
+        <pre id="skill-preview-text"></pre>
+        <button id="use-skill" type="button">Use for next task</button>
+      </section>
+    </div>
+  </dialog>
+  <div id="attachment-tooltip" class="attachment-tooltip" role="tooltip" hidden></div>
+  <div id="image-lightbox" class="image-lightbox" hidden tabindex="-1">
+    <img id="image-lightbox-image" alt="">
+  </div>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-heading">
+      <h2 id="settings-title">Settings</h2>
+      <button class="icon-button" id="close-settings" type="button" aria-label="Close settings">✕</button>
+    </div>
+    <div class="settings-layout">
+    <nav class="settings-nav" aria-label="Settings categories">
+      <button type="button" data-settings-section="appearance-panel" aria-controls="appearance-panel" aria-current="page">Appearance</button>
+      <button type="button" data-settings-section="connection-form" aria-controls="connection-form">Connection</button>
+      <button type="button" data-settings-section="thinking-form" aria-controls="thinking-form">Thinking</button>
+      <button type="button" data-settings-section="projects-block" aria-controls="projects-block">Projects</button>
+      <button type="button" data-settings-section="providers-block" aria-controls="providers-block">Providers</button>
+      <button type="button" data-settings-section="models-block" aria-controls="models-block">Models</button>
+      <button type="button" data-settings-section="plugins-block" aria-controls="plugins-block">Plugins</button>
+      <button type="button" data-settings-section="about-panel" aria-controls="about-panel">About</button>
+    </nav>
+    <div class="settings-content">
+    <section class="settings-panel" id="appearance-panel" aria-labelledby="appearance-title">
+    <h3 id="appearance-title">Appearance</h3>
+    <p class="muted">Appearance and your server connection are remembered in this browser.</p>
+    <section class="interface-settings" id="interface-settings" aria-labelledby="interface-title">
+      <div class="appearance-heading"><h4 id="interface-title">Text and layout</h4><button id="interface-reset" type="button">Reset</button></div>
+      <div class="interface-grid">
+      <fieldset class="segmented-field" aria-describedby="ui-scale-hint">
+        <legend>Interface text</legend>
+        <div class="segmented">
+          <label><input class="sr-only" type="radio" name="ui-scale" value="90"><span>Small</span></label>
+          <label><input class="sr-only" type="radio" name="ui-scale" value="100"><span>Default</span></label>
+          <label><input class="sr-only" type="radio" name="ui-scale" value="110"><span>Large</span></label>
+          <label><input class="sr-only" type="radio" name="ui-scale" value="125"><span>Larger</span></label>
+        </div>
+        <p class="hint" id="ui-scale-hint">Sidebar, controls, settings, and tool cards.</p>
+      </fieldset>
+      <div class="range-field">
+        <label for="content-size">Message text <span class="muted" id="content-size-value"></span></label>
+        <input id="content-size" type="range" min="13" max="20" step="1" value="15" aria-describedby="content-size-hint">
+        <p class="hint" id="content-size-hint">Replies and your messages, including code and tables.</p>
+      </div>
+      <fieldset class="segmented-field">
+        <legend>Message width</legend>
+        <div class="segmented">
+          <label><input class="sr-only" type="radio" name="content-width" value="narrow"><span>Narrow</span></label>
+          <label><input class="sr-only" type="radio" name="content-width" value="default"><span>Default</span></label>
+          <label><input class="sr-only" type="radio" name="content-width" value="wide"><span>Wide</span></label>
+          <label><input class="sr-only" type="radio" name="content-width" value="full"><span>Full</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="segmented-field">
+        <legend>Line spacing</legend>
+        <div class="segmented">
+          <label><input class="sr-only" type="radio" name="line-spacing" value="compact"><span>Compact</span></label>
+          <label><input class="sr-only" type="radio" name="line-spacing" value="default"><span>Default</span></label>
+          <label><input class="sr-only" type="radio" name="line-spacing" value="relaxed"><span>Relaxed</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="segmented-field" aria-describedby="motion-hint">
+        <legend>Animations</legend>
+        <div class="segmented">
+          <label><input class="sr-only" type="radio" name="motion" value="system"><span>Follow system</span></label>
+          <label><input class="sr-only" type="radio" name="motion" value="reduce"><span>Reduce</span></label>
+        </div>
+        <p class="hint" id="motion-hint">Reduce turns off spinners, streaming cursors, and transitions.</p>
+      </fieldset>
+      </div>
+      <p class="interface-sample" id="interface-sample" aria-hidden="true"><strong>Preview.</strong> The agent read <code>src/main.rs</code> and found the parser in a few seconds.</p>
+    </section>
+    <fieldset class="theme-picker" id="theme" aria-describedby="theme-hint">
+      <legend>Color palette</legend>
+      <p class="hint" id="theme-hint">Choose a look. Changes apply immediately; use arrow keys to browse.</p>
+      <div class="theme-grid">
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="system" checked><span class="theme-preview" data-theme="system" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">System <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Follow your device</span></label>
+        <span class="theme-group-label" aria-hidden="true">Dark</span>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="graphite"><span class="theme-preview" data-theme="graphite" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Graphite <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · neutral</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="midnight"><span class="theme-preview" data-theme="midnight" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Midnight <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · blue</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="forest"><span class="theme-preview" data-theme="forest" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Forest <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · green</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ocean"><span class="theme-preview" data-theme="ocean" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Ocean <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · teal</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="amethyst"><span class="theme-preview" data-theme="amethyst" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Amethyst <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · violet</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ink"><span class="theme-preview" data-theme="ink" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Ink <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · true black</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="fjord"><span class="theme-preview" data-theme="fjord" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Fjord <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · arctic</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="twilight"><span class="theme-preview" data-theme="twilight" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Twilight <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · indigo</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="mocha"><span class="theme-preview" data-theme="mocha" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Mocha <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · pastel</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ember"><span class="theme-preview" data-theme="ember" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Ember <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · amber</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="dusk"><span class="theme-preview" data-theme="dusk" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Dusk <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Dark · rose</span></label>
+        <span class="theme-group-label" aria-hidden="true">Light</span>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="paper"><span class="theme-preview" data-theme="paper" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Paper <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · neutral</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="sand"><span class="theme-preview" data-theme="sand" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Sand <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · warm</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="blossom"><span class="theme-preview" data-theme="blossom" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Blossom <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · rose</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="lavender"><span class="theme-preview" data-theme="lavender" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Lavender <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · lilac</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="mint"><span class="theme-preview" data-theme="mint" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Mint <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · fresh</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="sky"><span class="theme-preview" data-theme="sky" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Sky <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · blue</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="latte"><span class="theme-preview" data-theme="latte" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Latte <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · pastel</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="peach"><span class="theme-preview" data-theme="peach" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Peach <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · coral</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="solar"><span class="theme-preview" data-theme="solar" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name">Solar <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail">Light · cream</span></label>
+      </div>
+    </fieldset>
+    <fieldset class="background-picker" id="background-picker" aria-describedby="background-hint">
+      <legend>Background</legend>
+      <p class="hint" id="background-hint">Use your own image behind the workspace. It is resized to at most 2560 px and stored only in this browser; it is never uploaded to the server.</p>
+      <div class="background-row">
+        <div class="background-preview" id="background-preview" data-empty="true">
+          <span class="background-preview-empty">No image</span>
+          <span class="background-preview-sample" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
+        <div class="background-controls">
+          <div class="background-actions">
+            <input class="sr-only" id="background-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" tabindex="-1">
+            <button class="primary" id="background-choose" type="button">Choose image…</button>
+            <button id="background-remove" type="button" disabled>Remove</button>
+          </div>
+          <div class="range-field">
+            <label for="background-dim">Dim <span class="muted" id="background-dim-value"></span></label>
+            <input id="background-dim" type="range" min="0" max="90" step="5" value="55">
+          </div>
+          <div class="range-field">
+            <label for="background-blur">Blur <span class="muted" id="background-blur-value"></span></label>
+            <input id="background-blur" type="range" min="0" max="24" step="2" value="0">
+          </div>
+          <div class="toggle-field">
+            <label for="background-palette">Use image colors</label>
+            <input class="switch-input" id="background-palette" type="checkbox" role="switch" disabled aria-describedby="background-palette-hint">
+          </div>
+          <p class="hint" id="background-palette-hint">Build a theme from the image's main and most vivid colors. Text and buttons keep readable contrast. Turn this off or choose another theme to switch back.</p>
+          <fieldset class="segmented-field palette-modes" id="background-palette-modes" hidden>
+            <legend class="sr-only">Image theme brightness</legend>
+            <div class="segmented">
+              <label><input class="sr-only" type="radio" name="background-palette-mode" value="auto" checked><span>Match image</span></label>
+              <label><input class="sr-only" type="radio" name="background-palette-mode" value="dark"><span>Dark</span></label>
+              <label><input class="sr-only" type="radio" name="background-palette-mode" value="light"><span>Light</span></label>
+            </div>
+          </fieldset>
+          <div class="palette-swatches" id="background-palette-swatches" aria-hidden="true" hidden></div>
+          <p class="dialog-status status" id="background-palette-status" role="status"></p>
+        </div>
+      </div>
+      <div class="background-history" id="background-history" hidden>
+        <div class="appearance-heading"><h4>Recently used</h4><span class="muted" id="background-history-count"></span></div>
+        <ul class="background-history-list" id="background-history-list" aria-label="Recently used backgrounds"></ul>
+      </div>
+      <p class="dialog-status status" id="background-status" role="status"></p>
+    </fieldset>
+    </section>
+    <form class="settings-panel" id="connection-form" aria-labelledby="connection-title" hidden>
+      <h3 id="connection-title">Server connection</h3>
+      <p class="muted">Same-origin only. The check loads model identities; it does not start a session.</p>
+      <label for="token">Bearer token <span class="muted">(if required)</span></label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="64 hexadecimal characters">
+      <p class="hint">Saved in this browser after a successful connection and reused on launch. Same-origin scripts can read it; use only a trusted local browser. Disconnect removes the saved token.</p>
+      <div class="dialog-actions">
+        <button class="primary" id="connect" type="submit">Connect</button>
+        <button id="disconnect" type="button" disabled>Disconnect</button>
+      </div>
+      <p class="dialog-status status" id="connection-detail" role="status">No request made yet.</p>
+      <p id="desktop-sign-in" hidden><a href="nxa://sign-in">Sign in with nxa</a></p>
+    </form>
+    <form class="settings-panel" id="thinking-form" aria-labelledby="thinking-title" hidden>
+      <h3 id="thinking-title">Task thinking</h3>
+      <label for="task-thinking">Task thinking</label>
+      <select id="task-thinking" aria-describedby="thinking-hint">
+        <option value="inherit">Default (inherit)</option>
+        <option value="low">On (low effort)</option>
+        <option value="none">Off</option>
+      </select>
+      <p class="hint" id="thinking-hint">Default leaves existing behavior unchanged. Model overrides provider, which overrides this global setting. On requests low effort, but may merely enable thinking. Overrides currently support only detected Ollama endpoints using Direct / Chat Completions; other selected adapters reject an effective override. Changes apply to new Web sessions only. This does not show or hide reasoning, delete history, or change summary thinking.</p>
+      <div class="dialog-actions"><button class="primary" id="save-thinking" type="submit">Save thinking</button></div>
+      <p class="dialog-status status" id="thinking-status" role="status"></p>
+    </form>
+    <section class="settings-panel" id="projects-block" aria-labelledby="projects-title" hidden>
+      <h3 id="projects-title">Projects</h3>
+      <div class="config-content">
+        <p class="muted" id="projects-note">Projects bind a session to an allowed local directory. Real tools are not enabled on this server.</p>
+        <button id="preview-project-import" type="button" hidden>Preview saved session project import</button>
+        <div id="project-import-preview" hidden>
+          <p class="muted">Only the listed project assignments will be added. Existing server assignments are not changed.</p>
+          <ul id="project-import-list"></ul>
+          <button id="apply-project-import" type="button">Import these assignments</button>
+        </div>
+        <p id="project-import-status" class="muted" role="status"></p>
+        <div class="config-list" id="project-list"></div>
+        <form class="config-form" id="project-form">
+          <label for="project-path">Project folder</label>
+          <div class="folder-selection"><input id="project-path" readonly placeholder="No folder selected" aria-describedby="project-folder-hint"><button id="choose-project-folder" type="button">Choose folder…</button></div>
+          <p class="hint" id="project-folder-hint">Opens a folder dialog on the computer running nxa server. No files are uploaded. The filesystem root, home/ancestor directories, and known credential directories are refused.</p>
+          <label for="project-name">Project name <span class="muted">(optional)</span></label><input id="project-name" maxlength="128" autocomplete="off" placeholder="Uses the folder name" aria-describedby="project-name-hint">
+          <p class="hint" id="project-name-hint">Leave blank to use the selected folder's name.</p>
+          <div class="dialog-actions"><button class="primary" id="add-project" type="submit">Add project</button></div>
+          <p class="dialog-status status" id="project-status" role="status"></p>
+        </form>
+      </div>
+    </section>
+    <section class="settings-panel" id="providers-block" aria-labelledby="providers-title" hidden>
+      <div class="config-heading"><div><h3 id="providers-title">Providers</h3><p class="muted">Connect an API service, then add the models you want to use.</p></div><button class="primary" id="new-provider" type="button">＋ Add provider</button></div>
+      <div class="config-content">
+        <div class="config-list" id="provider-list"></div>
+        <form class="config-form config-editor" id="provider-form" hidden aria-labelledby="provider-editor-title">
+          <div class="editor-heading"><div><span class="eyebrow" id="provider-editor-mode">NEW PROVIDER</span><h4 id="provider-editor-title">Add provider</h4></div><button id="cancel-provider" type="button">Cancel</button></div>
+          <fieldset class="editor-fields" id="provider-fields">
+          <div id="provider-presets">
+            <h5>Choose a service</h5>
+            <div class="form-grid provider-presets" aria-label="Provider presets" role="group">
+              <button type="button" data-provider-preset="opencode-go">OpenCode Go</button>
+              <button type="button" data-provider-preset="deepseek">DeepSeek</button>
+              <button type="button" data-provider-preset="openai">OpenAI</button>
+              <button type="button" data-provider-preset="ollama">Ollama · local</button>
+              <button type="button" data-provider-preset="anthropic">Anthropic</button>
+              <button type="button" data-provider-preset="openrouter">OpenRouter</button>
+              <button type="button" data-provider-preset="custom">Custom endpoint</button>
+            </div>
+            <p class="hint" id="provider-preset-hint" role="status">Choose a preset to fill in connection settings, or enter them yourself.</p>
+          </div>
+          <h5>Connection</h5>
+          <div class="form-grid">
+            <div><label for="provider-id">Provider ID</label><input id="provider-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="openai-main" required aria-describedby="provider-id-hint"><p class="hint" id="provider-id-hint">Unique local ID. Cannot be renamed after creation.</p></div>
+            <div><label for="provider-display">Display name</label><input id="provider-display" maxlength="128" autocomplete="off" placeholder="OpenAI" required></div>
+          </div>
+          <div class="form-grid">
+            <div><label for="provider-adapter">Adapter</label><select id="provider-adapter"><option value="direct">Direct</option><option value="relay">Relay</option></select></div>
+            <div><label for="provider-protocol">Protocol</label><select id="provider-protocol"><option value="chat_completions">Chat Completions</option><option value="openai_responses">OpenAI Responses</option><option value="anthropic_messages">Anthropic Messages</option></select></div>
+          </div>
+          <label for="provider-endpoint">Endpoint <span class="muted">(optional)</span></label>
+          <input id="provider-endpoint" maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://api.example.com">
+          <label for="provider-enabled">Status</label>
+          <select id="provider-enabled"><option value="true">Enabled</option><option value="false">Disabled</option></select>
+          <p class="hint">Disabled providers stay configured but cannot be selected for new sessions.</p>
+          <h5>Authentication</h5>
+          <div class="form-grid">
+            <div><label for="provider-credential-kind">API key source</label><select id="provider-credential-kind"><option value="env">Server environment variable</option><option value="stored">Save API key locally</option></select></div>
+            <div><label id="provider-credential-label" for="provider-credential-name">Environment variable name</label><input id="provider-credential-name" maxlength="64" autocomplete="off" spellcheck="false" placeholder="OPENAI_API_KEY" required></div>
+          </div>
+          <p class="hint" id="provider-credential-hint">Set this variable in the server's environment, not in your browser.</p>
+          <div id="provider-token-field" hidden>
+            <label for="provider-api-token">API key <span class="muted">(leave blank to keep an existing key)</span></label>
+            <input id="provider-api-token" type="password" maxlength="16384" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Paste a token to add or replace it">
+            <p class="hint">Saved beside the configuration with owner-only permissions. The token stays out of the configuration document and is never returned by the API.</p>
+          </div>
+          <h5>Default model</h5>
+          <p class="hint">Enter the exact model ID from your service. After saving, use Add model to composer to make it selectable.</p>
+          <div class="form-grid">
+            <div><label for="provider-default-model">Default model</label><input id="provider-default-model" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5" required></div>
+            <div><label for="provider-context-window">Context window <span class="muted">(optional)</span></label><input id="provider-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
+          </div>
+          <p class="hint">The provider window applies only to its default model; model entries can override it.</p>
+          <details class="editor-advanced" id="provider-advanced"><summary>Advanced · thinking override</summary>
+          <label for="provider-task-thinking">Task thinking <span class="muted">(optional override)</span></label>
+          <select id="provider-task-thinking" aria-describedby="provider-thinking-hint">
+            <option value="inherit">Default (inherit)</option>
+            <option value="low">On (low effort)</option>
+            <option value="none">Off</option>
+          </select>
+          <p class="hint" id="provider-thinking-hint">Inherit uses the global setting. Model overrides take priority. Only detected Ollama / Direct / Chat Completions supports overrides; low effort may merely enable thinking. Applies to new Web sessions.</p>
+          </details>
+          <div class="dialog-actions">
+            <button class="primary" id="save-provider" type="submit">Save provider</button>
+            <button id="provider-add-model" type="button" hidden>Add model to composer…</button>
+            <button class="danger" id="delete-provider" type="button" aria-describedby="provider-delete-hint" hidden>Delete provider</button>
+          </div>
+          <p class="hint" id="provider-delete-hint" hidden></p>
+          </fieldset>
+        </form>
+        <p class="dialog-status status" id="provider-status" role="status"></p>
+      </div>
+    </section>
+    <section class="settings-panel" id="models-block" aria-labelledby="models-title" hidden>
+         <div class="config-heading"><div><h3 id="models-title">Models</h3><p class="muted">Models available in the conversation's model selector.</p></div><button class="primary" id="new-model" type="button">＋ Add model</button></div>
+         <div class="config-empty-guide" id="model-provider-guide" hidden><strong>Add a provider first</strong><p class="muted">A model needs an API connection and credentials.</p><button id="model-add-provider" type="button">Go to Providers →</button></div>
+         <div class="config-list" id="model-list"></div>
+         <form class="config-form config-editor" id="model-form" hidden aria-labelledby="model-editor-title">
+           <div class="editor-heading"><div><span class="eyebrow" id="model-editor-mode">NEW MODEL</span><h4 id="model-editor-title">Add model</h4></div><button id="cancel-model" type="button">Cancel</button></div>
+           <fieldset class="editor-fields" id="model-fields">
+          <div class="form-grid">
+             <div><label for="model-id">Local model ID</label><input id="model-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="fast" required aria-describedby="model-id-hint"><p class="hint" id="model-id-hint">Unique local alias, not the vendor's model name. Cannot be renamed.</p></div>
+            <div><label for="model-provider">Provider</label><select id="model-provider"></select></div>
+          </div>
+          <label for="model-name">Vendor model name</label>
+           <input id="model-name" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5-mini" required>
+           <p class="hint">Exact model name sent to the provider's API.</p>
+           <details class="editor-advanced" id="model-advanced"><summary>Advanced · token limits and thinking</summary>
+          <div class="form-grid">
+            <div><label for="model-context-window">Context window <span class="muted">(optional)</span></label><input id="model-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
+             <div><label for="model-max-output">Max output tokens <span class="muted">(optional)</span></label><input id="model-max-output" type="number" min="1" step="1" autocomplete="off" placeholder="8192"></div>
+          </div>
+          <label for="model-task-thinking">Task thinking <span class="muted">(optional override)</span></label>
+          <select id="model-task-thinking" aria-describedby="model-thinking-hint">
+            <option value="inherit">Default (inherit)</option>
+            <option value="low">On (low effort)</option>
+            <option value="none">Off</option>
+          </select>
+          <p class="hint" id="model-thinking-hint">Inherit uses the provider setting, then the global setting. Only detected Ollama / Direct / Chat Completions supports overrides; low effort may merely enable thinking. Applies to new Web sessions.</p>
+          </details>
+          <div class="dialog-actions">
+            <button class="primary" id="save-model" type="submit">Save model</button>
+          </div>
+          </fieldset>
+        </form>
+        <p class="dialog-status status" id="model-status" role="status"></p>
+        <p class="hint">Configuration edits apply when a session is created or restored. Select a model in the composer for the next task; switching an existing session requires session storage. Active runs and project tools stay unchanged.</p>
+    </section>
+    <section class="settings-panel" id="plugins-block" aria-labelledby="plugins-title" hidden>
+      <h3 id="plugins-title">Command plugins</h3>
+      <p>Import a local JSON manifest. Review its commands before enabling. Enabled plugins are available in new sessions.</p>
+      <label>Import manifest <input id="plugin-file" type="file" accept=".json,application/json"></label>
+      <p id="plugin-status" role="status"></p>
+      <div id="plugin-items"></div>
+    </section>
+    <section class="settings-panel info-box" id="about-panel" aria-labelledby="about-title" hidden>
+      <h3 id="about-title">About nxa</h3>
+      <p class="settings-version">Version <strong id="server-version">Not connected</strong></p>
+      <div class="install-block">
+        <strong>Install app</strong>
+        <p class="hint" id="install-note">Use your browser's Install or Add to Home Screen action. The local server must still be running; this browser remembers your connection.</p>
+        <button class="primary" id="install-app" type="button" hidden>Install nxa</button>
+      </div>
+      <strong>Current limits</strong>
+      <p>Saved sessions restore their transcript when the server runs with <code>--session-store</code>. Active runs are not resumed after reload, and file browsing is not implemented.</p>
+    </section>
+    </div>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,9 @@
+[package]
+name = "nxa-context"
+version = "0.4.0-beta.1"
+edition = "2024"
+
+[dependencies]
+# Shared conversation/evidence types only. Execution and provider I/O stay in
+# nxa-runtime and adapters; context processing must not depend on either.
+nxa-core = { path = "../nxa-core" }

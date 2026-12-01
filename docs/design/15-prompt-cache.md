@@ -46,7 +46,7 @@ changed prefix. Preserve correctness invariants while enforcing this rule:
 
 ### 3.1 Dynamic estimate in the system prefix
 
-`nexus-context::render_context_note` appended the current heuristic input
+`nxa-context::render_context_note` appended the current heuristic input
 occupancy to the runtime note. With a discovered window configured,
 `rendered_instructions` placed that changing number in the system message ahead
 of the whole transcript. A fixed-width number is stable in length but not in
@@ -152,7 +152,7 @@ Cold, recovery, and reduction requests are reported separately.
 
 ## 6. Implementation Notes (2026-11-12)
 
-- `nexus-context::render_context_note` now emits only the known window and
+- `nxa-context::render_context_note` now emits only the known window and
   compaction policy. Per-turn estimates remain available in runtime budget
   diagnostics; the two-pass note estimation was removed because the note no
   longer depends on token counts.
@@ -163,11 +163,11 @@ Cold, recovery, and reduction requests are reported separately.
   `prompt_cache_hit_tokens` as an alternate cache-read counter. Native detail
   fields take precedence; representations are never summed.
 - Regression coverage:
-  `nexus-openai::provider::prompt_cache_tests` compares encoded system content,
+  `nxa-openai::provider::prompt_cache_tests` compares encoded system content,
   tool definitions, message prefixes, and replayed reasoning across growing
   transcripts for Chat Completions and Anthropic Messages;
-  `nexus-context` asserts the note is stable and non-command request projections
-  do not change; `nexus-runtime` asserts normal requests never rewrite prior
+  `nxa-context` asserts the note is stable and non-command request projections
+  do not change; `nxa-runtime` asserts normal requests never rewrite prior
   tool output while explicit compaction still preserves pinned evidence.
 - No live Go comparison has been run. The console's reported cache ratio must be
   re-measured on the same model, endpoint, and task shape before claiming the

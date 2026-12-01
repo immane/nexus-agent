@@ -16,7 +16,7 @@ const generator = fileURLToPath(new URL('../manifest.mjs', import.meta.url));
 const peer = fileURLToPath(new URL('./fixtures/peer.mjs', import.meta.url));
 
 function workspace(t) {
-  const root = mkdtempSync(join(tmpdir(), 'nexus-plugins-'));
+  const root = mkdtempSync(join(tmpdir(), 'nxa-plugins-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }

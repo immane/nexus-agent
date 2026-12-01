@@ -11,7 +11,7 @@ review. Existing accepted security and session decisions still apply.
 
 ## 1. Priority, Outcome, and Scope
 
-**Context Management is a central engineering priority for Nexus, not an
+**Context Management is a central engineering priority for nxa, not an
 optional convenience or a benchmark-specific optimization.** A small execution
 core must reliably carry task requirements and execution evidence through long
 runs under constrained model windows. Quality, recoverability, and honest
@@ -56,12 +56,12 @@ recheck these locations rather than assume this snapshot remains current.
 
 | Existing component | Reusable behavior | Remaining distinction |
 | --- | --- | --- |
-| `crates/nexus-context/src/lib.rs` | Pure estimation/calibration, paired-exchange selection, bounded history projection, summary validation, UTF-8-safe tool-output previews | Selection and derived representations are not an independent source-history store |
-| `crates/nexus-runtime/src/runtime/context_compaction.rs` | Request construction, isolated tool-free summarization, validation/commit, generation headroom checks, emergency previews | Summary failure preserves the previous conversation and terminates; full source/view separation remains unimplemented |
-| `crates/nexus-runtime/src/runtime.rs` | Agent loop, accepted results, cancellation, usage, active conversation, bounded session cache | Both hard-limit projection and compaction replace active conversation; the cache can evict records |
-| `crates/nexus-session/src/lib.rs` | Revision-2 bounded JSON snapshot, ordered source history, and explicit recovery assembler; private Unix directory/file, atomic replacement, and OS single-writer lock | Host runtime construction is not wired; active-view and source-history lifecycle are not coordinated |
-| `nexus-core` request/result types | Call identities, status/effect/evidence, provider continuation, settings | Reuse domain facts; do not add algorithm-specific memory types to the core |
-| `tools/benchmarks/run_nexus_swe_task.py` | Tool/usage/reduction logs, result metadata, prediction export, evaluator separation | Structured event retention, complete compaction classification, and comparable derived metrics are not yet present |
+| `crates/nxa-context/src/lib.rs` | Pure estimation/calibration, paired-exchange selection, bounded history projection, summary validation, UTF-8-safe tool-output previews | Selection and derived representations are not an independent source-history store |
+| `crates/nxa-runtime/src/runtime/context_compaction.rs` | Request construction, isolated tool-free summarization, validation/commit, generation headroom checks, emergency previews | Summary failure preserves the previous conversation and terminates; full source/view separation remains unimplemented |
+| `crates/nxa-runtime/src/runtime.rs` | Agent loop, accepted results, cancellation, usage, active conversation, bounded session cache | Both hard-limit projection and compaction replace active conversation; the cache can evict records |
+| `crates/nxa-session/src/lib.rs` | Revision-2 bounded JSON snapshot, ordered source history, and explicit recovery assembler; private Unix directory/file, atomic replacement, and OS single-writer lock | Host runtime construction is not wired; active-view and source-history lifecycle are not coordinated |
+| `nxa-core` request/result types | Call identities, status/effect/evidence, provider continuation, settings | Reuse domain facts; do not add algorithm-specific memory types to the core |
+| `tools/benchmarks/run_nxa_swe_task.py` | Tool/usage/reduction logs, result metadata, prediction export, evaluator separation | Structured event retention, complete compaction classification, and comparable derived metrics are not yet present |
 
 The output previews preserve their source records, but the complete existing
 history pipeline is **not** an append-only archive: safely removable exchanges
@@ -428,7 +428,7 @@ quality; matched live evaluation remains required.
 
 | Priority | Focused change | Validation before adoption |
 | --- | --- | --- |
-| First | Diagnose and improve request budgeting in `nexus-context`, retaining runtime construction of the complete request | Correlate raw estimate, safety-adjusted estimate, final provider input and request purpose by invocation. Cover instructions, schemas, reasoning round-trip fields, memory, framing and previews. Missing usage stays unknown; never reduce safety from a single unusually small response. |
+| First | Diagnose and improve request budgeting in `nxa-context`, retaining runtime construction of the complete request | Correlate raw estimate, safety-adjusted estimate, final provider input and request purpose by invocation. Cover instructions, schemas, reasoning round-trip fields, memory, framing and previews. Missing usage stays unknown; never reduce safety from a single unusually small response. |
 | Next | Try deterministic old-output reduction before paying for LLM summarization | Reuse existing projection functions. Identify recoverable read output conservatively; retain useful paths/ranges, short results and explicit omission notices. Verify fewer summary calls without losing required facts or increasing reviewed redundant exploration. |
 | Next | Preserve a compact investigation state alongside source references | Capture established facts, rejected hypotheses, unresolved questions and the next actionable step. Keep source identities and test/patch association where available. Unsupported conclusions stay unverified; later contradictory evidence must not silently disappear. |
 | Then | Reduce repeated rewriting and improve chunk boundaries | Prefer complete exchanges and content boundaries over arbitrary `Debug` fragments; handle oversized individual records explicitly. Compare bounded original excerpts or independently derived facts against rolling summaries without introducing an unbounded memory list. |
@@ -475,7 +475,7 @@ resetting a per-chunk counter is not a global two-retry bound.
   them. It trades historical recall for verbatim fidelity and avoids auxiliary
   summary calls. Its reported results do not establish benefits for local
   Qwen3.8-27B IQ3_M, and discarding unresolved execution evidence is not an
-  acceptable adaptation for Nexus.
+  acceptable adaptation for nxa.
 - [Parallel Context Compaction](https://arxiv.org/html/2605.23296v1) studies
   prefix-aware parallel block summaries. Its throughput gains depend on serving
   conditions and output volume; parallelism does not uniformly reduce total
@@ -504,9 +504,9 @@ or an assumed industry-standard summary percentage.
 
 Official documentation reviewed on 2026-10-25 describes these boundaries:
 
-| Concern | Documented OpenCode V2 behavior | Relevance to Nexus |
+| Concern | Documented OpenCode V2 behavior | Relevance to nxa |
 | --- | --- | --- |
-| Session ownership | A background service owns sessions; TUI/web clients connect to it | A frontend's lifetime need not determine stored history's lifetime; a background service is not required for the Nexus storage change |
+| Session ownership | A background service owns sessions; TUI/web clients connect to it | A frontend's lifetime need not determine stored history's lifetime; a background service is not required for the nxa storage change |
 | Local persistence | The default database is `~/.local/share/opencode/opencode.db`, overridable with `OPENCODE_DB` | Persist outside the project; do not copy another application's path or require its database choice |
 | Active context | Summary compaction replaces older context while keeping approximately 15,000 recent tokens by default; earlier messages remain stored | Archive retention and request selection must have different lifecycles |
 | Native compaction | Supported OpenAI Responses deployments can return opaque encrypted checkpoints with provider/model restrictions | Keep provider-independent text summaries; do not assume native compression is available for Qwen |
@@ -538,7 +538,7 @@ runtime: authoritative lifecycle and execution
           +-- Compaction Strategy: selection and derived-view candidates
           +-- Context Builder: final request assembly and validation
 
-nexus-context: pure budget/selection/projection logic; no external I/O
+nxa-context: pure budget/selection/projection logic; no external I/O
 provider adapter: wire mapping and protocol compatibility
 benchmark caller: structured observation, artifacts, and evaluation
 ```
@@ -833,7 +833,7 @@ results and conclusions where useful, not private traces, credentials, database
 files, or entire benchmark checkouts. Benchmark events are not a crash-recovery
 journal and do not substitute for the History Store.
 
-The manifest records Nexus commit and dirty-tree fingerprint, task/dataset and
+The manifest records nxa commit and dirty-tree fingerprint, task/dataset and
 base revisions, model digest when available, provider/adapter configuration,
 requested and verified windows, compaction policy, generation settings, runtime
 and runner limits, tool/image revisions, evaluator revision, platform, and
@@ -914,7 +914,7 @@ where supported; changing the model introduces a separate experimental variable.
 
 Distinguish two experiments:
 
-1. Runtime-budget-only: constrain Nexus while provider capacity is larger;
+1. Runtime-budget-only: constrain nxa while provider capacity is larger;
    isolates selection/budget behavior, but is not actual small-window validation.
 2. End-to-end: configure and verify the provider's effective window as well;
    record evidence of the effective setting and actual usage. A runner reference
@@ -944,7 +944,7 @@ continuations. Deterministic tests cover failure cases without paid/live calls.
 Require valid pairing and unchanged source records, bounded projected requests,
 and truthful failure when protection alone exceeds capacity. Verify actual
 provider invocation and response, not merely request admission. A near-full
-native provider probe tests capacity; it does not by itself test Nexus compaction.
+native provider probe tests capacity; it does not by itself test nxa compaction.
 
 ### Fixed SWE lane
 
@@ -1024,7 +1024,7 @@ python3 tools/benchmarks/context_metrics.py \
 ```
 
 An optional `--evaluation` takes the normalized result from
-`run_nexus_swe_task.py summarize`; it never calls the evaluator or model.
+`run_nxa_swe_task.py summarize`; it never calls the evaluator or model.
 
 **Phase B — Simple source/view separation.** Preserve original accepted history
 using existing identities and ordered source positions, a replaceable active

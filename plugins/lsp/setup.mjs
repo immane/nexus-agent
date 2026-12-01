@@ -45,7 +45,7 @@ const recipes = new Map([
   ['bash', ['bash-language-server@5.8.1']],
   ['yaml', ['yaml-language-server@2.0.0']],
 ]);
-const marker = '.nexus-lsp-installed';
+const marker = '.nxa-lsp-installed';
 const usage = `Usage: node plugins/lsp/setup.mjs [--profile ID ...] [--prefix ABSOLUTE_DIR] [--install [--yes]]
 Detect installed servers and write a setup JSON to stdout without starting them.
 Without --profile, detect all profiles. Installation requires explicit profiles and a prefix.
@@ -76,7 +76,7 @@ async function managedCommand(id, prefix) {
   try {
     if (!(await stat(join(dir, marker))).isFile() || !await isExecutable(link)) return;
     // Use our explicit Node instead of relying on the package's env shebang
-    // finding a Node executable inside the Nexus sandbox.
+    // finding a Node executable inside the nxa sandbox.
     return [await realpath(process.execPath), await realpath(link), ...args];
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;

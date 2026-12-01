@@ -34,7 +34,7 @@ import startup  # noqa: E402
 POSIX = os.name == "posix"
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
 BENIGN = [sys.executable, "-c", "pass"]
-MISSING = "/nonexistent/nexus-perf-bounds-target"
+MISSING = "/nonexistent/nxa-perf-bounds-target"
 # A timeout must be long enough to exceed interpreter startup but short enough
 # that a missing kill still finishes quickly.
 SHORT_TIMEOUT_S = 0.5

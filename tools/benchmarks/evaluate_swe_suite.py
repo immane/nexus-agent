@@ -159,7 +159,7 @@ def evaluate(args):
     run_id = f"{stamp}-{uuid.uuid4().hex}"
     directory = output / f"{args.task}-{args.mode}-{run_id}"
     directory.mkdir(parents=True, exist_ok=False, mode=0o700)
-    report_path = directory / f"nexus-{args.mode}.{run_id}.json"
+    report_path = directory / f"nxa-{args.mode}.{run_id}.json"
     evidence = {"instance_id": args.task, "mode": args.mode, "evaluator_version": VERSION,
                 "created_at_utc": stamp, "directory": str(directory), "run_id": run_id,
                 "platform": "linux/amd64", "image_architecture": "x86_64",
@@ -192,7 +192,7 @@ def evaluate(args):
         # the prepared official digest. Gold/tests remain canonical and hashed.
         write_json(dataset, [{**row, "image": scoring_image["digest"]}])
         predictions.write_text(json.dumps({"instance_id": args.task, "model_patch": patch,
-                                          "model_name_or_path": f"nexus-{args.mode}"}) + "\n")
+                                          "model_name_or_path": f"nxa-{args.mode}"}) + "\n")
         for path in (dataset, predictions):
             path.chmod(0o444)
             evidence["input_sha256"][path.name] = sha256(path)

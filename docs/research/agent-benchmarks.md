@@ -1,4 +1,7 @@
-# Agent benchmark options for Nexus
+# Agent benchmark options for nxa
+
+> Historical naming: preserved benchmark directories and evidence artifacts
+> recorded before the rename retain their original `nexus` spelling.
 
 For the Context Management development workflow, metric definitions, artifact
 storage, and 92K -> 64K -> 32K comparison matrix, see the
@@ -6,7 +9,7 @@ storage, and 92K -> 64K -> 32K comparison matrix, see the
 separates proposed measurement capabilities from the current experimental runner.
 
 Research date: 2026-10-24. This is a recommendation for choosing and preparing
-an evaluation, not a claim that Nexus has benchmark support or has been scored.
+an evaluation, not a claim that nxa has benchmark support or has been scored.
 Benchmark versions, hosted services, and CLI syntax change; pin a dataset/task
 release and the evaluator revision in any actual run.
 
@@ -22,16 +25,16 @@ score:
    exit must not be counted as an issue solved.
 2. **First external task benchmark: SWE-bench Lite, through a disposable,
    isolated Linux runner.** Its software-issue/patch outcome is closest to
-   Nexus's coding-agent goal, and the official evaluation guide recommends Lite
+   nxa's coding-agent goal, and the official evaluation guide recommends Lite
    as the smaller starting subset. A minimal one-task server adapter is now in
-   `tools/benchmarks/run_nexus_swe_task.py`; it emits the required `model_patch`
+   `tools/benchmarks/run_nxa_swe_task.py`; it emits the required `model_patch`
    JSONL prediction and per-run metadata. It remains an experimental adapter,
    not a stable benchmark product. Run the official Docker evaluator separately.
 3. **Broader follow-up: Terminal-Bench 4.0 via Harbor.** This covers diverse
    terminal work rather than only repository issue repair. Harbor's documented
    ACP integration can run registry agents, but this repository does not
    currently expose an ACP agent. Implement or provide a narrowly scoped
-   adapter before comparing Nexus; do not label a shell script around the
+   adapter before comparing nxa; do not label a shell script around the
    scripted headless binary as a valid agent integration.
 
 Do not use the experimental container mode as the benchmark security boundary:
@@ -43,11 +46,11 @@ has been independently validated.
 
 ## Candidate comparison
 
-| Benchmark | Fit | Nexus integration | Cost / operational notes | Recommendation |
+| Benchmark | Fit | nxa integration | Cost / operational notes | Recommendation |
 |---|---|---|---|---|
-| [SWE-bench Lite](https://www.swebench.com/lite.html) | Real GitHub issue repair, judged by tests; narrower and more directly relevant to coding than general computer-use suites. | Not plug-and-play. Build a task adapter that launches a live Nexus agent, captures the final repository diff, and writes one prediction JSONL row per instance. Use the official harness for scoring. | Docker images, disk, CPU/RAM, and model tokens; start with a few pinned instances and one worker. Evaluator infrastructure is separate from agent success. | Best first external task benchmark after adapter and safe runner exist. |
-| [Terminal-Bench](https://github.com/harbor-framework/terminal-bench) 4.0 | Diverse terminal tasks with explicit success criteria; useful for shell/tool-use breadth, not exclusively code changes. | Harbor documents a generic ACP integration. Nexus has no ACP entry point in this repository, so an ACP-compatible agent adapter is required. Alternatively implement a reviewed Harbor agent integration. | Some tasks use GPUs or multiple containers. The project README recommends testing oracle solutions repeatedly and describes hosted environments for scale. API and hosted compute can cost money. | Strong second benchmark; start with a small task subset and pinned release, not the whole moving `latest` dataset. |
-| [Harness-Bench](https://www.harness-bench.ai/) | Paired evaluation of model–harness configurations on broad, realistic workflows; includes 81 software-engineering tasks but is not a coding-only benchmark. | Nexus is not one of the published harness configurations. The upstream runner lists seven named harnesses and would need a dedicated Nexus integration, image, and trace/artifact mapping. | The paper reports 300 tasks and 20,454 configuration-task evaluations, with 200K input-context and 150-turn limits. Full reproduction is a substantial model/compute effort; begin with a pinned small pilot. | Valuable follow-up for harness effects and complete-delivery behavior, after integration and safe execution are independently validated. |
+| [SWE-bench Lite](https://www.swebench.com/lite.html) | Real GitHub issue repair, judged by tests; narrower and more directly relevant to coding than general computer-use suites. | Not plug-and-play. Build a task adapter that launches a live nxa agent, captures the final repository diff, and writes one prediction JSONL row per instance. Use the official harness for scoring. | Docker images, disk, CPU/RAM, and model tokens; start with a few pinned instances and one worker. Evaluator infrastructure is separate from agent success. | Best first external task benchmark after adapter and safe runner exist. |
+| [Terminal-Bench](https://github.com/harbor-framework/terminal-bench) 4.0 | Diverse terminal tasks with explicit success criteria; useful for shell/tool-use breadth, not exclusively code changes. | Harbor documents a generic ACP integration. nxa has no ACP entry point in this repository, so an ACP-compatible agent adapter is required. Alternatively implement a reviewed Harbor agent integration. | Some tasks use GPUs or multiple containers. The project README recommends testing oracle solutions repeatedly and describes hosted environments for scale. API and hosted compute can cost money. | Strong second benchmark; start with a small task subset and pinned release, not the whole moving `latest` dataset. |
+| [Harness-Bench](https://www.harness-bench.ai/) | Paired evaluation of model–harness configurations on broad, realistic workflows; includes 81 software-engineering tasks but is not a coding-only benchmark. | nxa is not one of the published harness configurations. The upstream runner lists seven named harnesses and would need a dedicated nxa integration, image, and trace/artifact mapping. | The paper reports 300 tasks and 20,454 configuration-task evaluations, with 200K input-context and 150-turn limits. Full reproduction is a substantial model/compute effort; begin with a pinned small pilot. | Valuable follow-up for harness effects and complete-delivery behavior, after integration and safe execution are independently validated. |
 | Existing `tools/perf/startup.py` | Fresh-process spawn-to-exit timing only. | Directly runnable against a built binary. | No model calls. Not first-interactive startup, end-to-end task quality, or reliable RSS attribution. | Run as a local performance metric, never as an agent-quality score. |
 
 SWE-bench Verified is a human-validated 500-instance subset, but it is larger
@@ -88,29 +91,29 @@ repository, and website, not an independent replication.
   delivery. The paper also analyzes partial work that appears internally
   consistent but omits a required artifact or evidence.
 
-### Relevance to Nexus
+### Relevance to nxa
 
 Harness-Bench complements SWE-bench Lite. SWE-bench tests repository issue
 repair against project tests; Harness-Bench asks how a whole model–harness
 configuration completes varied workflows and produces verifiable final
 artifacts. Its full-credit metric and trajectory analysis are relevant to
-Nexus's observed distinction between a correct patch and a normally completed,
+nxa's observed distinction between a correct patch and a normally completed,
 cleanly delivered run. Its broader tasks could also reveal behavior not covered
 by code-repair benchmarks.
 
 It is **not** a drop-in score for this repository. The published lineup includes
-a harness named OpenCode, but that result does not represent Nexus Agent and
-must not be attributed to it. Nexus would need a first-class upstream-compatible
+a harness named OpenCode, but that result does not represent nxa and
+must not be attributed to it. nxa would need a first-class upstream-compatible
 runner integration that preserves its native prompting, tools, context policy,
 recovery behavior, and run limits while exporting the benchmark's required
-artifacts and traces. A wrapper that substitutes the scripted `nexus-headless`
+artifacts and traces. A wrapper that substitutes the scripted `nxa-headless`
 fake provider would not be a valid live-agent evaluation.
 
 ### Limitations and pilot recommendation
 
 - The public leaderboard and paper summarize upstream configurations; they do
-  not establish Nexus performance. In particular, their Qwen results are not a
-  controlled comparison with Nexus's configured quantized local model, task
+  not establish nxa performance. In particular, their Qwen results are not a
+  controlled comparison with nxa's configured quantized local model, task
   selection, tool environment, or budget.
 - A full run is large (20,454 reported evaluations), and the published paper
   includes provider-price estimates for hosted models. Do not launch a full
@@ -121,24 +124,24 @@ fake provider would not be a valid live-agent evaluation.
   validity or reproducibility. Before use, pin the repository commit, task-set
   lock, harness images, evaluator, model identity, and configuration; verify
   licenses and task/oracle access requirements for the selected materials.
-- The benchmark's sandbox does not validate Nexus's container prototype as a
+- The benchmark's sandbox does not validate nxa's container prototype as a
   security boundary. Run untrusted tasks in a disposable, independently
   validated Linux VM/runner without credentials or valuable host mounts.
 
 **Recommendation:** add Harness-Bench to the candidate set for a later
 harness-level evaluation, not as a replacement for the current SWE-bench Lite
-pilot. First stabilize Nexus task-runner completion, trace capture, and resource
+pilot. First stabilize nxa task-runner completion, trace capture, and resource
 cleanup. Then assess the upstream integration contract and licenses before
 committing to even a small live-model pilot. No Harness-Bench tasks have been
-run by Nexus as of this snapshot.
+run by nxa as of this snapshot.
 
 ## Current project constraints
 
-- `nexus-headless` is a one-shot scripted/fake-wired runner (see
-  `crates/nexus-headless/src/main.rs` and `QUICKSTART.md`); it has no live model
+- `nxa-headless` is a one-shot scripted/fake-wired runner (see
+  `crates/nxa-headless/src/main.rs` and `QUICKSTART.md`); it has no live model
   session or approval loop. Do not feed its output to SWE-bench as an agent
   result.
-- `nexus-server` can bind sessions to configured live providers and exposes
+- `nxa-server` can bind sessions to configured live providers and exposes
   run/event/approval routes, but its own crate documentation labels the API
   unstable and test-only. This is a more automatable pilot seam than the TUI,
   not a stable benchmark integration. A small harness would still need to
@@ -159,7 +162,7 @@ run by Nexus as of this snapshot.
 
 ## Suggested bring-up and error accounting
 
-Before measuring Nexus, validate the evaluation system independently:
+Before measuring nxa, validate the evaluation system independently:
 
 1. Pin the benchmark dataset release/commit, evaluator version, agent commit,
    model identifier, prompt/configuration, task IDs, and resource limits. Keep
@@ -198,20 +201,20 @@ materially comparable.
 
 ## Token and cost budget for a pilot
 
-There is no defensible fixed token estimate for a Nexus SWE-bench task yet:
-Nexus has not been connected to the task loop, and usage depends on model,
+There is no defensible fixed token estimate for an nxa SWE-bench task yet:
+nxa has not been connected to the task loop, and usage depends on model,
 context/replay strategy, tool calls, retries, and task difficulty. Do not
 multiply a chat prompt's token count by 300 and treat it as an agent estimate.
 Agent runs repeatedly send context; input tokens can dominate, and published
 SWE-bench Verified research reports up to 30x variation between runs of the
 same task. That research uses a different agent stack and is evidence of
-variance, not a Nexus per-task forecast.
+variance, not an nxa per-task forecast.
 
 For scale only, one public Terminal-Bench 4.0 Harbor run reported 330 trials,
 5.68 billion total tokens (about 17.2 million/trial) and another reported
 21.56 billion total (about 65.3 million/trial). These are specific full-run
 model/configuration results, not SWE-bench Lite averages or a prediction for
-Nexus. They show why full benchmark runs should not be the first experiment.
+nxa. They show why full benchmark runs should not be the first experiment.
 
 Recommended no-surprise ramp:
 
@@ -248,7 +251,7 @@ Keep one row per attempt, including failures:
 | Field | Example / meaning |
 |---|---|
 | Task and dataset revision | Exact instance ID and pinned dataset commit/release |
-| Nexus/evaluator/model | Commit SHAs and immutable or dated model identifier |
+| nxa/evaluator/model | Commit SHAs and immutable or dated model identifier |
 | Outcome | solved / agent-failed / invalid-infrastructure, with evidence |
 | Usage | input, cached input, output, reasoning tokens; unknown if not exposed |
 | Cost and duration | Provider-reported cost and wall time |
@@ -323,11 +326,11 @@ this is not a leaderboard score:
 - The configured Ollama endpoint was reachable directly, but requests routed
   through the workstation HTTP proxy failed. Excluding the configured
   Tailscale-range endpoint from proxying fixed access. The model listed by the
-  endpoint matched the Nexus provider configuration.
-- Nexus requires its configured `OLLAMA_API_KEY` environment reference to be
+  endpoint matched the nxa provider configuration.
+- nxa requires its configured `OLLAMA_API_KEY` environment reference to be
   set even though the local Ollama endpoint did not require authentication. A
   process-only placeholder was used; no config or shell profile was changed.
-- A minimal live Nexus-server/Ollama request completed. A direct one-token
+- A minimal live nxa-server/Ollama request completed. A direct one-token
   endpoint sanity request reported 56 input + 1 output token; this is not the
   agent task's token usage.
 - The official gold-patch evaluation passed 1/1 in 24 seconds after pulling the
@@ -341,7 +344,7 @@ this is not a leaderboard score:
   infrastructure failures). Their amd64 task images ran under emulation and
   took 150 seconds and 36 seconds respectively. The task images are cached
   locally now; the task containers were stopped and removed by the evaluator.
-- Nexus was then run against the task in its opt-in container tool mode, with
+- nxa was then run against the task in its opt-in container tool mode, with
   the task workspace isolated from the main checkout and owner state isolated
   for cleanup. The run ended `limit-reached` after 15 tool calls and produced
   no repository diff. This is an agent failure, not an infrastructure failure.
@@ -355,7 +358,7 @@ this is not a leaderboard score:
   benchmark-specific, finite higher-turn profile and per-turn usage recording
   are prerequisites for a meaningful retry. Do not raise product defaults or
   classify the empty prediction as infra-invalid to manufacture a score.
-- The Nexus prototype workload image contains only BusyBox among common task
+- The nxa prototype workload image contains only BusyBox among common task
   tools; it has no `python`, `pytest`, `git`, `cargo`, `node`, or `npm`. It can
   provide bounded workspace file operations and shell basics, but it is not a
   representative SWE task image and cannot run typical project test suites.
@@ -363,13 +366,13 @@ this is not a leaderboard score:
   runtime/dependencies, not merely a Dockerized evaluator.
 - A task-specific adapter image now has a reproducible recipe at
   `tools/benchmarks/swebench-task-image.Dockerfile`. It uses the selected
-  official task image as its base and copies in statically linked Nexus
+  official task image as its base and copies in statically linked nxa
   worker/keeper binaries. The image was successfully built for the SymPy task
   and exercised in a live-model attempt on 2026-10-24. Container workload
   startup now preserves the task image's `PATH` and locale so image-provided
   interpreters such as Conda Python remain
   reachable; the adapter also replaces the inherited task-image healthcheck
-  with the keeper healthcheck required by Nexus. Creating a real Nexus
+  with the keeper healthcheck required by nxa. Creating a real nxa
   container session with this image now reaches `running/healthy`. The raw
   SymPy image's base Python did not expose `mpmath`, but its `testbed` Conda
   environment already contains Python 3.9 and `mpmath`; the adapter now puts
@@ -381,13 +384,13 @@ this is not a leaderboard score:
   resolved to `/workspace/sympy`, and `mpmath` resolved from the image's
   `testbed` environment. This validates the agent-side Python/test environment,
   not an agent-produced fix or SWE-bench score.
-- `nexus-server --benchmark-pilot` now opts into finite 500-turn, 4,096-tool,
+- `nxa-server --benchmark-pilot` now opts into finite 500-turn, 4,096-tool,
   24-hour limits and is rejected unless real container tools are selected. This
   matches the reported 500-iteration default in the OpenHands SDK while
-  keeping Nexus's wall-clock and tool-call ceilings explicit. It does not
+  keeping nxa's wall-clock and tool-call ceilings explicit. It does not
   change normal server limits or local execution defaults. The prior 24-turn
   cap applied to the failed attempt below; it has since been raised. The
-  one-task adapter at `tools/benchmarks/run_nexus_swe_task.py` reads the server
+  one-task adapter at `tools/benchmarks/run_nxa_swe_task.py` reads the server
   SSE stream, sums only `usage` events with `finality == "Final"`, refuses
   approvals, captures tracked and untracked patch files, and writes a prediction
   plus a per-run JSON record. Its wall-clock timeout is 24 hours plus a
@@ -413,7 +416,7 @@ this is not a leaderboard score:
   budget. It terminated after 12 final usage events and 21 tool calls at
   339.403 seconds with `Protocol: provider request failed`; usage was 401,143
   input and 10,895 output tokens. It produced no patch and was not sent to the
-  evaluator. The checkout remained clean and Nexus-owned containers were
+  evaluator. The checkout remained clean and nxa-owned containers were
   cleaned. The server log contained no more specific failure data; direct
   Ollama model/loaded-model health checks succeeded after the run, which does
   not establish the cause of the failed request. Record this as a provider-side
@@ -430,12 +433,12 @@ this is not a leaderboard score:
   of 256, which capped the pilot's configured 8,192 retained items. The official
   SWE-bench evaluator nevertheless marked `sympy__sympy-20590` **resolved**,
   with zero infrastructure failures, ambiguous failures, or evaluator errors.
-  The checkout retains the generated patch for inspection; Nexus-owned
+  The checkout retains the generated patch for inspection; nxa-owned
   containers were cleaned. The evaluator left its task image cached. Artifacts
   and report are under
   `/Volumes/Nayuki/Development/Rust/nexus-benchmark-work/pilot-sympy-qwen-retry-20261024/`;
   server diagnostics are in
-  `/private/var/folders/qp/1943jsm56652bhm60grnl74m0000gn/T/opencode/nexus-swebench-qwen-retry-server.log`.
+  `/private/var/folders/qp/1943jsm56652bhm60grnl74m0000gn/T/opencode/nxa-swebench-qwen-retry-server.log`.
 
 The subsequent runtime repair separates the 8,192-item request representation
 ceiling from the normal 256-item policy. Active context evicts oldest complete
@@ -472,7 +475,7 @@ runtime instance and is not persistent recovery storage.
 ### Post-repair SymPy reruns and official evaluation (2026-10-24)
 
 These attempts used the existing local Ollama service, not a paid cloud API.
-The Nexus selection ID `ollama-local/qwen3-27b` maps to the actual wire model
+The nxa selection ID `ollama-local/qwen3-27b` maps to the actual wire model
 `qwen3.8-27b-iq3m-92k:latest`; these are not two different evaluated models.
 Tools ran with `--features container --execution container --benchmark-pilot`,
 using the cached SymPy workload image and a dedicated task checkout. Container
@@ -485,7 +488,7 @@ isolation remains unvalidated; this result is not security validation.
    approvals for workspace tools in this task container. The runner gained
    streaming assistant-text logging and optional budget cancellation.
 2. Preflight found that the configured Ollama endpoint needed proxy bypass.
-   A first session request used the wire model name instead of the Nexus model
+   A first session request used the wire model name instead of the nxa model
    ID and returned HTTP 400, before any model run. Selecting `qwen3-27b` fixed
    session creation without changing the actual Ollama model.
 3. The budgeted run ended as `cancelled` after 1,213.954 seconds, 65 tool calls,
@@ -532,7 +535,7 @@ The fresh run's artifacts are under
 - `sympy__sympy-20590.result.json`: agent termination, usage, and budgets.
 - `sympy__sympy-20590.prediction.jsonl`: exact prediction scored by the harness.
 - `official-evaluation/dataset.json`: one-element task array for the loader.
-- `official-evaluation/report/ollama-local__qwen3-27b.nexus-qwen-sympy-20590-unbounded-20261024.json`:
+- `official-evaluation/report/ollama-local__qwen3-27b.nxa-qwen-sympy-20590-unbounded-20261024.json`:
   official aggregate result.
 
 The earlier budgeted attempt is preserved under the sibling directory
@@ -572,7 +575,7 @@ The task prompt also lacked an explicit validation stopping condition and did
 not identify the available test runner.
 
 As an offline environment-only check, a fresh independent clone at the task's
-base commit was mounted into the existing Nexus SymPy adapter image with network
+base commit was mounted into the existing nxa SymPy adapter image with network
 disabled. Python imported SymPy from `/workspace/sympy`, and the image's own
 `bin/test -C --verbose` runner executed a public core test module: 52 passed and
 2 expected failures in 18.50 seconds. This verifies that the container has a
@@ -699,15 +702,15 @@ digest:
 ```sh
 docker buildx build --load --platform linux/amd64 \
   --build-arg TASK_IMAGE='swebench/...@sha256:...' \
-  -t nexus-swebench-task:pilot \
+  -t nxa-swebench-task:pilot \
   -f tools/benchmarks/swebench-task-image.Dockerfile .
 ```
 
-Start `nexus-server` with `--features container`, explicit `--execution
+Start `nxa-server` with `--features container`, explicit `--execution
 container`, real tools, immutable gateway/workload image references, and
 `--benchmark-pilot`; put the 64-hex bearer token and configured local-provider
 credential in environment variables, not command arguments. Then run
-`tools/benchmarks/run_nexus_swe_task.py --task-json ROW.json --workspace
+`tools/benchmarks/run_nxa_swe_task.py --task-json ROW.json --workspace
 CHECKOUT --provider PROVIDER_ID --model MODEL_ID --output-dir RESULTS`. The
 server must remain loopback-only. `CHECKOUT` must be a standalone Git clone,
 not a `git worktree` or a clone using external object alternates: only the
@@ -726,14 +729,14 @@ Docker rejects that reference as missing even though the tagged image exists.
 
 Before starting the server, verify that the process launching it actually has
 both the bearer-token variable named by `--auth-token-env` (default
-`NEXUS_BENCH_SMOKE_TOKEN`) and the selected provider credential variable
+`NXA_BENCH_SMOKE_TOKEN`) and the selected provider credential variable
 referenced by `config.json`. On macOS, non-interactive zsh/agent shells do not
 necessarily source `.zshrc`; exporting a variable in a separate interactive
 terminal does not make it available here. Check presence without printing the
 value, for example:
 
 ```sh
-test -n "${NEXUS_BENCH_SMOKE_TOKEN:-}" && echo bearer-token-present
+test -n "${NXA_BENCH_SMOKE_TOKEN:-}" && echo bearer-token-present
 test -n "${OLLAMA_API_KEY:-}" && echo provider-credential-present
 ```
 
@@ -755,7 +758,7 @@ To classify a saved run independently of the agent's exit status, use the
 offline summary command (omit `--evaluation-report` if scoring was not run):
 
 ```sh
-python3 tools/benchmarks/run_nexus_swe_task.py summarize \
+python3 tools/benchmarks/run_nxa_swe_task.py summarize \
   --result RESULTS/INSTANCE.result.json \
   --evaluation-report RESULTS/official-report/REPORT.json
 python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'
@@ -1202,7 +1205,7 @@ framework's iteration may include several model calls, tool actions, or
 sub-agent steps. For scale, the OpenHands Software Agent SDK reports
 `max_iteration_per_run` defaulting to 500; the Claude Agent SDK exposes a
 configurable `maxTurns` option (its official example sets 3) rather than
-establishing a cross-product default. Nexus therefore uses 500 model turns as a
+establishing a cross-product default. nxa therefore uses 500 model turns as a
 generous benchmark-only ceiling, not as an equivalence claim. Its independent
 24-hour wall-clock, 4,096 tool-call, context-item, and per-tool limits remain
 active: "as unlimited as possible" is not literally unlimited, and no total
@@ -1214,8 +1217,8 @@ References: [OpenHands SDK issue documenting the 500-iteration default](https://
 Artifacts (temporary, outside the repository checkout) are under
 `/Volumes/Nayuki/Development/Rust/nexus-benchmark-work/`: the base-commit task
 checkout, empty prediction, and official gold/prediction reports. No
-benchmark-specific execution defaults were added to Nexus; daily execution
-remains local by default. The Nexus workload/gateway prototypes were removed
+benchmark-specific execution defaults were added to nxa; daily execution
+remains local by default. The nxa workload/gateway prototypes were removed
 after the run, and the benchmark task image remains cached in Docker for
 possible later use.
 
@@ -1230,6 +1233,6 @@ possible later use.
 - [Harness-Bench paper, arXiv:2605.27922v2](https://arxiv.org/abs/2605.27922v2): task construction, module-level scoring, model–harness comparisons, limits, and analysis.
 - [Harness-Bench project website](https://www.harness-bench.ai/): task taxonomy, methodology summary, and published leaderboard.
 - [Harness-Bench source repository](https://github.com/Qihoo360/harness-bench): runner, task catalog, evaluator, and operational documentation; pin a commit before any reproduction.
-- [Token-consumption study on SWE-bench Verified](https://arxiv.org/abs/2604.22750): agentic token usage, input-token dominance, model differences, and run-to-run variability; results are from OpenHands, not Nexus.
+- [Token-consumption study on SWE-bench Verified](https://arxiv.org/abs/2604.22750): agentic token usage, input-token dominance, model differences, and run-to-run variability; results are from OpenHands, not nxa.
 - [Public Terminal-Bench 4.0 Harbor run](https://hub.harborframework.com/jobs/3de0aee9-6de7-4d94-83c4-ac5e789fe757) and [second model run](https://hub.harborframework.com/jobs/a5758f1a-9ef2-4100-9893-34a99c99bd9c): observed tokens and cost for specific 330-trial runs.
 - Project context: [`tools/perf/README.md`](../../tools/perf/README.md), [`docs/design/05-performance.md`](../design/05-performance.md), and [`QUICKSTART.md`](../../QUICKSTART.md).

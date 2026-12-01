@@ -10,7 +10,7 @@ Measured, in this harness's own vocabulary:
 - observed-frame-ready: from spawn until the ANSI-filtered PTY output
   contains every required frame marker. Defaults are the M0-test TUI's
   fixed composer title ("composer (fixed)") and footer ("m0-test"); the
-  header ("nexus-tui") is reported as supporting evidence but is not
+  header ("nxa-tui") is reported as supporting evidence but is not
   required. This is observed frame output, not proof that input handling
   is live; use --probe-input for an observational sentinel-key check.
 - observed-key-in-output (optional): after observed-frame-ready, one
@@ -48,9 +48,9 @@ external cancellation observation. It is not the full P7 evidence set
 cold-cache claims).
 
 Usage:
-    python3 readiness.py target/release/nexus-tui --mode ready --runs 10
-    python3 readiness.py target/release/nexus-tui --mode idle --idle-window 2
-    python3 readiness.py target/release/nexus-tui --mode cancel
+    python3 readiness.py target/release/nxa-tui --mode ready --runs 10
+    python3 readiness.py target/release/nxa-tui --mode idle --idle-window 2
+    python3 readiness.py target/release/nxa-tui --mode cancel
     python3 readiness.py /path/to/binary -- --target-arg
 
 Without --json the JSON document goes to stdout and the human summary to
@@ -89,9 +89,9 @@ except ImportError:  # pragma: no cover - non-POSIX import still works
     fcntl = None
     termios = None
 
-SCHEMA = "nexus.perf.readiness/1"
+SCHEMA = "nxa.perf.readiness/1"
 DEFAULT_REQUIRED = ("composer (fixed)", "m0-test")
-DEFAULT_HEADER_MARKER = "nexus-tui"
+DEFAULT_HEADER_MARKER = "nxa-tui"
 COMMAND_PROBE_MARKER = "Enter/Tab insert"
 COMMAND_ESCAPE_SETTLE = 0.35
 DEFAULT_CANCEL_EVIDENCE = ("run cancelled", "status: cancelled")

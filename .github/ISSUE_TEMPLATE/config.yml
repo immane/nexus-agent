@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Documentation and project status
-    url: https://github.com/immane/nexus-agent/tree/main/docs
+    url: https://github.com/immane/nxa/tree/main/docs
     about: Check documented behavior, limitations, and development guidance.

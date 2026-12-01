@@ -2,7 +2,7 @@
 """Linux isolated-instance sched_wakeup experiment, Python 3 stdlib only.
 
 Run as root on a dedicated test VM, with a dedicated unprivileged account:
-  python3 tools/perf/tracefs_wakeup.py --user nexus-test --binary /absolute/path/nexus-tui --runs 3
+  python3 tools/perf/tracefs_wakeup.py --user nxa-test --binary /absolute/path/nxa-tui --runs 3
 
 The executable and account must be trusted test fixtures: changing HOME and cwd
 is not a filesystem or network sandbox. No target arguments are accepted.
@@ -161,7 +161,7 @@ def sample(instance, binary, account, seconds, timeout):
     master = slave = None
     home = None
     try:
-        home = tempfile.mkdtemp(prefix='nexus-wakeup-')
+        home = tempfile.mkdtemp(prefix='nxa-wakeup-')
         os.chown(home, account.pw_uid, account.pw_gid)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
@@ -275,12 +275,12 @@ def main(argv=None):
     binary = os.path.realpath(args.binary)
     if not os.path.isabs(args.binary) or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         parser.error('binary must be an absolute executable file')
-    instance = ROOT / 'instances' / ('nexus-wakeup-' + secrets.token_hex(12))
+    instance = ROOT / 'instances' / ('nxa-wakeup-' + secrets.token_hex(12))
     with open(binary, 'rb') as executable:
         digest = hashlib.sha256()
         for block in iter(lambda: executable.read(1024 * 1024), b''):
             digest.update(block)
-    report = {'schema': 'nexus.tracefs-wakeup/1', 'instance': str(instance), 'user': args.user,
+    report = {'schema': 'nxa.tracefs-wakeup/1', 'instance': str(instance), 'user': args.user,
               'uid': account.pw_uid, 'gid': account.pw_gid, 'binary': binary,
               'binary_sha256': digest.hexdigest(), 'frame_marker': 'composer (fixed)',
               'platform': platform.uname()._asdict(), 'samples': [],

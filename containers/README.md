@@ -16,8 +16,8 @@ An opt-in check uses a cached immutable gateway image without pulling/building
 or sending public traffic:
 
 ```sh
-NEXUS_TEST_GATEWAY_IMAGE=sha256:<cached-gateway-image-id> \
-  cargo nextest run -p nexus-container offline_gateway_and_shared_namespace \
+NXA_TEST_GATEWAY_IMAGE=sha256:<cached-gateway-image-id> \
+  cargo nextest run -p nxa-container offline_gateway_and_shared_namespace \
   --run-ignored all --locked --offline
 ```
 
@@ -133,7 +133,7 @@ repository root (default inputs are digest-pinned and arm64-only):
 ```sh
 docker buildx build --platform linux/arm64 --load \
   -f containers/workload/Dockerfile \
-  -t nexus-workload-prototype:dev .
+  -t nxa-workload-prototype:dev .
 ```
 
 Building or smoke-testing this image does not approve it for secure agent

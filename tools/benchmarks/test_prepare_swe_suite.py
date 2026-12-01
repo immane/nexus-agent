@@ -48,7 +48,7 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(list(profiles["tasks"]), self.ids)
         self.assertEqual(prepare.image_names(self.ids[0]), (
             "swebench/sweb.eval.x86_64.pallets_1776_flask-4992:latest",
-            "nexus-swebench-pallets__flask-4992:diagnostics-v1"))
+            "nxa-swebench-pallets__flask-4992:diagnostics-v1"))
 
     def test_verified_hard_suite_is_pinned_and_ordered(self):
         suite = prepare.load_suite(prepare.HERE / "swe_suite_verified_hard.json")

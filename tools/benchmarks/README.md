@@ -1,8 +1,8 @@
 # Local SWE-bench runner
 
-Run from the Nexus repository root. Python 3 (standard library), Git, Cargo,
+Run from the nxa repository root. Python 3 (standard library), Git, Cargo,
 Docker Desktop/Engine and the cached task adapter images are required. The
-default configuration is `~/.config/nexus-agent/config.json`. This is a local
+default configuration is `~/.config/nxa/config.json`. This is a local
 model pilot, not a cloud benchmark launcher or a validated security boundary.
 
 ```sh
@@ -61,7 +61,7 @@ metadata paths, not repositories or arbitrary model artifacts.
 | Read paging experiment | `--read-page-bytes N` (integer 4..16384); omitted (`None`) leaves the task prompt unchanged |
 
 For an opt-in first-stage ingestion experiment, pass `--read-page-bytes 4096`
-to `swebench.py run` or directly to `run_nexus_swe_task.py`. This appends generic
+to `swebench.py run` or directly to `run_nxa_swe_task.py`. This appends generic
 prompt guidance to use existing `host_read` byte `limit`/`offset` paging, follow
 `next_offset` only as needed, narrow searches, and inspect bounded command output
 without masking exit status. It adds no task-specific hints and changes no global
@@ -183,7 +183,7 @@ a hung test; silence alone never triggers automatic cancellation or retry.
 ## Live context-endurance regression
 
 This opt-in check uses the provider and stored credential from the default
-`~/.config/nexus-agent/config.json`. It is not part of the offline suite and
+`~/.config/nxa/config.json`. It is not part of the offline suite and
 makes real model requests, so run it deliberately. It starts a real server with
 a temporary project and session store, asks the model to run a batch of large
 archived commands, verifies that the saved session exceeds the local 1 MiB
@@ -191,7 +191,7 @@ context budget and still completes, restarts the server, and continues the same
 restored session.
 
 ```sh
-cargo build --release --locked -p nexus-server --features nexus-server/container --bins
+cargo build --release --locked -p nxa-server --features nxa-server/container --bins
 python3 tools/benchmarks/live_context_endurance.py
 ```
 
@@ -257,7 +257,7 @@ An empty patch, missing terminal result or evaluator failure is not a solved tas
 See [the existing evaluation procedure and evidence](../../docs/research/agent-benchmarks.md).
 
 ```sh
-python3 tools/benchmarks/run_nexus_swe_task.py summarize \
+python3 tools/benchmarks/run_nxa_swe_task.py summarize \
   --result RUN/artifacts/sympy__sympy-20590.result.json \
   --evaluation-report OFFICIAL_REPORT.json
 python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'
@@ -288,7 +288,7 @@ python3 tools/benchmarks/swe_suite.py list
 # Fetch the pinned canonical metadata. Gold/tests remain outside task mounts.
 python3 tools/benchmarks/prepare_swe_suite.py
 
-# Explicitly pull official amd64 images and build Nexus adapters.
+# Explicitly pull official amd64 images and build nxa adapters.
 python3 tools/benchmarks/prepare_swe_suite.py --images
 
 # After worker source changes, explicitly rebuild recorded adapters, verifying

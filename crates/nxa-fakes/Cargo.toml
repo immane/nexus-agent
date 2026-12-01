@@ -1,0 +1,8 @@
+[package]
+name = "nxa-fakes"
+version = "0.4.0-beta.1"
+edition = "2024"
+
+[dependencies]
+# Shared deterministic test doubles over the P2 synchronous ports. Std only.
+nxa-core = { path = "../nxa-core" }

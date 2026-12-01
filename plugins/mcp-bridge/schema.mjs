@@ -43,9 +43,9 @@ function property(key) {
 }
 
 // The host uses a closed keyword subset. Never discard an unsupported assertion.
-function nexusSchema(input, depth = 0) {
+function nxaSchema(input, depth = 0) {
   insist(depth <= 6 && object(input) && typeof input.type === 'string' &&
-    Object.hasOwn(keywords, input.type), 'Schema needs an explicit Nexus-compatible inputSchema.');
+    Object.hasOwn(keywords, input.type), 'Schema needs an explicit nxa-compatible inputSchema.');
   const projected = { type: input.type };
   for (const [key, value] of Object.entries(input)) {
     if (key === 'type' || annotations.has(key)) continue;
@@ -53,9 +53,9 @@ function nexusSchema(input, depth = 0) {
     if (key === 'properties') {
       insist(object(value), 'Schema properties must be an object.');
       projected.properties = Object.fromEntries(Object.entries(value)
-        .map(([name, schema]) => [property(name), nexusSchema(schema, depth + 1)]));
+        .map(([name, schema]) => [property(name), nxaSchema(schema, depth + 1)]));
     } else if (key === 'items') {
-      projected.items = nexusSchema(value, depth + 1);
+      projected.items = nxaSchema(value, depth + 1);
     } else if (key === 'required') {
       insist(Array.isArray(value), 'Schema required must be a list.');
       projected.required = value.map(property);
@@ -67,7 +67,7 @@ function nexusSchema(input, depth = 0) {
       projected[key] = value;
     }
   }
-  if (input.type === 'array') insist(projected.items, 'Nexus requires typed array items.');
+  if (input.type === 'array') insist(projected.items, 'nxa requires typed array items.');
   return projected;
 }
 
@@ -93,23 +93,23 @@ export function prepareSchema(remote, selection) {
   let input;
   if (manual) {
     insist(object(selection.example), 'A manual inputSchema requires an example for preflight.');
-    input = nexusSchema(selection.inputSchema);
+    input = nxaSchema(selection.inputSchema);
   } else {
     const { properties = {}, required = [], ...root } = remote;
     // Validate fixed fields, then project only the fields that callers supply.
     for (const [key, value] of Object.entries(fixed)) {
-      insist(Object.hasOwn(properties, key) && validator(nexusSchema(properties[key]))(value),
+      insist(Object.hasOwn(properties, key) && validator(nxaSchema(properties[key]))(value),
         `Fixed parameter "${key}" does not match the server schema.`);
     }
     const available = Object.fromEntries(Object.entries(properties).filter(([key]) => !Object.hasOwn(fixed, key)));
-    input = nexusSchema({ ...root, properties: available, required: required.filter(key => !Object.hasOwn(fixed, key)) });
+    input = nxaSchema({ ...root, properties: available, required: required.filter(key => !Object.hasOwn(fixed, key)) });
     for (const bound of ['minProperties', 'maxProperties']) {
       if (input[bound] === undefined) continue;
       insist(bound !== 'maxProperties' || input[bound] >= Object.keys(fixed).length, 'Too many fixed parameters.');
       input[bound] = Math.max(0, input[bound] - Object.keys(fixed).length);
     }
   }
-  insist(input.type === 'object', 'Nexus requires an object input schema.');
+  insist(input.type === 'object', 'nxa requires an object input schema.');
   input.additionalProperties = false;
   const props = Object.keys(input.properties ?? {});
   fields(rename, props);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for config.sh; requires nexus-server on PATH."""
+"""Regression tests for config.sh; requires nxa-server on PATH."""
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
@@ -19,7 +19,7 @@ class ConfigScriptTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "config.json"
-        self.env = dict(os.environ, NEXUS_CONFIG=str(self.path))
+        self.env = dict(os.environ, NXA_CONFIG=str(self.path))
         self.env.pop("API_KEY", None)
 
     def run_tool(self, kind, answers):
@@ -98,7 +98,7 @@ class ConfigScriptTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append((self.path, self.headers.get("Authorization"), self.headers.get("User-Agent")))
-                if self.headers.get("User-Agent") != "nexus-agent-config/0.2":
+                if self.headers.get("User-Agent") != "nxa-config/0.2":
                     self.send_error(403)
                     return
                 body = b'{"data":[{"id":"remote-model"}]}'
@@ -120,7 +120,7 @@ class ConfigScriptTests(unittest.TestCase):
         answers = f"p\nProvider\ndirect\nchat_completions\n{endpoint}\nenv\nAPI_KEY\n1\n\n"
         result = self.run_tool("provider", answers)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(requests, [("/v1/models", "Bearer test-token", "nexus-agent-config/0.2")])
+        self.assertEqual(requests, [("/v1/models", "Bearer test-token", "nxa-config/0.2")])
         self.assertEqual(json.loads(self.path.read_text())["providers"][0]["default_model"], "remote-model")
         result = self.run_tool("model", "m\n1\nlocal-model\n\n\n")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -157,7 +157,7 @@ class ConfigScriptTests(unittest.TestCase):
             process.wait(timeout=10)
             self.assertEqual(process.returncode, 0, output.decode(errors="replace"))
             self.assertNotIn(b"private-test-key", output)
-            secrets = Path(self.directory.name) / "nexus-agent" / "credentials.json"
+            secrets = Path(self.directory.name) / "nxa" / "credentials.json"
             self.assertEqual(json.loads(secrets.read_text()), {"p": "private-test-key"})
             self.assertEqual(secrets.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("private-test-key", self.path.read_text())
@@ -204,7 +204,7 @@ class ConfigScriptTests(unittest.TestCase):
     def test_menu_deletion_retains_shared_stored_credential(self):
         self.create_provider()
         self.env["XDG_CONFIG_HOME"] = self.directory.name
-        secrets = Path(self.directory.name) / "nexus-agent" / "credentials.json"
+        secrets = Path(self.directory.name) / "nxa" / "credentials.json"
         secrets.parent.mkdir()
         secrets.write_text('{"shared":"private-test-key"}')
         config = json.loads(self.path.read_text())
@@ -283,7 +283,7 @@ urllib.request.build_opener = lambda *args: Opener()
     def test_delete_credential_requires_separate_confirmation(self):
         self.create_provider()
         self.env["XDG_CONFIG_HOME"] = self.directory.name
-        secrets = Path(self.directory.name) / "nexus-agent" / "credentials.json"
+        secrets = Path(self.directory.name) / "nxa" / "credentials.json"
         secrets.parent.mkdir()
         secrets.write_text('{"p":"private-test-key","other":"other-key"}')
         config = json.loads(self.path.read_text())

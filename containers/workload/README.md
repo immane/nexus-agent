@@ -1,7 +1,7 @@
 # Workload image prototype
 
 `Dockerfile` builds the two fixed container executables: `container-worker` for
-the bounded file protocol and `nexus-keeper` as the idle container entrypoint.
+the bounded file protocol and `nxa-keeper` as the idle container entrypoint.
 The current host requires worker protocol version 2 with mandatory tool budgets.
 Rebuild workload and benchmark adapter images from the current sources; see
 [protocol compatibility](../README.md#worker-protocol-compatibility).
@@ -18,7 +18,7 @@ Build arguments can override the defaults and must remain digest-pinned and
 reviewed. The root `.dockerignore` excludes build outputs and common local
 secret files from the build context.
 
-The keeper healthcheck verifies that the expected `nexus-keeper run` process is
+The keeper healthcheck verifies that the expected `nxa-keeper run` process is
 still a direct child of the container init process (the workload uses Docker's
 init shim to forward stop signals and reap the keeper). The workload lifecycle also
 checks the exact container ID, ownership label, running state, and Docker health
@@ -26,7 +26,7 @@ status before constructing its file/exec adapters. This is a process-liveness
 gate only; it does not validate network isolation, worker correctness, or
 security of an image that has not been reviewed and pinned.
 
-The lifecycle explicitly passes `--entrypoint /usr/local/bin/nexus-keeper`
+The lifecycle explicitly passes `--entrypoint /usr/local/bin/nxa-keeper`
 and the `run` argument; overriding the image entrypoint without that argument
 makes the keeper exit with status 2. Both local `sha256:<image-id>` references
 and `repository@sha256:<digest>` references use the gateway's immutable-image
@@ -55,10 +55,10 @@ lifecycle smoke check passed with the resolver mount; other host sharing
 configurations and network isolation remain unvalidated.
 
 The internal owner caps active plus quarantined environments at two. A durable,
-owner-only metadata record is written under `XDG_STATE_HOME/nexus-agent/container`
-(fallback: `~/.local/state/nexus-agent/container`) before workload creation. It
+owner-only metadata record is written under `XDG_STATE_HOME/nxa/container`
+(fallback: `~/.local/state/nxa/container`) before workload creation. It
 contains only generated names/IDs and trusted Docker/resolver paths. A process
-lock prevents another Nexus process from taking ownership; a stale lock or
+lock prevents another nxa process from taking ownership; a stale lock or
 leftover record fails closed and is never automatically removed. Operator-facing
 inspection and targeted restart reconciliation are not implemented.
 

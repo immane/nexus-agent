@@ -20,7 +20,7 @@ function execute([bin, ...args], input) {
 }
 
 test('discover, preflight and invoke only hand-selected tools across two stdio connections', t => {
-  const root = mkdtempSync(join(tmpdir(), 'nexus-mcp-'));
+  const root = mkdtempSync(join(tmpdir(), 'nxa-mcp-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'setup.json');
   const changed = join(root, 'changed');
@@ -81,7 +81,7 @@ test('discover, preflight and invoke only hand-selected tools across two stdio c
 });
 
 test('an unreadable required dependency prevents even starting the MCP service', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'nexus-mcp-dependencies-'));
+  const root = mkdtempSync(join(tmpdir(), 'nxa-mcp-dependencies-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dependency = join(root, 'missing-library');
   const started = join(root, 'started');
@@ -117,7 +117,7 @@ test('SDK forwards the caller temporary directory to the stdio service', async (
 });
 
 test('session mode reuses one MCP process across selected tools, but not between sessions', t => {
-  const root = mkdtempSync(join(tmpdir(), 'nexus-mcp-session-'));
+  const root = mkdtempSync(join(tmpdir(), 'nxa-mcp-session-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'setup.json');
   const selection = {
@@ -184,7 +184,7 @@ test('session mode reuses one MCP process across selected tools, but not between
 });
 
 test('custom MCP plugin IDs are validated before starting a service', t => {
-  const root = mkdtempSync(join(tmpdir(), 'nexus-mcp-id-'));
+  const root = mkdtempSync(join(tmpdir(), 'nxa-mcp-id-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'setup.json');
   const gen = [node, generator, 'mcp-bridge', config];

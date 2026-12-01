@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Describe the user problem first. Nexus Agent is still test-only; proposals should respect its runtime, policy, and resource-limit boundaries.
+        Describe the user problem first. nxa is still test-only; proposals should respect its runtime, policy, and resource-limit boundaries.
   - type: textarea
     id: problem
     attributes:

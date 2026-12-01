@@ -107,7 +107,7 @@ class PurgeTests(unittest.TestCase):
 
 class SampleOutcomeTests(unittest.TestCase):
     def test_launch_error_is_a_sample_not_an_exception(self):
-        samples = startup.run_batch(["/nonexistent/nexus-perf-target"], 2, timeout=5)
+        samples = startup.run_batch(["/nonexistent/nxa-perf-target"], 2, timeout=5)
         self.assertEqual(len(samples), 2)
         for sample in samples:
             self.assertEqual(sample["outcome"], "launch_error")
@@ -256,14 +256,14 @@ class ProcessGroupCleanupTests(unittest.TestCase):
 
 class Sha256Tests(unittest.TestCase):
     def test_sha256_matches_hashlib_and_skips_large_files(self):
-        payload = b"nexus perf provenance"
+        payload = b"nxa perf provenance"
         with tempfile.NamedTemporaryFile(delete=False) as fh:
             fh.write(payload)
             path = fh.name
         try:
             self.assertEqual(startup._sha256_file(path), hashlib.sha256(payload).hexdigest())
             self.assertTrue(startup._sha256_file(path, limit_bytes=1).startswith("skipped"))
-            missing = os.path.join(tempfile.gettempdir(), "nexus-perf-missing")
+            missing = os.path.join(tempfile.gettempdir(), "nxa-perf-missing")
             self.assertEqual(startup._sha256_file(missing), "unknown")
         finally:
             os.unlink(path)
@@ -314,7 +314,7 @@ class CliJsonTests(unittest.TestCase):
                 text = fh.read()
             self.assertNotIn("NaN", text)
             record = json.loads(text)
-            self.assertEqual(record["schema"], "nexus.perf.startup/1")
+            self.assertEqual(record["schema"], "nxa.perf.startup/1")
             self.assertEqual(record["methodology"]["build_profile"], "test/smoke")
             self.assertEqual(record["methodology"]["runs_per_mode"], 2)
             self.assertEqual(len(record["modes"]), 1)
@@ -370,7 +370,7 @@ class CliJsonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "perf.json")
             proc = self._run_cli(
-                "/nonexistent/nexus-perf-target", "-n", "1", "--json", out,
+                "/nonexistent/nxa-perf-target", "-n", "1", "--json", out,
             )
             self.assertEqual(proc.returncode, 1, proc.stderr)
             with open(out, encoding="utf-8") as fh:
@@ -381,7 +381,7 @@ class CliJsonTests(unittest.TestCase):
             self.assertEqual(entry["samples"][0]["outcome"], "launch_error")
 
     def test_cli_rejects_zero_timeout(self):
-        proc = self._run_cli("/nonexistent/nexus-perf-target", "--timeout", "0")
+        proc = self._run_cli("/nonexistent/nxa-perf-target", "--timeout", "0")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("positive finite", proc.stderr)
 

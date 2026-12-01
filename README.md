@@ -1,16 +1,27 @@
-# Nexus Agent
+<p align="center" role="img" aria-label="nxa">
+  <samp>
+    🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;████████&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;████████&nbsp;&nbsp;<br />
+    &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
+    &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;████████<br />
+    &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
+    🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;████████
+  </samp>
+</p>
 
-**Fast to start. Small on disk. A lean Rust coding agent with real tools.**
+<h3 align="center">Native execution automation.</h3>
+<p align="center">Small by design.</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Stage: Alpha](https://img.shields.io/badge/Stage-0.3.1--alpha-orange.svg)](docs/tasks/08-architecture-migration.md)
-[![CI](https://github.com/immane/nexus-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/immane/nexus-agent/actions/workflows/ci.yml)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.0--beta.1-orange.svg" alt="Stage: Beta" /></a>
+  <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+</p>
 
 One Rust runtime powers a native terminal, an Apple Silicon desktop app, and an
 embedded Web client. Stream model responses, work in local projects, and pick up
 saved conversations without adding a separate frontend build.
 
-[Download](https://github.com/immane/nexus-agent/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
+[Download](https://github.com/immane/nxa/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
 Optional standalone command tools for Git review, project checks, documentation
 fetch, multi-language code navigation, and an MCP bridge live in
@@ -19,12 +30,12 @@ fetch, multi-language code navigation, and an MCP bridge live in
 ## See it in action
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Nexus Agent terminal demo" width="800" /><br />
+  <img src="docs/images/demo.gif" alt="nxa terminal demo" width="800" /><br />
   <strong>Terminal</strong> — A keyboard-first workspace for coding and reviewing changes.
 </p>
 
 <p align="center">
-  <img src="docs/images/web.jpg" alt="Nexus Agent embedded web client" width="800" /><br />
+  <img src="docs/images/web.jpg" alt="nxa embedded web client" width="800" /><br />
   <strong>Web &amp; macOS</strong> — A visual workspace for projects, conversations, and settings.
 </p>
 
@@ -33,11 +44,11 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Latest macOS arm64 preview build | **1.32 MiB** DMG · **1.75 MiB** App ZIP · **4.44 MiB** installed |
+| Local macOS arm64 build (0.4.0-beta.1) | **1.30 MiB** DMG · **4.41 MiB** installed app bundle |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
-The macOS first-execution security scan is reported separately. Package sizes
-are from the [latest macOS preview release](https://github.com/immane/nexus-agent/releases/tag/v0.3.1-alpha).
+The macOS first-execution security scan is reported separately. The DMG and
+app bundle sizes were measured from a local beta build, not a published release.
 [Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
 
 ## What you can do
@@ -67,12 +78,13 @@ are from the [latest macOS preview release](https://github.com/immane/nexus-agen
 
 ## Get started
 
-- **macOS desktop:** download the Apple Silicon DMG and drag Nexus Agent to
+- **macOS desktop:** download the Apple Silicon DMG and drag nxa to
   Applications. The app opens a built-in WebKit workspace using its local server.
 - **Terminal:** build from source using the [Quickstart](QUICKSTART.md), or
-  install a native CLI archive from a release that provides your platform. The
-  current preview ships a macOS build only.
-- **Browser:** run `nexus-server` and open `http://127.0.0.1:8471/`. Real project
+  install a native CLI archive and run `nxa` (`nxa --help` lists commands).
+  Use `nxa config` to set up a provider and model. The current preview ships
+  a macOS build only.
+- **Browser:** run `nxa server` and open `http://127.0.0.1:8471/`. Real project
   tools require explicit server configuration. See [Web setup](docs/design/14-web-client.md).
 
 ## Architecture
@@ -86,11 +98,11 @@ flowchart TB
     Frontend["Rust TUI / headless / HTTP frontend"]
     Core["Domain core<br/>Types, transitions, contracts"]
     Runtime["Agent runtime<br/>Policy, lifecycle, cancellation"]
-    Context["Context engine: nexus-context<br/>Estimation, safe reduction, memory projection"]
+    Context["Context engine: nxa-context<br/>Estimation, safe reduction, memory projection"]
     Provider["Provider adapters<br/>Protocol and direct/relay routing"]
     Tools["Tool execution adapters"]
     Container["Container environment crate<br/>Gateway, worker, lifecycle"]
-    Store["nexus-session<br/>TUI default; server opt-in"]
+    Store["nxa-session<br/>TUI default; server opt-in"]
     Builtin["Built-in Rust coding tools"]
     Bridge["Command plugin adapter<br/>Manifest + sandboxed runtime"]
     Plugins["User-installed local commands<br/>checks, LSP, MCP bridge"]
@@ -231,8 +243,8 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.3.1-alpha.** The scoped M0–M4 gates are complete for their recorded reference
-environments. Beta and production/security readiness are not claimed.
+**0.4.0-beta.1.** The scoped M0–M4 gates are complete for their recorded reference
+environments. Production and security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
 ### Vision

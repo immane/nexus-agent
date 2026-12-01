@@ -1,5 +1,9 @@
 # Medium Task Benchmark Review
 
+> Historical review: written before the project was renamed to nxa.
+> Measurements and preserved external artifact names may retain their
+> original spelling.
+
 **Date:** 2026-11-09
 
 **Code baseline:** `7c54a917694ad70ff01cbcab5edc6869f0922d03`, version `0.2.5-alpha`, plus the working-tree benchmark files present during the run.
@@ -80,13 +84,13 @@ There is no guarantee that 4,096 calls with arbitrary valid content fit the
 bounded store. No Linux filesystem measurements or power-loss qualification were
 performed in this follow-up.
 The opt-in measurement is `directory_store_full_runtime_scaling` in
-`crates/nexus-runtime/tests/directory_store_measurement.rs`.
+`crates/nxa-runtime/tests/directory_store_measurement.rs`.
 
 Local follow-up validation (sequential Cargo invocations, locked/offline):
-`cargo test -p nexus-session -p nexus-runtime --locked --offline` passed 41
+`cargo test -p nxa-session -p nxa-runtime --locked --offline` passed 41
 session and 388 runtime tests; three existing/default ignored tests were skipped.
 The directory-store measurement was run separately with `--ignored --nocapture`.
-`cargo clippy -p nexus-session -p nexus-runtime --all-targets --locked --offline
+`cargo clippy -p nxa-session -p nxa-runtime --all-targets --locked --offline
 -- -D warnings`, `cargo fmt --all --check` and `git diff --check` also passed.
 Other packages and the complete optional/ignored suite were not rerun for this
 session-store follow-up.
@@ -147,10 +151,10 @@ The run log is preserved at
 [`astropy__astropy-13033.run.log`](../../../nexus-benchmark-work/verified-medium30-v1/pool-20261109/astropy__astropy-13033.run.log).
 
 The cap is explicit in
-[`crates/nexus-core/src/store.rs`](../../crates/nexus-core/src/store.rs#L31):
+[`crates/nxa-core/src/store.rs`](../../crates/nxa-core/src/store.rs#L31):
 `MAX_INTENT_RECORDS` and `MAX_OUTCOME_RECORDS` are both **256**. The store
 rejects further intent/outcome records in
-[`crates/nexus-session/src/lib.rs`](../../crates/nexus-session/src/lib.rs#L943).
+[`crates/nxa-session/src/lib.rs`](../../crates/nxa-session/src/lib.rs#L943).
 A tool call records both an intent and an outcome, so a single persistent
 session stops at about 256 calls even though the benchmark and runtime budgets
 allow 4,096.
@@ -382,5 +386,5 @@ authorization and should be recorded as an environment change.
 - [astropy-7671 run log](../../../nexus-benchmark-work/verified-medium30-v1/pool-20261109/astropy__astropy-7671.run.log)
 - [pylint-6386 run log](../../../nexus-benchmark-work/verified-medium30-v1/pool-20261109/pylint-dev__pylint-6386.run.log)
 - [pylint-4661 evaluation log](../../../nexus-benchmark-work/verified-medium30-v1/pool-20261109/pylint-dev__pylint-4661.eval.log)
-- [Store record bounds](../../crates/nexus-core/src/store.rs#L31)
+- [Store record bounds](../../crates/nxa-core/src/store.rs#L31)
 - [Preflight timeout](../../tools/benchmarks/swebench.py#L281)

@@ -1,0 +1,24 @@
+[package]
+name = "nxa-headless"
+version = "0.4.0-beta.1"
+edition = "2024"
+autobins = false
+
+[[bin]]
+name = "nxa-headless"
+path = "src/main.rs"
+
+[dependencies]
+# Domain types, ids, outcomes (path dep, no new capability).
+nxa-core = { path = "../nxa-core" }
+# Single-run execution loop + policy boundary (path dep, no new capability).
+nxa-runtime = { path = "../nxa-runtime" }
+# Deterministic scripted provider/tools; the only model/tool wiring in M0.
+nxa-fakes = { path = "../nxa-fakes" }
+# Typed user configuration, used ONLY to resolve custom `--mode` ids to
+# their tool policy. Built-in `plan`/`build` never touch the filesystem.
+nxa-config = { path = "../nxa-config" }
+# Minimal async features (same set as nxa-runtime): `rt` drives the loop,
+# `time` bounds the consume wait, `sync` is pulled in for channel types,
+# `macros` supplies `select!` for the two-channel consumer. No net/io/fs.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }

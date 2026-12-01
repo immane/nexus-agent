@@ -1,17 +1,21 @@
 #!/bin/sh
 set -eu
 
-cat <<'EOF'
-█▄ █ █▀▀ ▀▄▀ █ █ █▀▀   ▄▀█ █▀▀ █▀▀ █▄ █ ▀█▀
-█ ▀█ ██▄ █ █ █▄█ ▄▄█ ▄ █▀█ █▄█ ██▄ █ ▀█  █
-
-EOF
+if [ -t 1 ]; then
+    printf '\033[38;2;57;255;136m%s\033[0m%s\n' \
+        '██    ' '    ████████     ██      ██   ████████' \
+        '  ██  ' '    ██      ██     ██  ██           ██' \
+        '    ██' '    ██      ██       ██       ████████' \
+        '  ██  ' '    ██      ██     ██  ██     ██    ██' \
+        '██    ' '    ██      ██   ██      ██   ████████'
+    printf '\n'
+fi
 
 usage() {
     cat <<'EOF'
-Usage: nexus-config [provider|model]
+Usage: nxa config [provider|model]
 
-Interactively create or update a provider or model in the Nexus user config.
+Interactively create or update a provider or model in the nxa user config.
 Credentials can be stored privately or referenced by environment-variable name.
 EOF
 }
@@ -25,13 +29,20 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != provider ] && [ "$1" != model
     exit 2
 fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
-case "$0" in
-    */*) script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-         if [ -x "$script_dir/nexus-server" ]; then PATH="$script_dir:$PATH"; export PATH; fi ;;
+case "${0##*/}" in
+    nxa-config)
+        script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+        validator="$script_dir/nxa-server"
+        if [ ! -f "$validator" ] || [ ! -x "$validator" ]; then
+            printf '%s\n' 'nxa config: bundled validator is missing or not executable; reinstall nxa.' >&2
+            exit 1
+        fi ;;
+    *)
+        validator=$(command -v nxa-server) ||
+            { echo "nxa-server is required on PATH for config validation" >&2; exit 1; } ;;
 esac
-command -v nexus-server >/dev/null 2>&1 || { echo "nexus-server is required on PATH for config validation" >&2; exit 1; }
 
-exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nexus-config", "exec"))' "${1-menu}" 3<<'PY'
+exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nxa-config", "exec"))' "${1-menu}" "$validator" 3<<'PY'
 import json
 import getpass
 import os
@@ -44,19 +55,19 @@ import urllib.request
 from pathlib import Path
 
 kind = sys.argv[1]
-path = os.environ.get("NEXUS_CONFIG")
+path = os.environ.get("NXA_CONFIG")
 if not path:
     base = os.environ.get("XDG_CONFIG_HOME")
     if not base:
         home = os.environ.get("HOME")
         if not home:
-            print("nexus-config: HOME or XDG_CONFIG_HOME is required", file=sys.stderr)
+            print("nxa-config: HOME or XDG_CONFIG_HOME is required", file=sys.stderr)
             sys.exit(1)
         base = str(Path(home) / ".config")
-    path = str(Path(base) / "nexus-agent" / "config.json")
+    path = str(Path(base) / "nxa" / "config.json")
 target = Path(path)
 credentials_base = os.environ.get("XDG_CONFIG_HOME") or (str(Path(os.environ["HOME"]) / ".config") if os.environ.get("HOME") else None)
-credentials_path = Path(credentials_base) / "nexus-agent" / "credentials.json" if credentials_base else None
+credentials_path = Path(credentials_base) / "nxa" / "credentials.json" if credentials_base else None
 pending_secret = None
 previous_credentials = None
 secret_action = None
@@ -97,10 +108,10 @@ def optional_uint(label, old=None):
     return int(raw)
 
 def validate(path):
-    result = subprocess.run(["nexus-server", "--config", str(path), "--check-config"],
+    result = subprocess.run([sys.argv[2], "--config", str(path), "--check-config"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if result.returncode:
-        raise ValueError("Nexus rejected the configuration: " + result.stderr.strip())
+        raise ValueError("nxa rejected the configuration: " + result.stderr.strip())
 
 def table(headers, rows):
     def cell(value):
@@ -143,7 +154,7 @@ def choose_default_model(provider, models, previous, token):
                else endpoint.rstrip("/") + path)
         headers = ({} if is_go else {"x-api-key": token, "anthropic-version": "2023-06-01"}
                    if protocol == "anthropic_messages" else {"Authorization": "Bearer " + token})
-        headers["User-Agent"] = "nexus-agent-config/0.2"
+        headers["User-Agent"] = "nxa-config/0.2"
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
@@ -400,7 +411,7 @@ try:
     data = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
     if len(data.encode("utf-8")) > 65536: raise ValueError("result exceeds the 65536-byte config limit")
     if not target.parent.is_dir(): raise ValueError(f"config directory does not exist: {target.parent} (create it first)")
-    fd, temporary = tempfile.mkstemp(prefix=".nexus-config-", dir=target.parent)
+    fd, temporary = tempfile.mkstemp(prefix=".nxa-config-", dir=target.parent)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -414,7 +425,7 @@ try:
             credentials_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             secret_data = json.dumps(pending_secret, ensure_ascii=False).encode("utf-8")
             if len(secret_data) > 65536: raise ValueError("credentials file would be too large")
-            secret_fd, secret_temp = tempfile.mkstemp(prefix=".nexus-credentials-", dir=credentials_path.parent)
+            secret_fd, secret_temp = tempfile.mkstemp(prefix=".nxa-credentials-", dir=credentials_path.parent)
             try:
                 os.fchmod(secret_fd, 0o600)
                 with os.fdopen(secret_fd, "wb") as out:
@@ -443,6 +454,6 @@ try:
     if pending_secret is not None:
         print(f"API key {secret_action} in the private credentials file.")
 except (OSError, ValueError, EOFError) as error:
-    print(f"nexus-config: {error}", file=sys.stderr)
+    print(f"nxa-config: {error}", file=sys.stderr)
     sys.exit(1)
 PY

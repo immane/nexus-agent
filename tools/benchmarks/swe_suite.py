@@ -15,7 +15,7 @@ import uuid
 import swebench
 import evaluate_swe_suite
 from prepare_swe_suite import build_source_sha256, load_suite
-from run_nexus_swe_task import write_json
+from run_nxa_swe_task import write_json
 
 HERE = Path(__file__).resolve().parent
 
@@ -227,7 +227,7 @@ def execute_batch(args, suite, tasks):
     print(f"Batch: {batch_path}", flush=True)
     try:
         if args.build:
-            swebench.command(["cargo", "build", "--release", "-p", "nexus-server", "--features",
+            swebench.command(["cargo", "build", "--release", "-p", "nxa-server", "--features",
                               "container", "--locked", "--offline"], cwd=swebench.REPO, timeout=600)
         for entry in batch["tasks"]:
             instance = entry["instance_id"]
@@ -285,7 +285,7 @@ def main():
                         default=swebench.REPO.parent / "nexus-benchmark-work/lite-diagnostics-v1")
     parser.add_argument("--task", action="append", default=[])
     parser.add_argument("--profiles", type=Path)
-    parser.add_argument("--config", type=Path, default=Path.home() / ".config/nexus-agent/config.json")
+    parser.add_argument("--config", type=Path, default=Path.home() / ".config/nxa/config.json")
     parser.add_argument("--provider")
     parser.add_argument("--model")
     parser.add_argument("--model-output-tokens", type=int)

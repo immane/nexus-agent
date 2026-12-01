@@ -1,5 +1,9 @@
 # M0 Gates and Evidence
 
+> Historical naming: this record was produced before the project was renamed to
+> nxa. Recorded host accounts, preserved artifact names, and measurements retain
+> their original `nexus` spelling.
+
 Status: **M0 accepted and closed for the owner-approved scope, 2026-11-02.**
 P7 final review corrections and the post-security-scan warm validation are
 complete. First-execution security scanning is reported separately under the
@@ -128,7 +132,7 @@ closure. The findings were corrected without changing the acceptance thresholds:
   mappings. The stale source-install paragraph now correctly identifies the
   enabled container features; local execution remains the default.
 - A fresh default-feature TUI build explicitly used rustc/cargo 1.99.0 with
-  `cargo +1.99.0 build --release --locked --offline -p nexus-tui --target-dir
+  `cargo +1.99.0 build --release --locked --offline -p nxa-tui --target-dir
   target/m0-final-default`. `evidence/readiness-macos-final-build-provenance.json`
   records compiler, command, commit/dirty state and content hashes of all 244
   tracked build-input files. Its binary SHA-256 is identical to the earlier
@@ -190,7 +194,7 @@ The owner selected native Linux/macOS `.tar.gz` packaging without publication,
 release CI, signing, notarization, or container images. The implementation is
 `scripts/package-release.py`; it uses locked installer-aligned container-feature
 release builds in a separate target directory and emits a SHA-256 sidecar.
-Each archive contains the three frontend executables, `nexus-config`, an offline
+Each archive contains the three frontend executables, `nxa-config`, an offline
 checksum/platform-checking installer, license, and build/file manifest. Dirty
 source trees are identified explicitly, not represented as clean commits.
 
@@ -198,10 +202,10 @@ The validated macOS arm64 archive is 4,700,784 bytes (SHA-256
 `1e6a90f53b090f582e8e9c1a0beef47a747a190535af5dc71bba444b191f3618`);
 its four installed command files total 12,671,647 bytes. It was extracted into
 a temporary directory, installed without Cargo, and all four command smoke
-checks succeeded (`nexus-tui --help`, `nexus-server --check-config`, scripted
-headless run, `nexus-config --help`). Per-file provenance and results are in
+checks succeeded (`nxa-tui --help`, `nxa-server --check-config`, scripted
+headless run, `nxa-config --help`). Per-file provenance and results are in
 `evidence/distribution-release-macos-tar-gz.json`. An initial smoke incorrectly
-expected `nexus-server --help` to exit zero; that command prints usage and exits
+expected `nxa-server --help` to exit zero; that command prints usage and exits
 2 in the existing CLI, so the actual server smoke uses `--check-config` instead.
 This does not validate live providers, sandbox isolation, or universal binary
 compatibility. The local archive is retained in `dist/final/`, not published
@@ -445,7 +449,7 @@ does not close representative P7 workload coverage or the full baseline review.
 
 The same finite 128-chunk profile was measured on the Linux reference VM using
 a current-source default-feature release TUI, built offline with
-`cargo +1.99.0 build -p nexus-tui --release --locked --offline`. The binary is
+`cargo +1.99.0 build -p nxa-tui --release --locked --offline`. The binary is
 5,985,480 bytes, SHA-256
 `e167381a61ede02e3aff791093acfa98803244165b918bf6a76552417485191a`. All 10/10
 runs rendered the final marker without presentation truncation. First-chunk to
@@ -786,11 +790,11 @@ peaks.
 `credential_env` TUI behavior test preloads a temporary shim compiled with
 `cc` (`DYLD_INSERT_LIBRARIES` on macOS, `LD_PRELOAD` on Linux). The shim
 records only the names passed to libc `getenv`. Its configuration has a
-selected provider (`NEXUS_TEST_SELECTED_KEY`) and an unselected one
-(`NEXUS_TEST_UNSELECTED_KEY`), both pointing at a loopback listener. On macOS,
+selected provider (`NXA_TEST_SELECTED_KEY`) and an unselected one
+(`NXA_TEST_UNSELECTED_KEY`), both pointing at a loopback listener. On macOS,
 through the first composer frame and one further idle second, neither
 credential variable was looked up and the listener was not contacted.
-Observed lookups included `HOME`, `NEXUS_CONFIG`, `NEXUS_BASE_CONFIG`, `PATH`,
+Observed lookups included `HOME`, `NXA_CONFIG`, `NXA_BASE_CONFIG`, `PATH`,
 `TMPDIR`, `NO_COLOR` and system-library logging variables. Typing one task
 then connected to the listener and looked up the selected variable only,
 which shows the hook was active on the credential path. On macOS, where
@@ -809,7 +813,7 @@ credential file remains covered by the existing FIFO fixtures, plus the Linux
 `strace` traces recorded above.
 
 Validation on macOS: workspace format check; all-target Clippy for
-nexus-runtime, nexus-integration, nexus-server, nexus-headless and nexus-tui
+nxa-runtime, nxa-integration, nxa-server, nxa-headless and nxa-tui
 (native and `x86_64-unknown-linux-gnu`); and nextest for the same packages,
 1,422 passed with 14 skipped. The uncommitted Linux native-input readiness
 candidate is included in that tree. Its corrected `/dev/tty` observer is now
@@ -821,7 +825,7 @@ but every observed response in both remains below the clarified 150 ms ceiling.
 The synchronized source snapshot was tested on the owner-approved Linux VM with
 the default build features. Since `cargo-nextest` is not installed there, the
 equivalent serialized Cargo test command was used; no tool was installed. Tests
-for nexus-runtime, nexus-integration, nexus-server, nexus-headless and nexus-tui
+for nxa-runtime, nxa-integration, nxa-server, nxa-headless and nxa-tui
 passed 1,425 with 14 ignored. Workspace all-target Clippy, formatting and the
 default release TUI build passed. Linux release PTY pressure passed for both a
 non-controlling PTY and a controlling PTY: 80-character input bursts were
@@ -854,11 +858,11 @@ outbox exhaustion/terminal reserve, server pending-store count saturation at
 accounted bytes (including its bounded overflow reserve). The commands were:
 
 ```sh
-cargo test --release -p nexus-integration --test backpressure --locked --offline -- --test-threads=1
-cargo test --release -p nexus-integration --test review_transport_bounds --locked --offline -- --test-threads=1
-cargo test --release -p nexus-runtime --lib control_outbox_exhaustion --locked --offline -- --test-threads=1
-cargo test --release -p nexus-server --lib pending_events_respect_the_count_budget_and_use_one_overflow_reserve --locked --offline -- --nocapture --test-threads=1
-cargo test --release -p nexus-server --lib pending_event_bytes_respect_the_byte_budget_and_retain_the_overflow --locked --offline -- --nocapture --test-threads=1
+cargo test --release -p nxa-integration --test backpressure --locked --offline -- --test-threads=1
+cargo test --release -p nxa-integration --test review_transport_bounds --locked --offline -- --test-threads=1
+cargo test --release -p nxa-runtime --lib control_outbox_exhaustion --locked --offline -- --test-threads=1
+cargo test --release -p nxa-server --lib pending_events_respect_the_count_budget_and_use_one_overflow_reserve --locked --offline -- --nocapture --test-threads=1
+cargo test --release -p nxa-server --lib pending_event_bytes_respect_the_byte_budget_and_retain_the_overflow --locked --offline -- --nocapture --test-threads=1
 ```
 
 This confirms the same bounded-path behavior in release mode; it does not
@@ -871,16 +875,16 @@ bounded workload and its visible `LimitReached`/truncation outcome under
 optimized code. Commands:
 
 ```sh
-cargo test --release -p nexus-server --lib http_sse_and_snapshot_surface_real_control_outbox_exhaustion --locked --offline -- --nocapture --test-threads=1
-cargo test --release -p nexus-headless --lib real_tool_outputs_exhausting_the_control_outbox_report_a_truncated_limit --locked --offline -- --nocapture --test-threads=1
-cargo test --release -p nexus-tui --bin nexus-tui real_control_outbox_exhaustion_shows_limit_and_truncation --locked --offline -- --nocapture --test-threads=1
+cargo test --release -p nxa-server --lib http_sse_and_snapshot_surface_real_control_outbox_exhaustion --locked --offline -- --nocapture --test-threads=1
+cargo test --release -p nxa-headless --lib real_tool_outputs_exhausting_the_control_outbox_report_a_truncated_limit --locked --offline -- --nocapture --test-threads=1
+cargo test --release -p nxa-tui --bin nxa-tui real_control_outbox_exhaustion_shows_limit_and_truncation --locked --offline -- --nocapture --test-threads=1
 ```
 
 Validation-command corrections retained in the remote logs: an initial
-integration invocation named a nonexistent `nexus-integration` `behavior`
+integration invocation named a nonexistent `nxa-integration` `behavior`
 target and aborted before tests; initial server byte-budget and TUI invocations
 used filters/targets matching zero tests. None is counted as a pass. The exact
-server test names and TUI `--bin nexus-tui` target above were then run and each
+server test names and TUI `--bin nxa-tui` target above were then run and each
 executed one passing test.
 
 One direct release test-process resource observation ran the real-tool
@@ -897,7 +901,7 @@ test binary was 3,124,776 bytes, SHA-256
 is retained as `evidence/linux-real-tool-outbox-rss.log`.
 
 The current Linux release opt-in
-`cargo test --release -p nexus-runtime --lib measure_fake_tool_dispatch --locked
+`cargo test --release -p nxa-runtime --lib measure_fake_tool_dispatch --locked
 --offline -- --ignored --nocapture --test-threads=1` completed one run of 16
 sequential fake `host_read` calls. Submission-to-worker-entry
 p50/p95/max were 15.701/40.617/48.250 µs; fake execution was
@@ -910,11 +914,11 @@ The run passed with no failed calls; raw per-call values are retained in
 The exact default-feature validation commands were:
 
 ```sh
-cargo test -p nexus-runtime -p nexus-integration -p nexus-server -p nexus-headless -p nexus-tui --locked --offline -- --test-threads=1
-cargo clippy -p nexus-runtime -p nexus-integration -p nexus-server -p nexus-headless -p nexus-tui --all-targets --locked --offline -- -D warnings
+cargo test -p nxa-runtime -p nxa-integration -p nxa-server -p nxa-headless -p nxa-tui --locked --offline -- --test-threads=1
+cargo clippy -p nxa-runtime -p nxa-integration -p nxa-server -p nxa-headless -p nxa-tui --all-targets --locked --offline -- -D warnings
 cargo fmt --all --check
-cargo build --release -p nexus-tui --locked --offline
-python3 crates/nexus-tui/tests/input_pressure.py /home/nexus-test/project/target/release/nexus-tui --both
+cargo build --release -p nxa-tui --locked --offline
+python3 crates/nxa-tui/tests/input_pressure.py /home/nexus-test/project/target/release/nexus-tui --both
 ```
 
 The all-features commands were `cargo test --workspace --all-features
@@ -947,7 +951,7 @@ A second current-release trace explicitly configured local tools with
 path that constructs real file/exec tools. The harness observed a composer frame
 and input response. The TUI inspected `/usr/local/bin/bwrap` and `/usr/bin/bwrap`
 with `statx`, but the complete traced launch had exactly two `execve` calls
-(`setpriv` and `nexus-tui`), no clone/fork/vfork, no `/usr/bin/true`, no
+(`setpriv` and `nxa-tui`), no clone/fork/vfork, no `/usr/bin/true`, no
 `credentials.json`, and no internet connect. The only `connect` calls were the
 pre-TUI launcher's AF_UNIX name-service lookups. This confirms no sandbox probe
 or extra process before the first frame for this configured-local-tools case;
@@ -961,7 +965,7 @@ sample are under
 A third current-release trace used an isolated empty HOME and the normal VM PATH,
 with no `--tools-root`. The TUI observed the composer and a random-token input
 response. Trace review found exactly two target `execve` calls (`setpriv` and
-`nexus-tui`), no clone/fork/vfork, no `credentials.json`, and no internet
+`nxa-tui`), no clone/fork/vfork, no `credentials.json`, and no internet
 socket/connect. The launcher made five AF_UNIX name-service/userdb connects.
 The TUI checked `/usr/local/bin/bwrap` and `/usr/bin/bwrap` with `statx`, but
 launched neither `bwrap` nor `/usr/bin/true` before the first frame. The
@@ -1189,7 +1193,7 @@ the synthetic loopback provider or opening the credential FIFO as observed by
 the fixture's nonblocking writer checks. It verifies the recovered metadata,
 published/deleted body, removed staging/journal, and absence of historical or
 staged body sentinels from terminal output. Both startup tests passed via
-`cargo test -p nexus-tui --test behavior startup_failure --locked --offline --
+`cargo test -p nxa-tui --test behavior startup_failure --locked --offline --
 --test-threads=1`; TUI all-target Clippy and formatting passed. The subsequent
 serialized default TUI nextest run passed 580 tests with 11 skipped. This covers these
 three successful recovery paths, not every credential read or startup effect;
@@ -1328,7 +1332,7 @@ through the harness's response and exit. This confirms the absence of the
 previous startup probe in that fixture, not in every startup configuration or
 after a command is submitted; tracing is not a performance measurement.
 An attempted macOS default workspace nextest run on the experimental code
-stopped after two `nexus-container` worker transport tests timed out; 2,153
+stopped after two `nxa-container` worker transport tests timed out; 2,153
 tests did not run and workspace Clippy was not reached. A lower-concurrency
 rerun passed 2,637 tests with 19 skipped; workspace all-target Clippy and
 formatting also passed. The cause of the earlier failures has not been
@@ -1367,7 +1371,7 @@ SHA-256 `bef2923c62ea1dde5e5415e3f88b320e8028a6d53a14233b3dbb52e6f02ce10f`;
 the distribution/archive size was not measured for that build. A later
 installer-aligned build on this macOS host (release, locked, container features
 enabled for TUI and server) measured 12,665,391 bytes total uncompressed across
-the three installed executables and the `nexus-config` script. This is the
+the three installed executables and the `nxa-config` script. This is the
 installed-file payload size, not a compressed archive or container image. The
 per-file sizes and SHA-256 values are retained in
 `docs/tasks/evidence/distribution-install-payload-macos-release-container.json`.
@@ -1437,7 +1441,7 @@ the terminal reach the writer, no ordering gaps are reported, and retained byte
 accounting returns to zero. The byte-pressure workload peaks at 16 events /
 1,050,982 bytes and likewise drains its oversized reserve without a sequence
 gap. Both assert the total retained byte
-ceiling, including the reserve. On macOS, `cargo nextest run -p nexus-server
+ceiling, including the reserve. On macOS, `cargo nextest run -p nxa-server
 --locked --offline` passed all 175 tests; package all-target Clippy, workspace
 formatting, and `git diff --check` passed. These are synthetic pending-store to
 SSE-writer tests, not a complete runtime-to-HTTP-client pressure measurement.
@@ -1669,7 +1673,7 @@ default production configuration.
   internal queue high-water marks are not instrumented. The runs overlapped
   other work and are not a baseline.
 - A subsequent macOS release-mode opt-in test,
-  `cargo test --release -p nexus-runtime --lib measure_fake_tool_dispatch
+  `cargo test --release -p nxa-runtime --lib measure_fake_tool_dispatch
   --locked --offline -- --ignored --nocapture --test-threads=1`, instrumented
   the blocking-worker submission and entry inside the test build. For 16
   sequential fake tool calls in one run, submission-to-worker-entry p50/p95/max
@@ -1730,7 +1734,7 @@ The owner declined a macOS system-cache purge during this review; macOS cold
 startup remains unverified, is deferred to M5, and must not be inferred from
 warm observations.
 
-Following the history amendment, the macOS `nexus-session` suite passed 25 tests
+Following the history amendment, the macOS `nxa-session` suite passed 25 tests
 and all-target Clippy. `opening_a_clean_directory_reads_index_without_loading_session_bodies`
 checks that an invalid saved body is not decoded while opening a clean store,
 but is rejected when explicitly loaded. The separate
@@ -1742,7 +1746,7 @@ the new test was subsequently included in the Linux workspace run below.
 
 On a newly provisioned Ubuntu 26.04.1 x86_64 VM (Linux 7.0.0-38, 4 vCPUs,
 7.3 GiB RAM, ext4, Rust 1.99.0, Bubblewrap 0.11.1), the snapshot of commit
-`be006dd` plus the current `nexus-session` and `nexus-runtime` test changes
+`be006dd` plus the current `nxa-session` and `nxa-runtime` test changes
 passed `cargo +1.99.0 test --workspace --locked -- --test-threads=1` (2,615
 passed, 23 ignored); all-target workspace Clippy and formatting passed. The
 demo-feature TUI suite passed 567 tests with 12 ignored; its real PTY regression

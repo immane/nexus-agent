@@ -1,6 +1,6 @@
-# Nexus Agent Documentation
+# nxa Documentation
 
-Nexus Agent is a Rust coding agent designed around very fast startup, low resource usage, and replaceable integrations. General-purpose capabilities can be added through plugins without turning the core into a large framework.
+nxa is a Rust coding agent designed around very fast startup, low resource usage, and replaceable integrations. General-purpose capabilities can be added through plugins without turning the core into a large framework.
 
 ## Implementation Status
 
@@ -11,10 +11,12 @@ to the accepted baseline. Subsequent milestones and production/security
 readiness are not accepted by this decision.
 
 The workspace contains a test-only M0 implementation driven by scripted
-fakes (`nexus-fakes`) through one `nexus-runtime` policy boundary.
+fakes (`nxa-fakes`) through one `nxa-runtime` policy boundary.
 `cargo build --workspace --release` produces two release binaries over that
-shared runtime: `nexus-headless` (1,006,464 bytes macOS / 1,169,136 bytes
-Linux) and `nexus-tui` (1,502,336 bytes macOS / 1,719,984 bytes Linux).
+shared runtime: `nxa-headless` and `nxa-tui`. Historical size and timing
+figures below were recorded before the project was renamed to `nxa`; the
+current binary names are used here to avoid presenting the old name as a
+current command.
 The repository also contains engineering guidance and the
 [MIT license](../LICENSE). Opt-in OpenAI-compatible live providers and
 root-jailed file reads/writes are now implemented; see
@@ -38,8 +40,8 @@ Linux run exists. Compiler versions are environment records only: no exact
 compiler pin has been selected yet (the toolchain choice is still pending),
 so they establish no stable pin or support matrix.
 
-`nexus-headless "hello"` warm p50 4.7 ms / p95 6.0 ms / max 7.0 ms and
-unprepared-cache p50 4.9 ms / p95 5.9 ms / max 10.8 ms; `nexus-tui`
+`nxa-headless "hello"` warm p50 4.7 ms / p95 6.0 ms / max 7.0 ms and
+unprepared-cache p50 4.9 ms / p95 5.9 ms / max 10.8 ms; `nxa-tui`
 (non-terminal fallback transcript; no PTY here) warm p50 5.4 ms / p95
 11.1 ms / max 11.3 ms and unprepared-cache p50 5.0 ms / p95 10.4 ms / max
 38.7 ms. The "cold" runs used no cache purge, so they are
@@ -54,9 +56,9 @@ retained as an unresolved anomaly rather than discarded: it shows the
 method cannot yet attribute RSS reliably.
 
 Linux numbers (same harness and method, release build in-container):
-`nexus-headless "hello"` warm p50 2.0 ms / p95 2.0 ms / max 2.1 ms
+`nxa-headless "hello"` warm p50 2.0 ms / p95 2.0 ms / max 2.1 ms
 (`n=50`) and cold via `drop_caches` p50 2.8 ms / p95 19.8 ms / max 21.2 ms
-(`n=20`); `nexus-tui` bare warm p50 2.0 ms / p95 5.0 ms / max 37.5 ms
+(`n=20`); `nxa-tui` bare warm p50 2.0 ms / p95 5.0 ms / max 37.5 ms
 (`n=50`) and cold p50 6.5-6.8 ms / p95 ~70-73 ms / max up to 169 ms (two
 `n=20` runs). Linux child max RSS ≈ 12 MB by the harness and `time -v` on a
 cold TUI launch reports 2,136 KB; both carry the RSS confound and small
@@ -122,7 +124,7 @@ behavior.
 
 ## Research
 
-- [Agent benchmarks](research/agent-benchmarks.md): benchmark fit, integration gaps, safe bring-up, and error accounting for Nexus.
+- [Agent benchmarks](research/agent-benchmarks.md): benchmark fit, integration gaps, safe bring-up, and error accounting for nxa.
 
 ## Decisions
 

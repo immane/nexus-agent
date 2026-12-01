@@ -7,7 +7,7 @@ ENV RUSTUP_TOOLCHAIN=1.99.0-aarch64-unknown-linux-musl
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked \
-    -p nexus-container --features container-worker,container-keeper \
+    -p nxa-container --features container-worker,container-keeper \
     --bin container-worker --bin container-keeper
 
 FROM ${WORKLOAD_BASE_IMAGE}
@@ -27,7 +27,7 @@ RUN case "$RUST_BUILDER_IMAGE" in *@sha256:?????????????????????????????????????
     && chown 1000:1000 /home/worker /tmp
 
 COPY --from=build /src/target/release/container-worker /usr/local/bin/container-worker
-COPY --from=build /src/target/release/container-keeper /usr/local/bin/nexus-keeper
+COPY --from=build /src/target/release/container-keeper /usr/local/bin/nxa-keeper
 
 ENV PATH=/usr/local/bin:/usr/bin:/bin \
     HOME=/home/worker \
@@ -36,5 +36,5 @@ ENV PATH=/usr/local/bin:/usr/bin:/bin \
 
 USER 1000:1000
 WORKDIR /workspace
-HEALTHCHECK --interval=2s --timeout=1s --retries=3 --start-period=1s CMD ["/usr/local/bin/nexus-keeper", "healthcheck"]
-ENTRYPOINT ["/usr/local/bin/nexus-keeper", "run"]
+HEALTHCHECK --interval=2s --timeout=1s --retries=3 --start-period=1s CMD ["/usr/local/bin/nxa-keeper", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/nxa-keeper", "run"]

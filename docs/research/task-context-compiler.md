@@ -3,7 +3,7 @@
 Research date: 2026-10-24.
 
 Status: exploratory research concept proposed by the project owner. Not an
-accepted architecture, implementation plan, or implemented Nexus capability.
+accepted architecture, implementation plan, or implemented nxa capability.
 The related-work review below is selective, not a systematic novelty search.
 
 ## Motivation and hypothesis

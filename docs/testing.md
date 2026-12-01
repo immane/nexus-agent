@@ -5,13 +5,13 @@
 Command-plugin regressions cover v1 positional arguments, v2 schema validation
 and complete approval previews, literal JSON stdin, concurrent input/output,
 deadline handling, and catalog import/revocation. Run the focused Rust tests
-with `cargo nextest run -p nexus-tools -p nexus-server --lib --locked --offline
+with `cargo nextest run -p nxa-tools -p nxa-server --lib --locked --offline
 -E 'test(plugins::tests)'`. The macOS sandbox checks use local commands, not a
 provider or a real MCP service. Web Node tests cover manifest review and
 displaying complete structured approvals without interpreting their content.
 Session-mode tests additionally cover per-registration isolation, state reuse,
 revocation, idle expiry, timeout, and mismatched response frames. Run
-`cargo test -p nexus-tools --locked --offline --lib exec::session::tests` on
+`cargo test -p nxa-tools --locked --offline --lib exec::session::tests` on
 macOS for the focused lifetime tests. The optional Node bridge tests exercise
 a fake stdio MCP service; see [browser session setup](../plugins/README.md#keep-a-browser-open-across-approved-calls)
 for a real Playwright smoke check.
@@ -28,17 +28,18 @@ The `--network disabled` flag disables tool networking, not provider requests.
 
 Release packaging has offline stdlib-only regression tests:
 `python3 scripts/test-release.py`. These cover archive determinism, checksums,
-installation, tampering and symlink rejection without compiling Rust. An actual
-native artifact requires `python3 scripts/package-release.py --offline` and
-an extracted-install smoke test on each intended platform; unit tests alone
-do not establish binary compatibility.
+installation, tampering, symlink rejection, and CLI dispatch without compiling
+Rust. An actual native artifact requires
+`python3 scripts/package-release.py --offline` and an extracted-install smoke
+test on each intended platform; unit tests alone do not establish binary
+compatibility.
 
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate
 validation. Avoid checking the same code immediately before clippy (which already
 checks it).
 
-The local Skill reader's unit tests (`cargo test -p nexus-tools --locked
+The local Skill reader's unit tests (`cargo test -p nxa-tools --locked
 --offline --lib skills::tests`) cover metadata-only discovery, independent
 user and project IDs, explicit project enablement, and descriptor-scoped
 body and reference access. For frontend smoke checks, open `/skills` in the
@@ -53,7 +54,7 @@ for the next task. Check that an active run and its queued prompt keep the mode
 recorded at submission, and that Steer rejects a mode change. Strict, fake, and
 container configurations keep their existing static labels.
 
-Cancellation/storage regressions in `nexus-runtime` cover completed writes after
+Cancellation/storage regressions in `nxa-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
 the same session without replay, and blocked writers that remain protected even
 after late completion. Server tests assert storage refusals return HTTP 503 with
@@ -62,7 +63,7 @@ workers, not live providers.
 
 Small-context runtime regressions include metadata-only budget diagnostics for
 pre-reduction, protected-floor, summary-candidate, retained-view, and final
-request stages. `cargo nextest run -p nexus-runtime budget_ --locked --offline`
+request stages. `cargo nextest run -p nxa-runtime budget_ --locked --offline`
 covers disjoint payload-byte accounting, previewed versus original results,
 task/summary generation caps, unknown windows, and exclusion of private payload
 text from diagnostics. These are heuristic estimates, not exact provider token
@@ -72,7 +73,7 @@ that particular request. The retained view may be larger than the final
 previewed request. Public event and persistence formats are unchanged.
 For unknown windows, detailed budget diagnostics require a host-owned diagnostic
 writer. The default scripted headless runner retains its existing stderr
-contract; `nexus-headless` CLI tests cover separate and merged streams and a
+contract; `nxa-headless` CLI tests cover separate and merged streams and a
 closed stdout pipe without relaxing their output assertions.
 
 Runtime output-projection regressions cover a 128 KiB old warning log under large
@@ -88,9 +89,9 @@ Server JSON tests keep cache counters independent from input and preserve null
 for unknown values. Runtime usage tests verify terminal cache merging. A
 synthetic multi-turn replay compares
 cumulative estimates, not measured provider usage. Prompt-cache regressions in
-`nexus-openai::provider::prompt_cache_tests` compare the encoded system message,
+`nxa-openai::provider::prompt_cache_tests` compare the encoded system message,
 tool definitions, and message prefix across growing transcripts for Chat
-Completions and Anthropic Messages, and `nexus-context`/`nexus-runtime` tests
+Completions and Anthropic Messages, and `nxa-context`/`nxa-runtime` tests
 assert that per-turn estimates do not enter the note and that normal requests do
 not rewrite already-sent tool output. DeepSeek's alternate
 `prompt_cache_hit_tokens` counter is covered beside native cache fields; none of
@@ -99,7 +100,7 @@ retain non-output pressure so their uncertainty-pinning and actual compaction
 assertions remain exercised.
 
 The opt-in provider `task_reasoning_effort` setting has offline coverage in
-`nexus-config`'s `task_reasoning_effort` test target, `nexus-openai`'s
+`nxa-config`'s `task_reasoning_effort` test target, `nxa-openai`'s
 `reasoning_effort_tests`, and the existing server configuration integration
 module. These verify strict configuration roundtrips, preserved historical
 reasoning, explicit summary-hint precedence, unchanged generation caps, endpoint
@@ -114,18 +115,18 @@ writes, explicit setting/clearing, authentication, busy state and save errors.
 
 ```sh
 cargo fmt --all --check
-cargo nextest run -p nexus-tools -p nexus-container -p nexus-tui -p nexus-server --locked --offline
-cargo clippy -p nexus-tools -p nexus-container -p nexus-tui -p nexus-server --all-targets --locked --offline -- -D warnings
+cargo nextest run -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server --locked --offline
+cargo clippy -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server --all-targets --locked --offline -- -D warnings
 ```
 
 Use only the relevant `-p` arguments. To test one integration module, use its
-name (for example `cargo nextest run -p nexus-tools fs_patch --locked --offline`).
+name (for example `cargo nextest run -p nxa-tools fs_patch --locked --offline`).
 TUI, server, tools, and container integration tests share one `behavior` target
 per package instead of linking an executable for every source file. New
 integration modules in these packages must be added to `tests/behavior.rs`;
 automatic test target discovery is disabled in their manifests.
 The embedded Web client's regressions run separately with Node.js:
-`node --test crates/nexus-server/tests/web_*.mjs`. They exercise settings
+`node --test crates/nxa-server/tests/web_*.mjs`. They exercise settings
 navigation, tool argument presentation, literal code content, bounded
 replacement diffs, streaming/final output, disclosure states, and the install
 prompt flow, project-tree saved-session grouping and rendering, live-thinking
@@ -145,13 +146,13 @@ so it is not part of the default suite; its report records run outcomes, request
 estimates, context reductions, and preserved source-history size. Offline helpers
 run with `python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'`.
 
-Background delegation has offline coverage in `nexus-runtime` (job claims,
+Background delegation has offline coverage in `nxa-runtime` (job claims,
 parent cancellation on both sides of completion, out-of-order results, and
-next-boundary steering), `nexus-session`/`nexus-openai` (typed child-result
+next-boundary steering), `nxa-session`/`nxa-openai` (typed child-result
 provenance, saved-history round trips, Chat Completions replay, and explicit
-protocol rejection elsewhere), `nexus-tools` (project-only read/list/search
-jails), and `nexus-config` (model/thinking allowlist resolution). The loopback
-`nexus-server` tests exercise `delegate_start`/`delegate_await`, explicit
+protocol rejection elsewhere), `nxa-tools` (project-only read/list/search
+jails), and `nxa-config` (model/thinking allowlist resolution). The loopback
+`nxa-server` tests exercise `delegate_start`/`delegate_await`, explicit
 `queue` delivery waking an idle session with a read-only tool-free follow-up,
 and Propose returning a valid exact replacement or rejecting a stale one
 without modifying the file. The TUI binary tests verify that registrations
@@ -160,7 +161,7 @@ channel is driven by the TUI's current-thread runtime. A manual live TUI run
 has exercised parent/child Chat Completions inference and explicit await;
 those tests do not run a live provider automatically, measure concurrency
 capacity, or verify restart recovery; unconsumed child results are in-memory
-only. `nexus-headless` remains fake/test-only and does not register delegation.
+only. `nxa-headless` remains fake/test-only and does not register delegation.
 Thinking also has a stylesheet contract
 check for the clipped preview and bounded expanded panel; these do not replace
 browser layout checks. Navigation tests cover direct session selection, restore
@@ -172,7 +173,7 @@ unavailable desktop tools. Node tests cover read-only folder selection, optional
 names, preserved custom names/drafts, stale replies and overlapping-submit guards.
 Picker tests use injected results and local subprocess fixtures, not interactive
 desktop dialogs; the actual macOS/Linux desktop integration needs manual checking.
-`nexus-openai`'s `runtime_keeps_wire_prefix_stable_as_occupancy_and_calibration_change`
+`nxa-openai`'s `runtime_keeps_wire_prefix_stable_as_occupancy_and_calibration_change`
 regression captures loopback HTTP requests from the real runtime and adapter,
 with a known window and usage-driven estimator calibration, rather than using
 a hard-coded runtime note. It checks the generated system, tools, and message
@@ -206,7 +207,7 @@ that bypass these libc entry points are not observed.
 The TUI has an opt-in real-terminal rendering regression (Unix and Python 3):
 
 ```sh
-cargo nextest run -j 1 -p nexus-tui --features demo session_commands_preserve_the_terminal_screen --run-ignored all --locked --offline
+cargo nextest run -j 1 -p nxa-tui --features demo session_commands_preserve_the_terminal_screen --run-ignored all --locked --offline
 ```
 
 It connects stdout and stderr to the same pseudo-terminal and checks incremental
@@ -217,7 +218,7 @@ diagnostics must not write directly to a terminal owned by the TUI. Interactive
 non-demo runs write bounded, metadata-only local logs automatically (see
 [Quickstart diagnostics](../QUICKSTART.md#tui-diagnostics)). Demo runs do not open
 the user's log directory; redirect stderr to retain their runtime diagnostics.
-The `demo` feature is disabled by default. Run `cargo nextest run -p nexus-tui
+The `demo` feature is disabled by default. Run `cargo nextest run -p nxa-tui
 --features demo --locked --offline` as well when changing demo behavior; the
 default suite separately checks that `--demo` is rejected without the feature.
 
@@ -256,10 +257,10 @@ cargo nextest run --workspace --all-features --locked --offline --run-ignored al
 ```
 
 CI runs the complete suite once, including default behavior tests, with one
-explicit exception: `nexus-container`'s
+explicit exception: `nxa-container`'s
 `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
 requires a Docker daemon and an explicitly selected cached gateway image
-(`NEXUS_TEST_GATEWAY_IMAGE`). The hosted jobs do not provision them, so their
+(`NXA_TEST_GATEWAY_IMAGE`). The hosted jobs do not provision them, so their
 filter excludes only this test; all other ignored checks still run. Run the
 [container network check](../containers/README.md#tool-network-selection)
 separately on a provisioned host. The unfiltered command above includes it and
@@ -271,13 +272,13 @@ optional target when changing the test-only keymap or doing a complete review.
 
 ## macOS launcher smoke test
 
-On a test macOS account with the previous Nexus Agent Keychain item still
+On a test macOS account with the previous nxa Keychain item still
 present, launch the rebuilt app. It should open the built-in window and sign in
 without a Keychain prompt. From the menu bar, choose **Restart Service** and
 verify that the built-in window can still load saved sessions without signing
 in again. Then quit and relaunch the app; verify that the window signs in
 without a Keychain prompt and that saved sessions are still available. Close
-the window, then choose **Open Nexus** and verify it reuses the same
+the window, then choose **Open nxa** and verify it reuses the same
 workspace. Verify the sidebar background extends under the system window
 buttons and that the right-hand header aligns with those buttons. Verify
 that the green button enters and exits native full screen. In full screen,
@@ -295,7 +296,7 @@ window explains the startup delay until access is allowed.
 With the desktop window focused, verify Command-comma opens Settings and
 Command-A/X/C/V/Z and Shift-Command-Z work in the composer. Check
 Control-Command-F, Command-M, Command-W and Command-Q. Closing the window
-should leave the service and status-bar menu running; **Open Nexus** should
+should leave the service and status-bar menu running; **Open nxa** should
 restore the application menus when reopening the window.
 
 With a local mock provider and an isolated session store, select a small UTF-8

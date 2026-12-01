@@ -1,4 +1,8 @@
-# Nexus Agent: Whole-Workspace Code Review and Optimization Recommendations
+# nxa: Whole-Workspace Code Review and Optimization Recommendations
+
+> Historical review: written before the project was renamed to nxa.
+> Measurements and preserved external artifact names may retain their
+> original spelling.
 
 **Review date:** 2026-11-08
 
@@ -22,14 +26,14 @@ The review also distinguishes current behavior from accepted limitations. Extern
 
 | Area | Reviewed implementation and regression surfaces |
 | --- | --- |
-| Domain and validation | All `nexus-core` and `nexus-validation` modules: identities, approvals, capabilities, content, outcomes, limits, strict JSON parsing, schema compilation, canonical arguments |
-| Execution and context | `nexus-runtime`, `nexus-context`: admission, dispatch, cancellation, quarantine, ordered events, compaction, summaries, retained evidence, restoration |
-| Persistence | `nexus-session`: file/directory stores, recovery, transaction publication, locking, capacity, interrupted writes |
-| Models and configuration | `nexus-openai`, `nexus-config`: three protocol families, HTTP/TLS/SSE, retries, credentials, model settings, layered JSONC, save behavior |
-| Tools and platforms | `nexus-tools`, `nexus-permissions`: descriptor-bound paths, read/list/search/write/patch, metadata, sandboxed processes, cleanup |
-| Containers | `nexus-container`, worker/keeper binaries, image recipes, gateway policy, ownership records, framing, lifecycle and transport tests |
-| Frontends | `nexus-tui`, `nexus-server`, `nexus-headless`: composition, input, rendering, clipboard, sessions, HTTP authentication, SSE, machine output |
-| Test infrastructure | `nexus-fakes`, `nexus-integration`, package test registration, nextest configuration, GitHub Actions |
+| Domain and validation | All `nxa-core` and `nxa-validation` modules: identities, approvals, capabilities, content, outcomes, limits, strict JSON parsing, schema compilation, canonical arguments |
+| Execution and context | `nxa-runtime`, `nxa-context`: admission, dispatch, cancellation, quarantine, ordered events, compaction, summaries, retained evidence, restoration |
+| Persistence | `nxa-session`: file/directory stores, recovery, transaction publication, locking, capacity, interrupted writes |
+| Models and configuration | `nxa-openai`, `nxa-config`: three protocol families, HTTP/TLS/SSE, retries, credentials, model settings, layered JSONC, save behavior |
+| Tools and platforms | `nxa-tools`, `nxa-permissions`: descriptor-bound paths, read/list/search/write/patch, metadata, sandboxed processes, cleanup |
+| Containers | `nxa-container`, worker/keeper binaries, image recipes, gateway policy, ownership records, framing, lifecycle and transport tests |
+| Frontends | `nxa-tui`, `nxa-server`, `nxa-headless`: composition, input, rendering, clipboard, sessions, HTTP authentication, SSE, machine output |
+| Test infrastructure | `nxa-fakes`, `nxa-integration`, package test registration, nextest configuration, GitHub Actions |
 | Supporting tools | Installation/configuration/release scripts; benchmark preparation, launch, evaluation and metrics; performance harnesses and their tests |
 | Design consistency | Current README, accepted decisions, contracts, migration records, and the previous architecture/M1 reviews |
 
@@ -67,7 +71,7 @@ The working tree already contained README and benchmark-related edits. They were
 
 ### F01 — P1: Create replacement stages privately before writing content
 
-**References:** [fs_access.rs:233](../../crates/nexus-tools/src/fs_access.rs#L233), [fs_access.rs:282](../../crates/nexus-tools/src/fs_access.rs#L282), [fs_access.rs:353](../../crates/nexus-tools/src/fs_access.rs#L353), [fs_access.rs:464](../../crates/nexus-tools/src/fs_access.rs#L464).
+**References:** [fs_access.rs:233](../../crates/nxa-tools/src/fs_access.rs#L233), [fs_access.rs:282](../../crates/nxa-tools/src/fs_access.rs#L282), [fs_access.rs:353](../../crates/nxa-tools/src/fs_access.rs#L353), [fs_access.rs:464](../../crates/nxa-tools/src/fs_access.rs#L464).
 
 **Trigger and impact:** Replace or patch a `0600` file in a directory another local user can traverse, under a typical `022` umask. The non-macOS replacement branch calls `create_temporary`, which requests mode `0666`. `replace_existing` writes the complete replacement at line 237 and restores source metadata afterward. The populated intermediate file can therefore be `0644`. An observer who opens it during that interval can retain access after chmod or rename. Patch replacement can include original private content as well as the modification.
 
@@ -79,7 +83,7 @@ The working tree already contained README and benchmark-related edits. They were
 
 ### F02 — P2: Invalidate displaced session admission state after restoration
 
-**References:** [runtime.rs:876](../../crates/nexus-runtime/src/runtime.rs#L876), [runtime.rs:899](../../crates/nexus-runtime/src/runtime.rs#L899), [runtime.rs:3647](../../crates/nexus-runtime/src/runtime.rs#L3647), [runtime.rs:3684](../../crates/nexus-runtime/src/runtime.rs#L3684).
+**References:** [runtime.rs:876](../../crates/nxa-runtime/src/runtime.rs#L876), [runtime.rs:899](../../crates/nxa-runtime/src/runtime.rs#L899), [runtime.rs:3647](../../crates/nxa-runtime/src/runtime.rs#L3647), [runtime.rs:3684](../../crates/nxa-runtime/src/runtime.rs#L3684).
 
 **Trigger:** Reuse one Runtime for session A and session B. Complete an A run containing an `Unknown/Uncertain` tool result, explicitly restore B, then submit A again without restoring A.
 
@@ -93,7 +97,7 @@ The working tree already contained README and benchmark-related edits. They were
 
 ### F03 — P2: Preserve the conservative registration category in development policy
 
-**References:** [tool.rs:25](../../crates/nexus-core/src/tool.rs#L25), [policy.rs:192](../../crates/nexus-runtime/src/policy.rs#L192), [policy.rs:205](../../crates/nexus-runtime/src/policy.rs#L205), [runtime.rs:2784](../../crates/nexus-runtime/src/runtime.rs#L2784).
+**References:** [tool.rs:25](../../crates/nxa-core/src/tool.rs#L25), [policy.rs:192](../../crates/nxa-runtime/src/policy.rs#L192), [policy.rs:205](../../crates/nxa-runtime/src/policy.rs#L205), [runtime.rs:2784](../../crates/nxa-runtime/src/runtime.rs#L2784).
 
 **Trigger:** Register a fixture through `ToolRegistration::new`, leaving its host classification `Unknown`, but give its descriptor a recognized built-in identity such as `host_write` and a project/temp target.
 
@@ -107,7 +111,7 @@ The working tree already contained README and benchmark-related edits. They were
 
 ### F04 — P2: Bound discovery's terminal-response wait without dropping its worker
 
-**References:** [runtime.rs:1377](../../crates/nexus-runtime/src/runtime.rs#L1377), [main.rs:8191](../../crates/nexus-tui/src/main.rs#L8191).
+**References:** [runtime.rs:1377](../../crates/nxa-runtime/src/runtime.rs#L1377), [main.rs:8191](../../crates/nxa-tui/src/main.rs#L8191).
 
 **Observed behavior:** The runtime directly awaits `spawn_blocking(discovery)`. A fixture with a 25 ms run budget still had an active run and no terminal result after 100 ms, although `Cancel` returned `Accepted`. Releasing discovery then produced `Cancelled` with zero model turns.
 
@@ -119,9 +123,9 @@ The working tree already contained README and benchmark-related edits. They were
 
 ### F05 — P2: Enforce configuration bounds while reading
 
-**References:** [store.rs:150](../../crates/nexus-config/src/store.rs#L150), [settings.rs:353](../../crates/nexus-config/src/settings.rs#L353), [config.sh:187](../../scripts/config.sh#L187).
+**References:** [store.rs:150](../../crates/nxa-config/src/store.rs#L150), [settings.rs:353](../../crates/nxa-config/src/settings.rs#L353), [config.sh:187](../../scripts/config.sh#L187).
 
-`nexus_config::load` calls unbounded `read_to_string` before the 65,536-byte parser limit. The interactive helper likewise reads the complete selected config before checking its encoded size. A mistakenly selected large/growing file can therefore exhaust startup memory before rejection. Rejecting special files or bounding blocking reads is an additional compatibility decision; a byte cap alone does not provide a time bound.
+`nxa_config::load` calls unbounded `read_to_string` before the 65,536-byte parser limit. The interactive helper likewise reads the complete selected config before checking its encoded size. A mistakenly selected large/growing file can therefore exhaust startup memory before rejection. Rejecting special files or bounding blocking reads is an additional compatibility decision; a byte cap alone does not provide a time bound.
 
 **Recommendation:** Use bounded limit-plus-one reads, following the already bounded operational-settings/credential paths. Preserve missing-file versus malformed-file behavior and static diagnostics. A metadata-length check alone is insufficient for files that grow during the read.
 
@@ -129,7 +133,7 @@ The working tree already contained README and benchmark-related edits. They were
 
 ### F06 — P2: Reject malformed SSE UTF-8 instead of repairing it
 
-**References:** [provider.rs:2135](../../crates/nexus-openai/src/provider.rs#L2135), [provider.rs:2548](../../crates/nexus-openai/src/provider.rs#L2548), [provider.rs:3345](../../crates/nexus-openai/src/provider.rs#L3345).
+**References:** [provider.rs:2135](../../crates/nxa-openai/src/provider.rs#L2135), [provider.rs:2548](../../crates/nxa-openai/src/provider.rs#L2548), [provider.rs:3345](../../crates/nxa-openai/src/provider.rs#L3345).
 
 The SSE paths convert a completed line with `String::from_utf8_lossy` before JSON parsing. A current-source probe containing byte `0xff` inside a JSON string returned text containing U+FFFD and a successful `Stop`. The conversion also affects tool names, identities, and argument strings, because it precedes field extraction. Plain JSON parsing is stricter.
 
@@ -141,7 +145,7 @@ The SSE paths convert a completed line with `String::from_utf8_lossy` before JSO
 
 ### F07 — P2: Finish non-SSE responses at their framing boundary
 
-**References:** [provider.rs:1770](../../crates/nexus-openai/src/provider.rs#L1770), [provider.rs:1787](../../crates/nexus-openai/src/provider.rs#L1787), [provider.rs:2739](../../crates/nexus-openai/src/provider.rs#L2739).
+**References:** [provider.rs:1770](../../crates/nxa-openai/src/provider.rs#L1770), [provider.rs:1787](../../crates/nxa-openai/src/provider.rs#L1787), [provider.rs:2739](../../crates/nxa-openai/src/provider.rs#L2739).
 
 The JSON fallback reads until EOF before inspecting `Content-Length`, and the eventual length check only rejects short bodies. Chunked JSON likewise waits for EOF. A deterministic source delivered a complete valid fixed-length answer and then reported an idle timeout; the adapter returned `Failed(Timeout)` instead of the available answer.
 
@@ -151,7 +155,7 @@ The JSON fallback reads until EOF before inspecting `Content-Length`, and the ev
 
 ### F08 — P2: Include TLS request-pipe setup in the configured timeout
 
-**References:** [provider.rs:1460](../../crates/nexus-openai/src/provider.rs#L1460), [provider.rs:1518](../../crates/nexus-openai/src/provider.rs#L1518), [provider.rs:1657](../../crates/nexus-openai/src/provider.rs#L1657).
+**References:** [provider.rs:1460](../../crates/nxa-openai/src/provider.rs#L1460), [provider.rs:1518](../../crates/nxa-openai/src/provider.rs#L1518), [provider.rs:1657](../../crates/nxa-openai/src/provider.rs#L1657).
 
 `spawn_tls` waits for its stdin writer under the overall deadline. The connection timer starts only after that write completes. A local fake helper that did not consume a legal 2 MiB request, with a one-second connection setting and three-second overall deadline, returned at approximately **3,003 ms** in the repeated probe. This measurement starts inside the probe, excluding executable launch delay.
 
@@ -161,7 +165,7 @@ The JSON fallback reads until EOF before inspecting `Content-Length`, and the ev
 
 ### F09 — P2: Keep clipboard process I/O off the terminal event loop
 
-**References:** [main.rs:1313](../../crates/nexus-tui/src/main.rs#L1313), [main.rs:2507](../../crates/nexus-tui/src/main.rs#L2507), [main.rs:2725](../../crates/nexus-tui/src/main.rs#L2725), [main.rs:3830](../../crates/nexus-tui/src/main.rs#L3830).
+**References:** [main.rs:1313](../../crates/nxa-tui/src/main.rs#L1313), [main.rs:2507](../../crates/nxa-tui/src/main.rs#L2507), [main.rs:2725](../../crates/nxa-tui/src/main.rs#L2725), [main.rs:3830](../../crates/nxa-tui/src/main.rs#L3830).
 
 Mouse release and keyboard copy invoke the clipboard writer inline on the current-thread runtime. `stdin.write_all` and `child.wait` have no deadline. A helper stalled on its input/display connection can therefore stop redraw, event draining, approvals, and cancellation handling. Also, `wrote && child.wait()` skips waiting when a pipe write fails; dropping a Rust Child does not establish reaping.
 
@@ -173,7 +177,7 @@ Mouse release and keyboard copy invoke the clipboard writer inline on the curren
 
 ### F10 — P2: Bound the search frontier and total traversal
 
-**References:** [fs.rs:576](../../crates/nexus-tools/src/fs.rs#L576), [fs.rs:612](../../crates/nexus-tools/src/fs.rs#L612).
+**References:** [fs.rs:576](../../crates/nxa-tools/src/fs.rs#L576), [fs.rs:612](../../crates/nxa-tools/src/fs.rs#L612).
 
 Recursive search pushes every discovered sibling directory into a `Vec<PathBuf>` without a count/byte frontier cap. A wide no-match tree can accumulate substantial path memory without producing output. Per-file bytes and output limits do not constrain that intermediate queue; a deadline does not itself bound allocations within its interval.
 
@@ -183,7 +187,7 @@ Recursive search pushes every discovered sibling directory into a `Vec<PathBuf>`
 
 ### F11 — P2: Reserve a container lifecycle slot before creating external resources
 
-**References:** [workload.rs:803](../../crates/nexus-container/src/workload.rs#L803), [workload.rs:819](../../crates/nexus-container/src/workload.rs#L819), [workload.rs:881](../../crates/nexus-container/src/workload.rs#L881).
+**References:** [workload.rs:803](../../crates/nxa-container/src/workload.rs#L803), [workload.rs:819](../../crates/nxa-container/src/workload.rs#L819), [workload.rs:881](../../crates/nxa-container/src/workload.rs#L881).
 
 The public composition path creates/starts a gateway and its ownership record before `ContainerWorkloadSession::prepare` reserves one of the two lifecycle slots. A full-capacity attempt can therefore mutate Docker state before rejection. Concurrent preparations can exceed the intended cap transiently; uncertain cleanup of a rejected gateway has no reserved slot to retain.
 
@@ -193,7 +197,7 @@ The public composition path creates/starts a gateway and its ownership record be
 
 ### F12 — P2: Align the provided image with the Bash execution contract
 
-**References:** [exec.rs:117](../../crates/nexus-container/src/exec.rs#L117), [Dockerfile:18](../../containers/workload/Dockerfile#L18).
+**References:** [exec.rs:117](../../crates/nxa-container/src/exec.rs#L117), [Dockerfile:18](../../containers/workload/Dockerfile#L18).
 
 The container adapter advertises `shell_command` and dispatches `/bin/bash -c`. The supplied minimal Alpine runtime installs CA certificates and checks `/bin/sh`, but does not install Bash. Its health check can therefore pass while the advertised shell form is unavailable. Custom task images containing Bash are a separate case.
 
@@ -203,7 +207,7 @@ The container adapter advertises `shell_command` and dispatches `/bin/bash -c`. 
 
 ### F13 — P2: Preserve filesystem deadline causes in tool outcomes
 
-**References:** [fs.rs:279](../../crates/nexus-tools/src/fs.rs#L279), [fs.rs:1385](../../crates/nexus-tools/src/fs.rs#L1385), [runtime.rs:3427](../../crates/nexus-runtime/src/runtime.rs#L3427).
+**References:** [fs.rs:279](../../crates/nxa-tools/src/fs.rs#L279), [fs.rs:1385](../../crates/nxa-tools/src/fs.rs#L1385), [runtime.rs:3427](../../crates/nxa-runtime/src/runtime.rs#L3427).
 
 The filesystem failure mappers recognize `Cancelled`, but map `ErrorCategory::Timeout` to generic `Failed` and I/O prose. If an operation cooperatively observes expiry and returns within the runtime's cleanup grace, the runtime preserves that result rather than replacing it with a timeout. The model and source store then lose the actual deadline cause. Pre-access development-wrapper handling does not cover expiry inside the operation.
 
@@ -213,7 +217,7 @@ The filesystem failure mappers recognize `Cancelled`, but map `ErrorCategory::Ti
 
 ### F14 — P3: Check the discovered response-head boundary against the cap
 
-**References:** [provider.rs:1729](../../crates/nexus-openai/src/provider.rs#L1729).
+**References:** [provider.rs:1729](../../crates/nxa-openai/src/provider.rs#L1729).
 
 The head cap is checked before reading a chunk. If the next chunk contains a delimiter beyond the 16 KiB boundary, the loop exits without checking that offset. Current transport chunk sizes make the excess finite, but an oversized header can still be accepted.
 
@@ -225,7 +229,7 @@ The following items preserve current responsibilities. Complexity/allocation obs
 
 ### O01 — Render the requested viewport, not the rows discarded below it
 
-**References:** [state.rs:1907](../../crates/nexus-tui/src/state.rs#L1907), [state.rs:1940](../../crates/nexus-tui/src/state.rs#L1940).
+**References:** [state.rs:1907](../../crates/nxa-tui/src/state.rs#L1907), [state.rs:1940](../../crates/nxa-tui/src/state.rs#L1940).
 
 `visible_lines` sets `need = height + scrollback`, materializes up to that many rows, and then truncates `scrollback` rows. At the top of a long transcript it can materialize almost the entire retained transcript to return one screen. Raw retention is bounded, but transient text/style/title allocations scale with discarded rows, contradicting the viewport-only comment.
 
@@ -233,7 +237,7 @@ Compute the visible end as `total.saturating_sub(scrollback)`, derive its start 
 
 ### O02 — Parse assistant Markdown once per relevant revision/frame
 
-**References:** [state.rs:365](../../crates/nexus-tui/src/state.rs#L365), [state.rs:451](../../crates/nexus-tui/src/state.rs#L451), [markdown.rs](../../crates/nexus-tui/src/markdown.rs).
+**References:** [state.rs:365](../../crates/nxa-tui/src/state.rs#L365), [state.rs:451](../../crates/nxa-tui/src/state.rs#L451), [markdown.rs](../../crates/nxa-tui/src/markdown.rs).
 
 Height calculation and range rendering separately parse the complete assistant body. Streaming invalidates height repeatedly, and visible entries can be reparsed on subsequent frames even when only a small slice is shown.
 
@@ -241,7 +245,7 @@ Start by sharing a parsed result within one frame/entry revision. Then measure w
 
 ### O03 — Remove avoidable repeated provider work
 
-**References:** [provider.rs:2328](../../crates/nexus-openai/src/provider.rs#L2328), [provider.rs:2567](../../crates/nexus-openai/src/provider.rs#L2567), [provider.rs:2715](../../crates/nexus-openai/src/provider.rs#L2715).
+**References:** [provider.rs:2328](../../crates/nxa-openai/src/provider.rs#L2328), [provider.rs:2567](../../crates/nxa-openai/src/provider.rs#L2567), [provider.rs:2715](../../crates/nxa-openai/src/provider.rs#L2715).
 
 - Anthropic text deltas rebuild the full accumulated block with `format!("{existing}{text}")`, while also appending to `response_text`. Repeated tiny deltas cause quadratic copying. Mutate the existing string with `push_str`; replace duplicate complete-text retention with counters where final encoding permits it.
 - Chat SSE parses each JSON record to inspect tool identities, then parses it again in `apply_sse_data`. Pass the already parsed value while preserving pre-mutation identity budgets.
@@ -251,7 +255,7 @@ Compare identical 1-, 16-, and 256-byte-fragment payloads. Record copied/allocat
 
 ### O04 — Load a selected session once during restoration
 
-**References:** [session lib.rs:113](../../crates/nexus-session/src/lib.rs#L113), [session lib.rs:338](../../crates/nexus-session/src/lib.rs#L338), [session lib.rs:763](../../crates/nexus-session/src/lib.rs#L763).
+**References:** [session lib.rs:113](../../crates/nxa-session/src/lib.rs#L113), [session lib.rs:338](../../crates/nxa-session/src/lib.rs#L338), [session lib.rs:763](../../crates/nxa-session/src/lib.rs#L763).
 
 Recovery requests 256-record pages. `DirectorySessionStore::load_source_records` reloads and decodes the entire selected snapshot for each page. At the 16,384-record bound, this can involve one checkpoint load plus 65 page requests, including the final empty page. Paging therefore bounds returned records without making the underlying reads incremental.
 
@@ -259,7 +263,7 @@ Use one immutable selected-session recovery snapshot or narrowly scoped cache un
 
 ### O05 — Reduce snapshot write amplification while retaining write-ahead intent
 
-**References:** [session lib.rs:813](../../crates/nexus-session/src/lib.rs#L813), [session lib.rs:832](../../crates/nexus-session/src/lib.rs#L832), [session lib.rs:777](../../crates/nexus-session/src/lib.rs#L777).
+**References:** [session lib.rs:813](../../crates/nxa-session/src/lib.rs#L813), [session lib.rs:832](../../crates/nxa-session/src/lib.rs#L832), [session lib.rs:777](../../crates/nxa-session/src/lib.rs#L777).
 
 Intent, outcome, and source updates can clone records, encode/decode the full snapshot, and rewrite/fsync it repeatedly. The directory store also reloads selected bodies around updates. Total work grows with both history length and operation count.
 
@@ -267,7 +271,7 @@ First reuse a validated loaded selected session and remove provably redundant en
 
 ### O06 — Use the existing executor for completion observation
 
-**References:** [server.rs:1193](../../crates/nexus-server/src/server.rs#L1193).
+**References:** [server.rs:1193](../../crates/nxa-server/src/server.rs#L1193).
 
 The server starts a named OS watcher thread per bound-model run, polling every 100 ms, with a finite 128-watcher cap. This is bounded and independently settles usage without an SSE consumer, but is a substantial thread/wakeup surface for a small host.
 
@@ -275,7 +279,7 @@ Use an existing-runtime task or one bounded observer owner. Preserve registratio
 
 ### O07 — Apply HTTP read timeouts at buffer refill boundaries
 
-**References:** [http.rs:89](../../crates/nexus-server/src/http.rs#L89), [http.rs:205](../../crates/nexus-server/src/http.rs#L205).
+**References:** [http.rs:89](../../crates/nxa-server/src/http.rs#L89), [http.rs:205](../../crates/nxa-server/src/http.rs#L205).
 
 Each header byte triggers `set_read_deadline` even when `BufReader` already holds the bytes. This can repeatedly configure the socket without another network read. Scan buffered slices and update timeouts before actual refills, retaining the absolute request deadline and head/body caps. Verify slow split headers, partial bodies, malformed authentication headers, and cancellation/closure behavior. Count read/timeout-setting calls before claiming a speedup.
 
@@ -289,7 +293,7 @@ Measure default/local-only versus container-enabled builds at the same source, c
 
 ### O09 — Validate a constrained-device profile before expanding device claims
 
-**References:** [base.jsonc](../../config/base.jsonc), [settings.rs](../../crates/nexus-config/src/settings.rs), [workload.rs:539](../../crates/nexus-container/src/workload.rs#L539), [workload.rs:1124](../../crates/nexus-container/src/workload.rs#L1124).
+**References:** [base.jsonc](../../config/base.jsonc), [settings.rs](../../crates/nxa-config/src/settings.rs), [workload.rs:539](../../crates/nxa-container/src/workload.rs#L539), [workload.rs:1124](../../crates/nxa-container/src/workload.rs#L1124).
 
 Existing settings already cover connection/session counts, queues, tool bytes, deadlines and context budgets. Start with lower validated settings on a small Linux host or appropriately constrained VM; avoid a separate embedded architecture.
 
@@ -299,7 +303,7 @@ Container UID/GID `1000` is a documented prototype choice. The resolver bind fil
 
 ### O10 — Size and reuse Linux metadata buffers
 
-**References:** [fs_access.rs:419](../../crates/nexus-tools/src/fs_access.rs#L419), [fs_access.rs:452](../../crates/nexus-tools/src/fs_access.rs#L452).
+**References:** [fs_access.rs:419](../../crates/nxa-tools/src/fs_access.rs#L419), [fs_access.rs:452](../../crates/nxa-tools/src/fs_access.rs#L452).
 
 Metadata preservation allocates a 1 MiB names buffer and another 1 MiB-capacity value buffer per attribute. Query bounded required sizes and reuse a value buffer where the APIs permit it. Preserve attribute-size ceilings, unsupported-filesystem policy, ownership/mode/ACL handling, and fail-closed behavior. Evaluate this after F01; lower allocation must not weaken metadata or staging privacy.
 
@@ -313,7 +317,7 @@ Metadata preservation allocates a 1 MiB names buffer and another 1 MiB-capacity 
 
 **References:** [ci.yml](../../.github/workflows/ci.yml), [test-release.py](../../scripts/test-release.py), [test-config.py](../../scripts/test-config.py), [docs index](../index.md), [Quickstart](../../QUICKSTART.md), [CONTRIBUTING](../../CONTRIBUTING.md), [SECURITY](../../SECURITY.md).
 
-CI exercises Cargo, benchmark and performance tests, but the release/configuration helper regression scripts and pure container-policy tests are not included in the current workflow. Add these existing offline suites to an appropriate job, with the built `nexus-server` available for helper validation. Avoid another redundant full workspace run.
+CI exercises Cargo, benchmark and performance tests, but the release/configuration helper regression scripts and pure container-policy tests are not included in the current workflow. Add these existing offline suites to an appropriate job, with the built `nxa-server` available for helper validation. Avoid another redundant full workspace run.
 
 Some introductions and manifest comments still describe ephemeral-only sessions, incomplete M0 acceptance, HTTP-only providers, or absent real tools after those descriptions became historical. Align current summaries with implemented scope while retaining dated evidence and production-readiness limitations. Keep the old reviews clearly historical; this report does not automatically supersede accepted decisions.
 
@@ -353,8 +357,8 @@ Each package should be a separate focused change with its relevant tests. Do not
 | --- | --- |
 | `cargo nextest run --workspace --locked --offline --no-fail-fast` inside the restricted execution sandbox | 2,503 passed, 159 failed, 20 skipped; many failures explicitly involved forbidden loopback binds, process inspection, or nested OS sandbox operations. Not classified as 159 product defects. |
 | Same default-feature workspace command outside that sandbox | 2,657 passed, 5 failed, 20 skipped across 122 binaries; all five failures were container `worker_transport` tests, primarily at the five-second context probe. The run is not reported as clean. |
-| `cargo nextest run -p nexus-container --locked --offline -j 1 -E 'test(worker_transport::tests::validates_context_and_runs_fixed_command_with_clean_environment_and_eof)'` outside the sandbox | 1 passed; 83 filtered/skipped. |
-| `cargo nextest run -p nexus-container --locked --offline -j 1 -E 'test(worker_transport::tests::)'` outside the sandbox | All 10 passed; 74 filtered/skipped. This does not erase the workspace-run failures. |
+| `cargo nextest run -p nxa-container --locked --offline -j 1 -E 'test(worker_transport::tests::validates_context_and_runs_fixed_command_with_clean_environment_and_eof)'` outside the sandbox | 1 passed; 83 filtered/skipped. |
+| `cargo nextest run -p nxa-container --locked --offline -j 1 -E 'test(worker_transport::tests::)'` outside the sandbox | All 10 passed; 74 filtered/skipped. This does not erase the workspace-run failures. |
 | `cargo fmt --all -- --check` | Passed. |
 | `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings` | Passed with warnings denied. |
 | `python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'` | 123 passed. Includes the local benchmark edits present during review. |
@@ -368,7 +372,7 @@ Each package should be a separate focused change with its relevant tests. Do not
 | Temporary staging-permission analogue | Observed `0600 → populated 0644 stage → 0600`; not a native Linux Rust/cross-UID test. |
 | Temporary clipboard subprocess probe | Inconclusive helper-start observation; F09 remains source-confirmed. |
 
-The provider probe included the current production provider source verbatim, with same-module probes appended, and linked the compiled workspace dependencies. Runtime probes used the current compiled runtime/core/store interfaces. Their diagnostic results were inspected again by the primary reviewer. Temporary probe files/logs under `/tmp/nexus-review-*` are local review artifacts, not committed regression tests or a required permanent reproduction format.
+The provider probe included the current production provider source verbatim, with same-module probes appended, and linked the compiled workspace dependencies. Runtime probes used the current compiled runtime/core/store interfaces. Their diagnostic results were inspected again by the primary reviewer. Temporary probe files/logs under `/tmp/nxa-review-*` are local review artifacts, not committed regression tests or a required permanent reproduction format.
 
 **Not run:** the complete all-feature/ignored execution suite, Rust doc tests, a fresh release-size/startup benchmark, actual container/image execution, Linux cross-UID/ACL regressions, other architectures/devices, live model protocols, or live certificate compatibility. All-feature Clippy checks compilation/lints for optional paths; it does not establish their runtime behavior.
 

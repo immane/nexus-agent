@@ -1,16 +1,16 @@
-# Nexus Agent — Quickstart
+# nxa — Quickstart
 
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.3.1-alpha**, built on the M0 runtime:
+- Implementation stage: **0.4.0-beta.1**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
-  (`nexus-openai`, HTTP or
+  (`nxa-openai`, HTTP or
   HTTPS through the system `openssl` TLS bridge) and development-mode file
   tools (`host_read`/`host_list`/`host_search`/`host_write`/`host_patch`) plus
   sandboxed `argv` execution (`host_exec`: no implicit shell, configurable network,
-  `sandbox-exec` on macOS, `bwrap` on Linux) via `nexus-tools`, with shared
-  project/temp/protected-path rules in `nexus-permissions`. Operations inside
+  `sandbox-exec` on macOS, `bwrap` on Linux) via `nxa-tools`, with shared
+  project/temp/protected-path rules in `nxa-permissions`. Operations inside
   the project root and temp directories are automatic; other paths need
   approval, and `--strict-tools` restores project-jailed reads with per-call
   confirmation. Web and desktop also import authenticated local command-tool manifests
@@ -47,9 +47,9 @@
 ## Start from source
 
 ```sh
-cargo run -p nexus-headless --locked --offline -- "hello"
+cargo run -p nxa-headless --locked --offline -- "hello"
 # Interactive terminal; configure a provider/model below before submitting:
-cargo run -p nexus-tui --locked --offline
+cargo run -p nxa-tui --locked --offline
 ```
 
 ### Build and install a native release archive
@@ -65,12 +65,13 @@ python3 scripts/test-release.py
 ```
 
 Omit `--offline` only when dependency downloads are intended. The output is
-`dist/nexus-agent-<version>-<rust-host-target>.tar.gz` plus `.tar.gz.sha256`.
+`dist/nxa-<version>-<rust-host-target>.tar.gz` plus `.tar.gz.sha256`.
 Existing output files are never overwritten; use `--output-dir PATH` for a new
 build. Packaging rejects mismatched Python/Rust architectures (including mixed
 Rosetta/native tooling) before building; platform labels come from the Rust
-target. The archive contains three executables, `nexus-config`, `LICENSE`,
-`install.py`, and `manifest.json` with per-file checksums and build provenance.
+target. The archive contains `bin/nxa`, four private programs in `libexec/nxa/`,
+`LICENSE`, `install.py`, and `manifest.json` with per-file checksums and build
+provenance.
 The manifest records commit, dirty state, tracked-diff hash, a content hash of
 existing tracked files plus the release scripts, lockfile hash, compiler and
 features. A dirty or untracked tree is explicitly marked and is
@@ -83,22 +84,38 @@ containing both the archive and its sidecar, then verify its checksum (macOS:
 then extract and install without Cargo or root:
 
 ```sh
-tar -xzf nexus-agent-<version>-<rust-host-target>.tar.gz
-cd nexus-agent-<version>-<rust-host-target>
+tar -xzf nxa-<version>-<rust-host-target>.tar.gz
+cd nxa-<version>-<rust-host-target>
 python3 install.py "$HOME/.local/bin"
 ```
 
-The installer checks host OS/architecture and all four command checksums before
+The installer checks host OS/architecture and all five command checksums before
 copying; it refuses symlink command destinations. It replaces existing regular
 command files, but does not change configuration or history. Installation is
 not transactional: a filesystem error during copying can leave a partial
-installation. Python 3 is also needed by `nexus-config`. Native runtime
+installation. Python 3 is also needed by `nxa config`. Native runtime
 dependencies (system OpenSSL and OS sandbox support, and compatible Linux
 glibc) still apply. Checksums detect corruption, not authenticity. These local
 artifacts are not signed or security-certified releases; container support
 remains experimental and local execution remains the default. Extracted-install
 smoke checks have been run on macOS arm64 and Linux x86_64 reference hosts;
 other architectures and older OS/glibc versions have not been validated.
+
+With the installation directory on `PATH`, use:
+
+```sh
+nxa --help
+nxa config
+nxa tui
+nxa server --port 8471
+nxa headless "hello"  # Scripted test runner, not a live-model client
+```
+
+In an interactive terminal, `nxa` alone opens the TUI. Otherwise it prints help.
+Only `nxa` is installed in the command directory. Its private programs are
+installed in `libexec/nxa/` beside that directory (by default,
+`~/.local/libexec/nxa/`). Keep both directories together and add only the command
+directory to `PATH`. Use a separate installation prefix for each copy of nxa.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and
@@ -112,14 +129,14 @@ browser tab instead. Both paths sign in with a one-use login code. The launcher
 keeps the server token in memory without using the macOS Keychain. Restarting
 the service keeps the same token; quitting and relaunching generates a new
 one. If an older browser tab loses access, use **Open in Default Browser**
-again. **Open Nexus** focuses the built-in window.
+again. **Open nxa** focuses the built-in window.
 If the project is on an external volume, macOS may ask for file access again
 after a new build; allow it in **System Settings → Privacy & Security →
 Files and Folders**. Saved conversations are shared, but browser-local
-appearance and background settings are separate. **About Nexus Agent** shows
+appearance and background settings are separate. **About nxa** shows
 the installed app version. The
 menu can also restart the server, show logs, or quit (which stops the server).
-Restart can stop a stale `nexus-server` owned by the
+Restart can stop a stale `nxa-server` owned by the
 current user and listening on `127.0.0.1:8471`; other listeners are left alone.
 Local tools are off until you choose **Open Project…** in the menu bar or in
 Web Settings → Projects. Confirming a folder restarts the service, interrupts
@@ -156,17 +173,17 @@ remains the default.
 ```sh
 # Replace both references with the exact immutable repo@sha256:digest values
 # for locally available, reviewed development images.
-cargo run -p nexus-tui --features container --locked --offline -- \
+cargo run -p nxa-tui --features container --locked --offline -- \
   --execution container --tools-root "$PWD" \
   --gateway-image 'gateway@sha256:<64-hex-digest>' \
   --container-image 'worker@sha256:<64-hex-digest>'
 
 # The server additionally requires --tools real and its normal auth token.
-cargo run -p nexus-server --features container --locked --offline -- \
+cargo run -p nxa-server --features container --locked --offline -- \
   --tools real --execution container --tools-root "$PWD" \
   --gateway-image 'gateway@sha256:<64-hex-digest>' \
   --container-image 'worker@sha256:<64-hex-digest>' \
-  --auth-token-env NEXUS_SERVER_TOKEN
+  --auth-token-env NXA_SERVER_TOKEN
 ```
 
 These are experimental startup options, not a supported secure deployment
@@ -185,12 +202,12 @@ remains argv-only behind its mandatory OS sandbox.
 
 ```sh
 cargo fmt --all --check
-cargo nextest run -p nexus-runtime --locked --offline
-cargo clippy -p nexus-runtime --all-targets --locked --offline -- -D warnings
+cargo nextest run -p nxa-runtime --locked --offline
+cargo clippy -p nxa-runtime --all-targets --locked --offline -- -D warnings
 # Fallback without nextest:
-cargo test -p nexus-runtime --locked --offline
+cargo test -p nxa-runtime --locked --offline
 # Tools/TUI/server modules are registered in a shared behavior target:
-cargo test -p nexus-tools --test behavior fs_patch --locked --offline
+cargo test -p nxa-tools --test behavior fs_patch --locked --offline
 python3 -m unittest discover -s tools/perf -p 'test_*.py'
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked --offline
 ```
@@ -203,28 +220,28 @@ the full optional suite is documented in [Testing](docs/testing.md).
 
 | Path | What |
 |---|---|
-| `crates/nexus-core` | Domain types, errors, limits, ports. Dependency-free |
-| `crates/nexus-validation` | Closed M0 JSON/schema validator for tool arguments |
-| `crates/nexus-config` | Revision-2 provider/protocol/model/mode config, favourites/recents, revision-1 migration, file persistence |
-| `crates/nexus-context` | Pure context estimation/calibration, safe reduction planning, and untrusted memory projection; no provider/tool I/O |
-| `crates/nexus-fakes` | Scripted deterministic provider/tool/store doubles (test-only) |
-| `crates/nexus-tools` | Real file tools and sandboxed `host_exec`: `host_read`/`host_list`/`host_search`/`host_write`/`host_patch` plus mandatory-OS-sandbox `argv` execution; development adapters accept exact canonical runtime scopes |
-| `crates/nexus-container` | Opt-in container gateway/workload lifecycle, Docker worker transport, container tool composition, and worker/keeper binaries; depends on `nexus-tools` for filesystem executors |
-| `crates/nexus-permissions` | Shared canonical project/temp/protected-path rules for runtime policy and real adapters; session grants stay runtime-owned and non-persistent |
-| `crates/nexus-openai` | Streaming Chat Completions, Responses, and Messages adapters over HTTP/HTTPS |
-| `crates/nexus-runtime` | Single-active-run loop: policy, cancellation, quarantine, ordered events |
-| `crates/nexus-server` | Loopback HTTP frontend: sessions, SSE streams, config-gated selection |
-| `crates/nexus-tui` | TUI with configured live providers and opt-in scripted demo wiring |
-| `crates/nexus-headless` | One-shot machine-output runner over scripted fakes |
-| `crates/nexus-integration` | Cross-crate behavior and regression tests |
+| `crates/nxa-core` | Domain types, errors, limits, ports. Dependency-free |
+| `crates/nxa-validation` | Closed M0 JSON/schema validator for tool arguments |
+| `crates/nxa-config` | Revision-2 provider/protocol/model/mode config, favourites/recents, revision-1 migration, file persistence |
+| `crates/nxa-context` | Pure context estimation/calibration, safe reduction planning, and untrusted memory projection; no provider/tool I/O |
+| `crates/nxa-fakes` | Scripted deterministic provider/tool/store doubles (test-only) |
+| `crates/nxa-tools` | Real file tools and sandboxed `host_exec`: `host_read`/`host_list`/`host_search`/`host_write`/`host_patch` plus mandatory-OS-sandbox `argv` execution; development adapters accept exact canonical runtime scopes |
+| `crates/nxa-container` | Opt-in container gateway/workload lifecycle, Docker worker transport, container tool composition, and worker/keeper binaries; depends on `nxa-tools` for filesystem executors |
+| `crates/nxa-permissions` | Shared canonical project/temp/protected-path rules for runtime policy and real adapters; session grants stay runtime-owned and non-persistent |
+| `crates/nxa-openai` | Streaming Chat Completions, Responses, and Messages adapters over HTTP/HTTPS |
+| `crates/nxa-runtime` | Single-active-run loop: policy, cancellation, quarantine, ordered events |
+| `crates/nxa-server` | Loopback HTTP frontend: sessions, SSE streams, config-gated selection |
+| `crates/nxa-tui` | TUI with configured live providers and opt-in scripted demo wiring |
+| `crates/nxa-headless` | One-shot machine-output runner over scripted fakes |
+| `crates/nxa-integration` | Cross-crate behavior and regression tests |
 | `tools/perf` | stdlib-only startup/readiness measurement harnesses + their tests |
 | `docs/` | Design, contracts, task gates; start at `docs/index.md` |
 
 ## Scripted runs and demo fallback
 
 ```sh
-cargo run -p nexus-headless --locked --offline -- "hello"
-cargo run -p nexus-tui --features demo --locked --offline -- --demo
+cargo run -p nxa-headless --locked --offline -- "hello"
+cargo run -p nxa-tui --features demo --locked --offline -- --demo
 ```
 
 Headless uses scripted provider/tools, has no approval handler, and emits
@@ -244,7 +261,7 @@ of view.
 
 The TUI `demo` Cargo feature is disabled by default, including in release builds;
 without it `--demo` is rejected. For performance measurements it can also be
-enabled in a release build with `cargo build -p nexus-tui --release --features demo`.
+enabled in a release build with `cargo build -p nxa-tui --release --features demo`.
 
 The TUI uses real development tools rooted at the working directory, even with
 `--demo`: project/temp operations apply for real. Demo fallback is available
@@ -264,52 +281,59 @@ referenced by environment-variable name or stored separately by the config
 helper. For environment references, export the variable **before starting the
 TUI in the same shell**. No server is needed.
 
-Configuration lookup uses `NEXUS_CONFIG` when nonempty, otherwise
-`$XDG_CONFIG_HOME/nexus-agent/config.json`, falling back to
-`$HOME/.config/nexus-agent/config.json` (also on macOS). The server additionally
+Configuration lookup uses `NXA_CONFIG` when nonempty, otherwise
+`$XDG_CONFIG_HOME/nxa/config.json`, falling back to
+`$HOME/.config/nxa/config.json` (also on macOS). The server additionally
 accepts `--config PATH`, which takes precedence. The TUI intentionally has no
 provider `--config` flag:
 
 ```sh
-export NEXUS_CONFIG=/path/to/config.json
+export NXA_CONFIG=/path/to/config.json
 ```
 
-From the repository root, build and install the TUI, server, headless binary,
-and interactive config helper to `~/.local/bin` (or pass another install
-directory). Installation requires Cargo, Python 3, and the locked dependencies;
+From the repository root, build and install `nxa` to `~/.local/bin` (or pass
+another command directory). Installation requires Cargo, Python 3, and the
+locked dependencies;
 Cargo may use the network if they are not cached. The installed TUI and server
 include experimental container support; local execution remains the default.
 
 ```sh
 ./scripts/install.sh
-nexus-config
-nexus-config provider
-nexus-config model
-nexus-tui
+nxa config
+nxa config provider
+nxa config model
+nxa
 ```
 
-Run `nexus-config` for the interactive configuration menu. Provider presets
+Cargo package names remain unchanged; for example,
+`cargo run -p nxa-tui` still builds and launches the TUI from source.
+
+Run `nxa config` for the interactive configuration menu. Provider presets
 include DeepSeek, OpenCode Go, local Ollama, OpenAI, Anthropic, OpenRouter,
 and custom endpoints.
 Review the selected endpoint before supplying credentials. Deleting a provider
 can also remove its associated models and their favourites/recent entries only
 after confirmation; deletion of a stored key is a separate choice.
-OpenCode Go requires an active subscription and an API key; Nexus identifies
+OpenCode Go requires an active subscription and an API key; nxa identifies
 its requests and sends a session identifier to the official Go endpoint. Model
 availability and account privacy settings remain subject to the service.
 
 To remove the installed commands while retaining configuration and credentials,
 run `./scripts/uninstall.sh` and confirm. Pass the same install directory if you
 used a custom one: `./scripts/uninstall.sh /path/to/bin`.
+If upgrading from a release that installed `nxa-tui`, `nxa-server`,
+`nxa-headless`, and `nxa-config` directly into `bin`, remove those exact old
+files manually after confirming they belong to that installation. Neither
+installer nor the new uninstaller removes them automatically.
 
-The helper uses the same `NEXUS_CONFIG`/XDG default path. It can save an API key
-in a separate `$XDG_CONFIG_HOME/nexus-agent/credentials.json` file (or
-`$HOME/.config/nexus-agent/credentials.json`), with file mode `0600`. Keys are
+The helper uses the same `NXA_CONFIG`/XDG default path. It can save an API key
+in a separate `$XDG_CONFIG_HOME/nxa/credentials.json` file (or
+`$HOME/.config/nxa/credentials.json`), with file mode `0600`. Keys are
 stored **in plaintext**, not encrypted; other processes running as the same
 user, backups, and development tools with access to that path may read them.
 Keep the credentials directory outside any workspace exposed to tools. The
 helper can also retain an environment-variable reference instead. Python 3 is required at runtime;
-the helper uses the installed `nexus-server` config validator before writing.
+the helper uses the installed `nxa-server` config validator before writing.
 When editing a stored credential, leave the hidden API key prompt blank to keep
 it, enter a new value to replace it, or enter `-` to delete it. A deleted key
 must be replaced before that provider can authenticate. The credentials and
@@ -338,7 +362,7 @@ parent directories, so create the chosen directory first.
 
 Runtime budgets are configured separately from the provider/model file, so TUI
 usage saves cannot flatten operational overrides. Both TUI and server accept an
-optional machine base (`/etc/nexus-agent/base.jsonc`, or `NEXUS_BASE_CONFIG`),
+optional machine base (`/etc/nxa/base.jsonc`, or `NXA_BASE_CONFIG`),
 `--base-config PATH` to select a different base, and repeatable
 `--config-overlay PATH` flags. Layers merge built-in profile defaults → base →
 overlays in command-line order. Use `--check-config` to validate or
@@ -355,7 +379,7 @@ server lifecycle setting, and TUI preference. Its values
 match the existing TUI and ordinary server defaults. Choose it explicitly:
 
 ```sh
-cargo run -p nexus-tui --locked --offline -- --base-config config/base.jsonc
+cargo run -p nxa-tui --locked --offline -- --base-config config/base.jsonc
 ```
 
 For example, a partial overlay can contain:
@@ -397,17 +421,17 @@ immutable gateway and workload image references, and an auth-token environment
 variable. For example, after preparing the images and provider config:
 
 ```sh
-cargo run -p nexus-server --features container --locked --offline -- \
+cargo run -p nxa-server --features container --locked --offline -- \
   --benchmark-pilot \
   --base-config config/benchmark.jsonc \
   --config /path/to/provider-config.json \
   --execution container --tools real \
   --gateway-image 'GATEWAY@sha256:DIGEST' \
   --container-image 'WORKLOAD@sha256:DIGEST' \
-  --auth-token-env NEXUS_BENCH_SMOKE_TOKEN
+  --auth-token-env NXA_BENCH_SMOKE_TOKEN
 ```
 
-Set `NEXUS_BENCH_SMOKE_TOKEN` and the provider credential referenced by the
+Set `NXA_BENCH_SMOKE_TOKEN` and the provider credential referenced by the
 selected user config in the environment of the server process; never put secret
 values in config files or command arguments. Replace the image placeholders
 with valid immutable references. See the [benchmark run notes](docs/research/agent-benchmarks.md)
@@ -463,7 +487,7 @@ this revision before using container tools; old images fail explicitly rather
 than ignoring configured budgets (see [container build instructions](containers/README.md#build-and-checks)).
 
 ```sh
-cargo run -p nexus-tui --locked --offline -- --tools-root /path/to/project
+cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project
 ```
 
 `--tools-root` names the project root (default: the working directory) and
@@ -488,7 +512,7 @@ validation remains blocked. See the [migration record](docs/tasks/08-architectur
 
 **Migration:** local real tools previously denied networking. They now enable it
 by default, in both development and strict modes. To retain the previous offline
-behavior, pass `--network disabled` to `nexus-tui` or `nexus-server`, or supply an
+  behavior, pass `--network disabled` to `nxa tui` or `nxa server`, or supply an
 operational settings overlay before upgrading/restarting:
 
 ```json
@@ -501,11 +525,11 @@ operational settings overlay before upgrading/restarting:
 ```
 
 ```sh
-nexus-tui --network disabled
-nexus-server --network disabled --tools real --tools-root /absolute/project \
-  --auth-token-env NEXUS_SERVER_TOKEN
+nxa tui --network disabled
+nxa server --network disabled --tools real --tools-root /absolute/project \
+  --auth-token-env NXA_SERVER_TOKEN
 # Or use the operational overlay, not the provider/model config.json:
-nexus-tui --config-overlay /absolute/offline.jsonc
+nxa tui --config-overlay /absolute/offline.jsonc
 ```
 
 `--network enabled|disabled` overrides the operational base/overlays. Duplicate
@@ -602,8 +626,8 @@ do not replace the task estimate.
 
 Interactive non-demo runs automatically retain metadata-only runtime diagnostics:
 
-- macOS: `~/Library/Application Support/nexus-agent/logs/tui-runtime.log`
-- Linux/other Unix: `${XDG_STATE_HOME:-$HOME/.local/state}/nexus-agent/logs/tui-runtime.log`
+- macOS: `~/Library/Application Support/nxa/logs/tui-runtime.log`
+- Linux/other Unix: `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/logs/tui-runtime.log`
 
 The current file and one rotated file (`tui-runtime.log.1`) each hold at most
 1 MiB; older records are overwritten on rotation, with no age-based retention.
@@ -648,7 +672,7 @@ A model entry may set `context_window_tokens`, for example `94208` for a
 92 × 1024-token window. A provider may set the same field for its
 `default_model` only; selecting another model does not inherit that limit.
 Explicit model limits take precedence. For the official OpenCode Go endpoint,
-Nexus can also discover the selected model's context window from the public
+nxa can also discover the selected model's context window from the public
 models.dev catalog, without sending provider credentials to the catalog. This
 requires network access and catalog metadata can change; a failed lookup or an
 unknown model leaves the window unknown. Discovered limits are held in memory,
@@ -720,7 +744,7 @@ No live benchmark runs are started by this feature.
 
 ## Test a real LLM (local Ollama, end to end)
 
-The deterministic tests live in `cargo test -p nexus-openai --locked --offline` (loopback
+The deterministic tests live in `cargo test -p nxa-openai --locked --offline` (loopback
 mock, no external API). To run a live model, use an OpenAI-compatible
 endpoint such as Ollama. HTTPS endpoints require the system `openssl`
 executable; certificate and hostname verification remain enabled.
@@ -728,9 +752,9 @@ executable; certificate and hostname verification remain enabled.
 ```sh
 ollama pull llama3.1
 export OLLAMA_API_KEY=dummy   # local Ollama ignores it; the credential gate still requires it set
-export NEXUS_SERVER_TOKEN="$(openssl rand -hex 32)"
-export NEXUS_CONFIG="$(mktemp)"
-cat > "$NEXUS_CONFIG" <<'EOF'
+export NXA_SERVER_TOKEN="$(openssl rand -hex 32)"
+export NXA_CONFIG="$(mktemp)"
+cat > "$NXA_CONFIG" <<'EOF'
 {
   "revision": 2,
   "providers": [
@@ -752,8 +776,8 @@ cat > "$NEXUS_CONFIG" <<'EOF'
 }
 EOF
 # TUI alternative: run this instead of the server in the same shell:
-# cargo run -p nexus-tui --locked --offline -- --tools-root /path/to/project
-cargo run -p nexus-server --locked --offline -- --port 8471 --config "$NEXUS_CONFIG" --auth-token-env NEXUS_SERVER_TOKEN
+# cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project
+cargo run -p nxa-server --locked --offline -- --port 8471 --config "$NXA_CONFIG" --auth-token-env NXA_SERVER_TOKEN
 ```
 
 The temporary config is selected for this shell's runs; remove it after use,
@@ -785,9 +809,9 @@ The composer accepts up to four PNG or JPEG images in the same message, with
 individual previews. You can mix them with text files. Images up to 10 MiB
 are sent unchanged; larger images are resized and converted to JPEG in the
 browser before upload. The combined image upload limit is 20 MiB.
-No model option is required: Nexus sends images in the selected protocol's
+No model option is required: nxa sends images in the selected protocol's
 native format. The service may ignore an image or reject a request if the
-model does not support it; Nexus does not silently resend without the image.
+model does not support it; nxa does not silently resend without the image.
 Use Send or Queue for images; Steer still accepts text only. Up to 192 KiB of
 image data per message is retained for later turns. Remaining images are
 available in the current run only; saved history shows attachment markers.
@@ -795,7 +819,7 @@ Ordinary text pastes are unchanged. Other binary documents are not supported.
 
 Use `/skills` to browse and preview local user Skills in the authenticated Web
 client or macOS app. In the TUI, use `:skills` to list them and
-`:skills user:<name>` to preview one. Place each `SKILL.md` in `skills/<name>/` next to the Nexus
+`:skills user:<name>` to preview one. Place each `SKILL.md` in `skills/<name>/` next to the nxa
 configuration file. Previewing alone does not send a Skill to the model.
 Choose **Use for next task** in the Web preview, or use `:skills use user:<name>`
 in the TUI (`:skills clear` to remove it). The selected body is read when the
@@ -813,8 +837,8 @@ Real local tools remain an explicit startup choice; the web page cannot switch
 the server out of fake mode. Use, for example:
 
 ```sh
-nexus-server --tools real --tools-root /absolute/project \
-  --auth-token-env NEXUS_SERVER_TOKEN
+nxa server --tools real --tools-root /absolute/project \
+  --auth-token-env NXA_SERVER_TOKEN
 ```
 
 Open **Settings** to enter the 64-hex-character bearer token. Projects form a
@@ -882,8 +906,8 @@ secret manager or another secret-safe channel. In the client terminal, read
 it without echoing or putting it in shell history (then export it):
 
 ```sh
-read -s NEXUS_SERVER_TOKEN
-export NEXUS_SERVER_TOKEN
+read -s NXA_SERVER_TOKEN
+export NXA_SERVER_TOKEN
 ```
 
 Session tools stay scripted fakes unless `--tools real` is also passed. This
@@ -893,8 +917,8 @@ present in curl's command-line arguments. The trap removes the file on exit:
 ```sh
 umask 077
 AUTH_CONFIG=$(mktemp)
-trap 'rm -f "$AUTH_CONFIG"; unset NEXUS_SERVER_TOKEN' EXIT
-printf 'header = "Authorization: Bearer %s"\n' "$NEXUS_SERVER_TOKEN" > "$AUTH_CONFIG"
+trap 'rm -f "$AUTH_CONFIG"; unset NXA_SERVER_TOKEN' EXIT
+printf 'header = "Authorization: Bearer %s"\n' "$NXA_SERVER_TOKEN" > "$AUTH_CONFIG"
 SID=$(curl -s --config "$AUTH_CONFIG" -X POST localhost:8471/sessions -d '{"provider":"ollama","model":"local"}' \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['session'])")
 RID=$(curl -s --config "$AUTH_CONFIG" -X POST localhost:8471/sessions/$SID/runs -d '{"input":"say hi in five words"}' \

@@ -43,7 +43,7 @@ replay is supported.
 
 Still open: aggregate presentation of child status beyond inbox counts,
 concurrency and resource measurements, and recovery after restart
-(unconsumed results are not durable). `nexus-headless` remains a
+(unconsumed results are not durable). `nxa-headless` remains a
 fake/test-only runner and does not register delegation. Live validation now
 includes Chat Completions parent/child inference through the Web API and the
 interactive TUI; it is not an automated release gate.
@@ -307,7 +307,7 @@ because it appears in this plan.
   before shipping.
   Follow [development tests](../testing.md): affected-package checks
   sequentially, register new server integration modules in `tests/behavior.rs`,
-  and run `node --test crates/nexus-server/tests/web_*.mjs` if the UI changes.
+  and run `node --test crates/nxa-server/tests/web_*.mjs` if the UI changes.
 - **Usefulness gate:** compare against a single-agent baseline on the same
   repository snapshots and independent tasks (entry-point search, call-chain
   investigation, regression-test discovery, and simple edit proposals). Record

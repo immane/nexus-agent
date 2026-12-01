@@ -77,7 +77,7 @@ def load_suite(path):
 
 def image_names(instance):
     return ("swebench/sweb.eval.x86_64." + instance.replace("__", "_1776_") + ":latest",
-            "nexus-swebench-" + instance + ":diagnostics-v1")
+            "nxa-swebench-" + instance + ":diagnostics-v1")
 
 
 def make_profiles(suite):
@@ -218,7 +218,7 @@ def prepare_image(instance, previous=None, rebuild=False, base_commit=None):
                    if value.startswith(base.rsplit(":", 1)[0] + "@sha256:")), None)
     if not digest:
         raise RuntimeError("pulled official image has no immutable repository digest")
-    print(f"[{instance}] building Nexus adapter", flush=True)
+    print(f"[{instance}] building nxa adapter", flush=True)
     command(["docker", "buildx", "build", "--load", "--platform", "linux/amd64",
              "--build-arg", "TASK_IMAGE=" + digest, "--build-arg", "TASK_BASE_COMMIT=" + base_commit, "-t", derived,
              "-f", HERE / "swebench-task-image.Dockerfile", REPO], timeout=7200)
