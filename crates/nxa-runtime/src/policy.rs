@@ -636,6 +636,36 @@ impl Policy {
         }
         Ok(preview)
     }
+
+    pub(crate) fn tool_started_preview(&self, call: &ToolCall) -> Result<String, AgentError> {
+        match self.approval_preview(call) {
+            Err(error)
+                if error.category() == ErrorCategory::ResourceLimit
+                    && call.tool().name() == "delegate_start" => {}
+            result => return result,
+        }
+        // A display-only summary, never used as the exact approval preview.
+        // The full argument preview already passed the secret check above.
+        let args = parse_object_args(call)?;
+        let role = match args.get("role").and_then(Value::as_str) {
+            Some("explore") => "explore",
+            Some("propose") => "propose",
+            _ => "",
+        };
+        let task = args
+            .get("task")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let end = task.floor_char_boundary(task.len().min(120));
+        let suffix = if end < task.len() { "…" } else { "" };
+        let json = serde_json::json!({
+            "role": role, "task": format!("{}{suffix}", &task[..end]), "task_preview": true,
+        });
+        let escaped = escape_controls(&json.to_string());
+        reject_secret_text(&escaped)?;
+        Ok(format!("delegate_start {escaped}"))
+    }
 }
 
 /// Parses the immutable argument text as a JSON object with the strict
@@ -1394,6 +1424,24 @@ mod tests {
             .expect_err("an over-bound preview is refused");
         assert_eq!(error.message(), "approval preview exceeds its bound");
         assert!(!error.message().contains('q'), "refusals never echo input");
+    }
+
+    #[test]
+    fn helper_start_has_a_bounded_task_summary_without_weakening_approval_preview() {
+        let policy = Policy::m0_test();
+        let task = format!("Inspect the parser: {}", "界".repeat(400));
+        let args = serde_json::json!({"role":"explore","task":task});
+        let helper = call("delegate_start", M0_REVISION, &args.to_string());
+        assert!(policy.approval_preview(&helper).is_err());
+        let preview = policy.tool_started_preview(&helper).unwrap();
+        let summary: Value =
+            serde_json::from_str(preview.strip_prefix("delegate_start ").unwrap()).unwrap();
+        assert_eq!(summary["role"], "explore");
+        assert_eq!(summary["task_preview"], true);
+        let text = summary["task"].as_str().unwrap();
+        assert!(text.starts_with("Inspect the parser: "));
+        assert!(text.ends_with('…'));
+        assert!(preview.len() < MAX_SUMMARY_BYTES);
     }
 
     #[test]

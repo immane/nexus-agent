@@ -1854,6 +1854,29 @@ impl Runtime {
         }
     }
 
+    /// Reads a bounded presentation snapshot without claiming the child result.
+    pub async fn exploration_preview(
+        &self,
+        parent: &RunId,
+        job: &RequestId,
+    ) -> Option<crate::ExplorationPreview> {
+        let state = self.shared.state.lock().await;
+        let owned = state
+            .active
+            .as_ref()
+            .filter(|active| &active.run == parent)
+            .and_then(|active| active.explorations.get(job))
+            .or_else(|| {
+                state
+                    .last
+                    .as_ref()
+                    .filter(|last| &last.run == parent)
+                    .and_then(|last| last.explorations.get(job))
+            })
+            .or_else(|| self.shared.exploration_workers.get(parent, job));
+        owned.map(|job| job.preview())
+    }
+
     pub(crate) async fn exploration_answer(
         &self,
         session: &SessionId,
@@ -4318,7 +4341,7 @@ impl Runtime {
                 EventPayload::ToolStarted(ToolStartedInfo {
                     call: call.call().clone(),
                     tool: call.tool().clone(),
-                    args_preview: self.shared.policy.approval_preview(&call).ok(),
+                    args_preview: self.shared.policy.tool_started_preview(&call).ok(),
                 }),
             );
             apply_required_control_outcome(active, delivery);
@@ -9562,8 +9585,26 @@ mod cov_runtime_private {
         }
 
         fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
+            self.stream_with_sink(request, context, &|_| {})
+        }
+
+        fn supports_incremental_streaming(&self) -> bool {
+            true
+        }
+
+        fn stream_with_sink(
+            &self,
+            request: &ModelRequest,
+            context: &ProviderContext,
+            sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+        ) -> Vec<ProviderEvent> {
             assert!(request.enabled_tools().is_empty());
             assert_eq!(request.conversation().len(), 1);
+            let text = ProviderEvent::TextDelta {
+                item_key: "answer".into(),
+                text: self.name.into(),
+            };
+            sink(text.clone());
             self.started.send(self.name).unwrap();
             let _ = self
                 .release
@@ -9574,10 +9615,7 @@ mod cov_runtime_private {
                 return vec![ProviderEvent::Failed(error)];
             }
             vec![
-                ProviderEvent::TextDelta {
-                    item_key: "answer".into(),
-                    text: self.name.into(),
-                },
+                text,
                 ProviderEvent::TurnFinished(
                     nxa_core::TurnFinished::try_new(
                         nxa_core::FinishReason::Stop,
@@ -9656,6 +9694,20 @@ mod cov_runtime_private {
                 .unwrap()
                 .unwrap();
             assert_ne!(first, second);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let a_preview = runtime.exploration_preview(&parent, &a).await.unwrap();
+                    let b_preview = runtime.exploration_preview(&parent, &b).await.unwrap();
+                    assert!(a_preview.status.is_none() && b_preview.status.is_none());
+                    if a_preview.text == "answer-a" && b_preview.text == "answer-b" {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("both previews publish before either child is released");
+            assert!(runtime.exploration_preview(&unrelated, &b).await.is_none());
             runtime
                 .start_exploration(&parent, c.clone(), "explore c", provider_c, vec![])
                 .await
@@ -9678,6 +9730,9 @@ mod cov_runtime_private {
             };
             assert_eq!(result.outcome, RunOutcome::Completed);
             assert_eq!(result.text, "answer-b");
+            let preview = runtime.exploration_preview(&parent, &b).await.unwrap();
+            assert_eq!(preview.text, result.text);
+            assert_eq!(preview.status, Some(result.status()));
             assert_eq!(
                 runtime.await_exploration(&parent, &b).await,
                 crate::ExplorationWait::Collected

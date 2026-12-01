@@ -2038,6 +2038,23 @@ impl Server {
                     },
                 )
             }),
+            Route::HelperPreview { session, run, job } => self.with_session(session, |entry| {
+                let (Ok(run), Ok(job)) = (RunId::new(run), RequestId::new(job)) else {
+                    return Some(json_response(400, &json::error_body("invalid helper identity")));
+                };
+                let runtime = entry.runtime.lock().expect("runtime lockable").clone();
+                Some(match self.handle.block_on(runtime.exploration_preview(&run, &job)) {
+                    Some(preview) => json_response(
+                        200,
+                        &body_json(serde_json::json!({
+                            "status": preview.status.map_or("running", |status| status.as_str()),
+                            "text": preview.text,
+                            "truncated": preview.truncated,
+                        })),
+                    ),
+                    None => json_response(404, &json::error_body("unknown helper")),
+                })
+            }),
             Route::ListInbox { session } => self.with_session(session, |entry| {
                 let mut inbox = entry.inbox.lock().expect("inbox lockable");
                 inbox.expire_children(Instant::now());
@@ -4326,6 +4343,12 @@ enum Route<'a> {
     SideQuestion {
         session: &'a str,
     },
+    /// `GET /sessions/{sid}/runs/{rid}/helpers/{job}`.
+    HelperPreview {
+        session: &'a str,
+        run: &'a str,
+        job: &'a str,
+    },
     /// `GET /sessions/{sid}/inbox`.
     ListInbox {
         session: &'a str,
@@ -4463,6 +4486,9 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
             decision: Decision::Deny,
         },
         ("GET", ["", "sessions", session, "runs", run, "events"]) => Route::Events { session, run },
+        ("GET", ["", "sessions", session, "runs", run, "helpers", job]) => {
+            Route::HelperPreview { session, run, job }
+        }
         ("GET", ["", "config"]) => Route::Config,
         ("POST", ["", "config", "thinking"]) => Route::UpdateThinking,
         ("POST", ["", "config", "favourites"]) => Route::AddFavourite,

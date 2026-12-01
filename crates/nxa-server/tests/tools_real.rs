@@ -645,7 +645,7 @@ fn exploration_delivery_fixture(queue: bool) {
     let port = listener.local_addr().unwrap().port();
     let server = std::sync::Arc::new(server);
     let web = std::thread::spawn(move || {
-        for _ in 0..if queue { 5 } else { 3 } {
+        for _ in 0..if queue { 5 } else { 6 } {
             server.handle_connection(listener.accept().unwrap().0);
         }
     });
@@ -667,6 +667,26 @@ fn exploration_delivery_fixture(queue: bool) {
     let outcomes = tool_outcomes(port, session, parent, wanted);
     assert_eq!(outcomes.len(), wanted);
     mock.join().unwrap();
+    if !queue {
+        let accepted: Value =
+            serde_json::from_str(outcomes[1]["content"].as_str().unwrap()).unwrap();
+        let job = accepted["job_id"].as_str().unwrap();
+        let get_preview = |run, token: &str| {
+            round_trip(
+                port,
+                &format!(
+                    "GET /sessions/{session}/runs/{run}/helpers/{job} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nauthorization: Bearer {token}\r\n\r\n",
+                ),
+            )
+        };
+        assert_eq!(get_preview(parent, &"b".repeat(64)).0, 401);
+        assert_eq!(get_preview("unrelated-run", &"a".repeat(64)).0, 404);
+        let (status, preview) = get_preview(parent, &"a".repeat(64));
+        assert_eq!(status, 200, "{preview}");
+        assert_eq!(preview["status"], "completed");
+        assert_eq!(preview["text"], "fixture confirmed");
+        assert_eq!(preview["truncated"], false);
+    }
     if queue {
         let (status, inbox) = round_trip(
             port,

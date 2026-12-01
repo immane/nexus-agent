@@ -1777,6 +1777,34 @@ kbd,
   font-style: italic;
 }
 
+.tool-card[data-kind="delegate"] > summary > .tool-target {
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.tool-card[data-kind="delegate"] > summary > .tool-status {
+  margin-left: 0;
+}
+
+.helper-response-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.helper-response-expand {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.helper-response pre {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tool-note {
   margin: 0;
   color: var(--muted);
@@ -3150,6 +3178,22 @@ dialog {
 
 dialog.skills-dialog {
   width: min(42rem, calc(100% - 2rem));
+}
+
+dialog.helper-response-dialog {
+  width: min(46rem, calc(100% - 2rem));
+}
+
+dialog.helper-response-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.helper-response-modal-body {
+  min-height: 0;
+  padding: 0 18px 18px;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .skills-body {

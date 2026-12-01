@@ -2324,10 +2324,8 @@ function renderChildCompletion(item) {
   // An adopted follow-up and its own event can both report the same job.
   if (known?.shown) return;
   if (job) {
-    state.delegateJobs.set(job, { ...known, state: status, shown: true });
-    if (known?.statusElement) {
-      known.statusElement.textContent = `Result ${delegateStatusLabel(status).toLowerCase()}`;
-    }
+    if (known?.response) updateHelperResponse(known, status, item.text, item.truncated === true);
+    state.delegateJobs.set(job, Object.assign(known || {}, { state: status, shown: true }));
   }
   const result = node('details', 'helper-card');
   result.dataset.status = status;
@@ -2877,6 +2875,9 @@ function showParkedSession(id, view) {
     }
   } finally {
     state.replayingSession = false;
+  }
+  for (const helper of state.delegateJobs.values()) {
+    if (helper.response) void watchHelperResponse(helper);
   }
   state.streaming = state.sessionStreams.get(id)?.receiving === true;
   renderPromptInbox(view.inbox);
@@ -5303,9 +5304,9 @@ function delegatePresentation(tool, args) {
     facts.push(`Delivery: ${typeof args.delivery === 'string' ? args.delivery : 'default'}`);
     return {
       label: 'HELPER', kind: 'delegate', targetKnown: Boolean(task),
-      target: task ? `${delegateRoleLabel(role)} · ${task}` : `${delegateRoleLabel(role)} task`,
-      sections: task ? [{ label: 'Task', text: task }] : [],
-      facts,
+      target: task ? `${delegateRoleLabel(role)} · ${task.replace(/\s+/g, ' ').trim()}` : 'Task preview unavailable',
+      sections: task ? [{ label: args.task_preview ? 'Task preview' : 'Task', text: task }] : [],
+      facts: args.task_preview ? [] : facts,
       delegate: { start: true, role, task },
     };
   }
@@ -5322,12 +5323,14 @@ function delegatePresentation(tool, args) {
 function delegateStatusLabel(status) {
   switch (status) {
     case 'accepted': return 'Started';
+    case 'running': return 'Running';
     case 'completed': return 'Completed';
     case 'collected': return 'Already collected';
     case 'timed-out': return 'Timed out';
     case 'limit-reached': return 'Limit reached';
     case 'cancelled': return 'Cancelled';
     case 'failed': return 'Failed';
+    case 'refused': return 'Refused';
     default: return status ? String(status) : 'Unknown';
   }
 }
@@ -5336,6 +5339,143 @@ function delegateUsageText(input, output) {
   if (!Number.isFinite(input) && !Number.isFinite(output)) return '';
   const part = (value) => Number.isFinite(value) ? formatCompactTokens(value) : '—';
   return `Helper usage ${part(input)} in · ${part(output)} out`;
+}
+
+// Only inspect a live helper while its card or Markdown dialog is open.
+// Each watcher belongs to a single card and stops on settlement or detachment.
+let openHelperResponse = null;
+let helperResponseDialog = null;
+
+function createHelperResponse(record, job) {
+  const section = node('div', 'tool-section helper-response');
+  const heading = node('div', 'helper-response-heading');
+  heading.append(node('span', 'tool-label', 'Response'));
+  const expand = node('button', 'helper-response-expand', 'Open Markdown');
+  expand.type = 'button';
+  heading.append(expand);
+  const text = node('pre');
+  const note = node('p', 'tool-note');
+  note.setAttribute('role', 'status');
+  section.append(heading, note, text);
+  record.resultSlot.append(section);
+
+  const helper = {
+    role: record.delegate.role, task: record.delegate.task, state: 'running',
+    run: state.historyRender?.run ?? state.run,
+    session: state.historyRender ? null : state.session,
+    record, job, text: '', truncated: false, response: { text, note },
+    controller: null,
+  };
+  record.root.addEventListener('toggle', () => watchHelperResponse(helper));
+  expand.addEventListener('click', () => showHelperResponse(helper));
+  paintHelperResponse(helper);
+  if (record.root.open) watchHelperResponse(helper);
+  return helper;
+}
+
+function paintHelperResponse(helper) {
+  const { text, note } = helper.response;
+  const label = delegateStatusLabel(helper.state);
+  const message = helper.unavailable ? 'Live preview unavailable.'
+    : helper.truncated ? 'Response preview truncated.'
+    : helper.text ? ''
+    : helper.role === 'propose' ? 'Proposals are shown in Collect after verification.'
+    : helper.state === 'running' ? helper.session ? 'Waiting for a reply…' : 'Live replies are not saved.'
+    : 'No reply available.';
+  if (text.textContent !== helper.text) {
+    const follow = text.scrollHeight - text.scrollTop - text.clientHeight < 48;
+    text.textContent = helper.text;
+    if (follow) text.scrollTop = text.scrollHeight;
+  }
+  text.hidden = !helper.text;
+  note.textContent = message;
+  note.hidden = !message;
+  if (openHelperResponse === helper) {
+    const status = helperResponseDialog.querySelector('#helper-response-status');
+    const prose = helperResponseDialog.querySelector('#helper-response-markdown');
+    const body = helperResponseDialog.querySelector('.helper-response-modal-body');
+    const follow = helperResponseDialog.open && body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+    status.textContent = message ? `${label} · ${message}` : label;
+    renderMarkdown(prose, helper.text);
+    if (follow) body.scrollTop = body.scrollHeight;
+  }
+}
+
+function updateHelperResponse(helper, status, text, truncated) {
+  const changed = status !== helper.state || text !== helper.text
+    || truncated !== helper.truncated || helper.unavailable;
+  helper.state = status;
+  helper.text = text;
+  helper.truncated = truncated;
+  helper.unavailable = false;
+  if (status !== 'running') helper.controller?.abort();
+  if (!changed) return;
+  const tone = status === 'running' ? 'running' : status === 'completed' ? 'ok'
+    : status === 'failed' || status === 'refused' ? 'error' : 'busy';
+  setStatus(helper.record.status, delegateStatusLabel(status), tone);
+  helper.record.root.dataset.state = tone;
+  paintHelperResponse(helper);
+  renderHelperStatus();
+}
+
+function showHelperResponse(helper) {
+  if (!helperResponseDialog) {
+    helperResponseDialog = document.querySelector('#helper-response-dialog');
+    helperResponseDialog.addEventListener('close', () => {
+      const previous = openHelperResponse;
+      openHelperResponse = null;
+      helperResponseDialog.querySelector('#helper-response-markdown').replaceChildren();
+      if (previous) watchHelperResponse(previous);
+    });
+  }
+  openHelperResponse = helper;
+  helperResponseDialog.querySelector('#helper-response-title').textContent = `${delegateRoleLabel(helper.role)} response`;
+  const task = helperResponseDialog.querySelector('#helper-response-task');
+  task.textContent = helper.task || `Job ${shortJob(helper.job)}`;
+  helperResponseDialog.querySelector('.helper-response-modal-body').scrollTop = 0;
+  paintHelperResponse(helper);
+  helperResponseDialog.showModal();
+  watchHelperResponse(helper);
+}
+
+async function watchHelperResponse(helper) {
+  const { session, run, job, record } = helper;
+  const visible = () => record.root.isConnected && session === state.session
+    && (record.root.open || (openHelperResponse === helper && helperResponseDialog?.open));
+  if (!session || !run || helper.state !== 'running' || !visible()) {
+    helper.controller?.abort();
+    return;
+  }
+  if (helper.controller && !helper.controller.signal.aborted) return;
+  const controller = new AbortController();
+  helper.controller = controller;
+  const path = `/sessions/${encodeURIComponent(session)}/runs/${encodeURIComponent(run)}/helpers/${encodeURIComponent(job)}`;
+  try {
+    while (!controller.signal.aborted && visible() && helper.state === 'running') {
+      try {
+        const preview = await api(path, { signal: controller.signal });
+        if (controller.signal.aborted || !visible()) break;
+        if (typeof preview?.text !== 'string' || typeof preview.status !== 'string') {
+          helper.unavailable = true;
+          paintHelperResponse(helper);
+          break;
+        }
+        updateHelperResponse(helper, preview.status, preview.text, preview.truncated === true);
+      } catch (error) {
+        if (controller.signal.aborted || !visible()) break;
+        if (!helper.unavailable) {
+          helper.unavailable = true;
+          paintHelperResponse(helper);
+        }
+        if (error.status === 404 || error.status === 401) break;
+      }
+      if (helper.state === 'running' && !controller.signal.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+  } finally {
+    if (helper.controller === controller) helper.controller = null;
+  }
 }
 
 // Replaces the raw JSON output of a helper tool with its task state, result
@@ -5352,14 +5492,14 @@ function finishDelegateTool(record, content, toolSucceeded) {
   const job = typeof value.job_id === 'string' ? value.job_id : record.delegate.job;
   if (record.delegate.start) {
     if (toolSucceeded && status === 'accepted' && job) {
-      state.delegateJobs.set(job, {
-        role: record.delegate.role, task: record.delegate.task, state: 'running', run: state.run,
-        statusElement: record.status,
-      });
+      state.delegateJobs.set(job, createHelperResponse(record, job));
+      if (!record.targetKnown) record.target.textContent = `Job ${shortJob(job)} · Task preview unavailable`;
     }
   } else if (job) {
     const known = state.delegateJobs.get(job);
-    if (known) known.state = status || 'unknown';
+    if (known?.response && status && status !== 'collected') {
+      updateHelperResponse(known, status, typeof value.text === 'string' ? value.text : '', value.truncated === true);
+    }
     if (typeof value.text === 'string' && value.text) {
       appendToolSection(record.resultSlot, { label: 'Result', text: value.text });
     }
@@ -5974,7 +6114,10 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   state.inFlightUnknown = false;
   state.lastOutcome = detail.outcome || null;
   for (const job of state.delegateJobs.values()) {
-    if (job.state === 'running' && detail.outcome !== 'completed') job.state = 'cancelled';
+    if (job.run === run && job.state === 'running' && detail.outcome !== 'completed') {
+      if (job.response) updateHelperResponse(job, 'cancelled', '', false);
+      else job.state = 'cancelled';
+    }
   }
   const outcome = selectedOutcome(detail.outcome);
   setRunStatus(outcome, outcomeTone(detail.outcome));

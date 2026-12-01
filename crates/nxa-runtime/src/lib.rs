@@ -19,7 +19,7 @@ pub mod transport;
 
 pub use delegation::{
     ExplorationClaim, ExplorationDelivery, ExplorationHandoff, ExplorationParent,
-    ExplorationProposal, ExplorationResult, ExplorationRole, ExplorationWait,
+    ExplorationPreview, ExplorationProposal, ExplorationResult, ExplorationRole, ExplorationWait,
 };
 pub use policy::Policy;
 pub use runtime::{RunState, Runtime, RuntimeConfig, SessionStoreHandle};

@@ -33,11 +33,25 @@ class Element {
 function fixture() {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const conversation = new Element('div');
+  const dialog = new Element('dialog');
+  const dialogFields = new Map();
+  dialog.querySelector = (selector) => {
+    if (!dialogFields.has(selector)) dialogFields.set(selector, new Element('div'));
+    return dialogFields.get(selector);
+  };
+  dialog.showModal = () => { dialog.open = true; };
+  const requests = [];
+  const ticks = [];
   const context = vm.createContext({
+    AbortController,
     document: {
       createElement: (tag) => new Element(tag),
       createTextNode: (text) => new Element('#text', text),
+      querySelector: () => dialog,
     },
+    api: (path, { signal }) => new Promise(resolve => requests.push({ path, signal, resolve })),
+    setTimeout: (tick) => ticks.push(tick),
+    renderMarkdown: (prose, text) => { prose.textContent = `Markdown: ${text}`; },
     dom: { conversation },
     flushText() {},
     markStreamingDone() {},
@@ -52,17 +66,18 @@ function fixture() {
   vm.runInContext(`
     const MAX_TOOL_CHARS = 64000;
     const HIDDEN_TOOL_NAMES = new Set(['host_read', 'host_list']);
-    const state = { tools: new Map(), delegateJobs: new Map(), approvals: new Map(), run: 'run-1' };
+    const state = { tools: new Map(), delegateJobs: new Map(), approvals: new Map(), run: 'run-1', session: 'session-1' };
     function appendNode(card) {
       closeCommandGroup(dom.conversation.lastElementChild);
       if (state.historyRender) card.dataset.historySequence = String(state.historyRender.sequence);
+      card.isConnected = true;
       dom.conversation.append(card);
     }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
     ${source.slice(source.indexOf('function showApproval('), source.indexOf('/* Usage */'))}
   `, context);
-  return { cards: conversation.children, run: (code) => vm.runInContext(code, context) };
+  return { cards: conversation.children, dialog, requests, ticks, run: (code) => vm.runInContext(code, context) };
 }
 
 test('structured approval exposes the complete input as literal text', () => {
@@ -370,17 +385,72 @@ test('helper tools show the delegated task and record the running job', () => {
 
 test('collecting a helper result shows its text, usage, and verified proposal', () => {
   const { cards, run } = fixture();
-  run(`state.delegateJobs.set('job-1', { role: 'propose', task: 'tidy parser', state: 'running' })`);
+  run(`startTool({ call: 'start', tool: 'delegate_start', args_preview: '{"role":"propose","task":"tidy parser"}' });
+    finishTool({ call: 'start', outcome: { status: 'Succeeded', content: '{"job_id":"job-1","status":"accepted"}' } });`);
   run(`startTool({ call: 'wait', tool: 'delegate_await', args_preview: 'delegate_await {"job_id":"job-1"}' })`);
-  assert.equal(cards[0].children[0].children[0].textContent, 'COLLECT');
-  assert.match(cards[0].children[0].textContent, /Propose · tidy parser/);
+  assert.equal(cards[1].children[0].children[0].textContent, 'COLLECT');
+  assert.match(cards[1].children[0].textContent, /Propose · tidy parser/);
   run(`finishTool({ call: 'wait', outcome: { status: 'Succeeded', content: JSON.stringify({
     job_id: 'job-1', status: 'completed', input_tokens: 1200, output_tokens: 80,
     proposal: { path: 'src/a.rs', old_text: 'a', new_text: 'b' } }) } })`);
   assert.equal(run(`state.delegateJobs.get('job-1').state`), 'completed');
-  assert.match(cards[0].textContent, /Proposed edit · src\/a\.rs/);
-  assert.match(cards[0].textContent, /Helper usage 1200 in · 80 out/);
+  assert.match(cards[1].textContent, /Proposed edit · src\/a\.rs/);
+  assert.match(cards[1].textContent, /Helper usage 1200 in · 80 out/);
   assert.equal(run(`state.tools.get('wait').outputSection.hidden`), true, 'raw JSON output is replaced');
+});
+
+test('Helper card and Markdown dialog update from the same job until it settles', async () => {
+  const { cards, dialog, requests, ticks, run } = fixture();
+  run(`startTool({ call: 'start', tool: 'delegate_start',
+      args_preview: '{"role":"explore","task":"read\\\\n the parser…","task_preview":true}' });
+    finishTool({ call: 'start', outcome: { status: 'Succeeded', content: '{"job_id":"job-1","status":"accepted"}' } });`);
+  const card = cards[0];
+  assert.match(card.children[0].textContent, /Explore · read the parser…/);
+  assert.match(card.textContent, /Task preview/i);
+  assert.equal(requests.length, 0, 'collapsed helpers do not fetch previews');
+
+  card.open = true;
+  card.listeners.toggle();
+  assert.equal(requests[0].path, '/sessions/session-1/runs/run-1/helpers/job-1');
+  const response = run(`state.delegateJobs.get('job-1').response`);
+  requests[0].resolve({ status: 'running', text: '**partial**', truncated: false });
+  await new Promise(setImmediate);
+  assert.equal(response.text.textContent, '**partial**');
+  assert.match(card.children[0].textContent, /Running/);
+
+  const expand = run(`state.tools.get('start').resultSlot.children[0].children[0].children[1]`);
+  expand.listeners.click();
+  assert.equal(dialog.open, true);
+  const markdown = dialog.querySelector('#helper-response-markdown');
+  assert.equal(markdown.textContent, 'Markdown: **partial**');
+  card.open = false;
+  card.listeners.toggle();
+  ticks.shift()();
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 2, 'the open dialog keeps the same watcher alive');
+  requests[1].resolve({ status: 'completed', text: '## Final', truncated: false });
+  await new Promise(setImmediate);
+  assert.equal(markdown.textContent, 'Markdown: ## Final');
+  assert.equal(response.text.textContent, '## Final');
+  assert.match(card.children[0].textContent, /Completed/);
+  assert.equal(ticks.length, 0);
+});
+
+test('Collect replaces a pending helper preview and ignores a late poll', async () => {
+  const { cards, requests, run } = fixture();
+  run(`startTool({ call: 'start', tool: 'delegate_start' });
+    finishTool({ call: 'start', outcome: { status: 'Succeeded', content: '{"job_id":"job-1","status":"accepted"}' } });`);
+  assert.match(cards[0].children[0].textContent, /Job job-1 · Task preview unavailable/);
+  cards[0].open = true;
+  cards[0].listeners.toggle();
+  run(`startTool({ call: 'wait', tool: 'delegate_await', args_preview: '{"job_id":"job-1"}' });
+    finishTool({ call: 'wait', outcome: { status: 'Succeeded',
+      content: '{"job_id":"job-1","status":"completed","text":"final reply"}' } });`);
+  assert.equal(requests[0].signal.aborted, true);
+  requests[0].resolve({ status: 'running', text: 'stale reply' });
+  await new Promise(setImmediate);
+  assert.equal(run(`state.delegateJobs.get('job-1').response.text.textContent`), 'final reply');
+  assert.match(cards[0].children[0].textContent, /Completed/);
 });
 
 test('unparseable helper output keeps the raw view', () => {
