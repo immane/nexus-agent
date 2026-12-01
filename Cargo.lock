@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-config"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-core",
  "nxa-validation",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-container"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -232,25 +232,25 @@ dependencies = [
 
 [[package]]
 name = "nxa-context"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-core",
 ]
 
 [[package]]
 name = "nxa-core"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 
 [[package]]
 name = "nxa-fakes"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-core",
 ]
 
 [[package]]
 name = "nxa-headless"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-integration"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-openai"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -288,11 +288,11 @@ dependencies = [
 
 [[package]]
 name = "nxa-permissions"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 
 [[package]]
 name = "nxa-runtime"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-context",
  "nxa-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-server"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-config",
  "nxa-container",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-session"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-core",
  "nxa-validation",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-tools"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-tui"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "crossterm",
  "nxa-config",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-validation"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "nxa-core",
  "serde",
