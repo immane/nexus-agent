@@ -990,26 +990,43 @@ function updateSessionTreeItem(item, entry, savedBusy) {
   item.dataset.state = entry.current
     ? state.active ? 'active' : 'current'
     : entry.activity || (entry.active ? 'open' : 'idle');
-  const [open, oldRemove] = item.children;
+  if (entry.saved) item.dataset.saved = 'true';
+  else delete item.dataset.saved;
+  const [open] = item.children;
   open.disabled = savedBusy;
   const title = (entry.current && state.sessionTitle) || entry.title;
   updateSessionTreeLabel(open, title, sessionTreeMeta(entry));
   if (entry.current) open.setAttribute('aria-current', 'true');
   else open.removeAttribute('aria-current');
-  if (!entry.saved) {
-    oldRemove?.remove();
-    return;
+  updateSessionTreeAction(item, savedBusy);
+}
+
+function updateSessionTreeAction(item, savedBusy) {
+  // A running row cannot offer deletion, so the spinner takes the same slot
+  // and stays aligned with the delete button on neighboring rows.
+  const action = item.dataset.state === 'active' ? 'activity' : item.dataset.saved ? 'delete' : '';
+  const session = item.dataset.session;
+  if ((item.dataset.action || '') !== action) {
+    item.children[1]?.remove();
+    if (action === 'activity') {
+      const activity = node('span', 'tree-session-activity');
+      activity.setAttribute('aria-hidden', 'true');
+      item.append(activity);
+    } else if (action === 'delete') {
+      const remove = node('button', 'tree-session-delete', '×');
+      remove.type = 'button';
+      remove.dataset.session = session;
+      remove.title = 'Delete saved session';
+      remove.setAttribute('aria-label', 'Delete saved session');
+      remove.addEventListener('click', () => void deleteSavedSession(session));
+      item.append(remove);
+    }
+    if (action) item.dataset.action = action;
+    else delete item.dataset.action;
   }
-  const remove = oldRemove || node('button', 'tree-session-delete', '×');
-  if (!oldRemove) {
-    remove.type = 'button';
-    remove.dataset.session = entry.session;
-    remove.title = 'Delete saved session';
-    remove.setAttribute('aria-label', 'Delete saved session');
-    remove.addEventListener('click', () => void deleteSavedSession(entry.session));
-    item.append(remove);
+  if (action === 'delete') {
+    item.children[1].disabled = savedBusy || state.historyLoading || sessionDeleteLocked(session);
   }
-  remove.disabled = savedBusy || state.historyLoading || sessionDeleteLocked(entry.session);
 }
 
 function projectActionIcon(kind) {
@@ -1052,9 +1069,10 @@ async function updateProjectCatalog(project, name) {
     renderProjectsList();
     renderSidebarTree();
     updateSessionDisplay();
-    const message = name === undefined ? `Removed ${project.label || project.name}.` : `Renamed project to ${name}.`;
-    sidebarProjectStatus(message, 'ok');
-    setFormStatus(dom.projectStatus, message, 'ok');
+    // The updated project row is its own confirmation. Clear stale errors
+    // instead of leaving a success note that never expires.
+    sidebarProjectStatus('', '');
+    setFormStatus(dom.projectStatus, '');
     return true;
   } catch (error) {
     if (state.connectGeneration === generation && name === undefined) {
@@ -1133,8 +1151,8 @@ function editProjectName(project) {
 }
 
 async function removeSidebarProject(project) {
-  if (!state.connected || state.projectSaving || state.active || state.submitting || state.connecting
-    || state.historyLoading || state.inFlightUnknown || project.id === 'default') return;
+  if (!state.connected || state.projectSaving || sessionSwitchLocked() || anyRunningSession()
+    || state.historyLoading || project.id === 'default') return;
   if (!window.confirm(`Remove ${project.label || project.name} from nxa and permanently delete its sessions? The project folder and its files will not be deleted.`)) return;
   try {
     await updateProjectCatalog(project);
@@ -1168,6 +1186,7 @@ function appendProjectMenu(row, project, index, disabled) {
       hidePopoverIfOpen(panel);
       action?.();
     });
+    if (kind === 'remove') trigger.removeAction = item;
     panel.append(item);
   };
   append('edit', 'Edit', () => editProjectName(project));
@@ -1322,7 +1341,9 @@ function renderSidebarTree() {
 
 function updateSidebarProjectControls() {
   const switchLocked = sessionSwitchLocked();
-  const menuLocked = !state.connected || switchLocked || anyRunningSession() || Boolean(state.projectSaving);
+  // Opening the menu is safe during a run. Only removal waits for active work.
+  const menuLocked = !state.connected || state.connecting || Boolean(state.projectSaving);
+  const removeLocked = menuLocked || switchLocked || anyRunningSession() || state.historyLoading;
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-toggle')) {
     button.disabled = !state.connected || state.connecting;
   }
@@ -1331,9 +1352,16 @@ function updateSidebarProjectControls() {
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-menu')) {
     button.disabled = menuLocked;
-    if (button.disabled) {
+    if (menuLocked) {
       const menu = document.getElementById(button.getAttribute('popovertarget'));
       if (menu) hidePopoverIfOpen(menu);
+    }
+    const remove = button.removeAction;
+    if (remove) {
+      remove.disabled = removeLocked;
+      remove.title = removeLocked
+        ? 'Wait for active work to finish before removing this project'
+        : '';
     }
   }
   dom.addProjectSidebar.disabled = !state.connected || !state.projects?.enabled;
@@ -2096,6 +2124,7 @@ function syncCurrentSessionTree() {
     const [open] = item.children;
     updateSessionTreeLabel(open, state.sessionTitle || open.children[0].textContent,
       `${describeModelLabel()} · ${currentSessionStateLabel()}`);
+    updateSessionTreeAction(item, sessionSwitchLocked() || Boolean(state.projectSaving));
   }
 }
 
@@ -6098,6 +6127,7 @@ async function resumeIfNeeded() {
         'run-state-unknown',
         { label: 'Start new session', run: () => startNewSession({ force: true }) },
       );
+      updateSessionDisplay();
     } else {
       state.inFlightUnknown = true;
       setRunStatus('Run state unavailable', 'error');
@@ -6113,13 +6143,13 @@ async function resumeIfNeeded() {
   }
   removeNotice('run-state-unknown');
   const snapshot = result.snapshot;
-  updateSessionDisplay();
   if (snapshot.lifecycle === 'finalized') {
     finishRun({ outcome: snapshot.outcome }, { fromSnapshot: true });
     return;
   }
   state.active = true;
   state.inFlightUnknown = false;
+  updateSessionDisplay();
   updateControls();
   if (Array.isArray(snapshot.pending_approvals) && snapshot.pending_approvals.length && !state.pendingApprovalSeen) {
     addNotice(

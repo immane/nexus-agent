@@ -822,6 +822,9 @@ body[data-sidebar="closed"] .sidebar {
 
 .project-edit-dialog {
   width: min(360px, calc(100% - 32px));
+  /* The global dialog frame is fixed-height; this compact form sizes to content. */
+  height: fit-content;
+  max-height: calc(100dvh / var(--ui-scale, 1) - 48px - var(--workspace-titlebar-inset, 0px));
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -967,10 +970,18 @@ body[data-sidebar="closed"] .sidebar {
   white-space: nowrap;
 }
 
-/* A running session shows a small spinner in place of a timestamp. */
-.tree-session[data-state="active"] .tree-session-open::after {
-  content: "";
+/* A running session shows a spinner in the delete action's slot. */
+.tree-session-activity {
   flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+}
+
+.tree-session-activity::after {
+  content: "";
   width: 10px;
   height: 10px;
   border: 1.5px solid color-mix(in srgb, var(--accent) 30%, transparent);
@@ -1038,7 +1049,7 @@ body[data-sidebar="closed"] .sidebar {
   }
 }
 
-/* Disabled row actions should not appear when a run locks the sidebar. */
+/* Unavailable row actions should not appear when the sidebar is not usable. */
 .section-add:disabled,
 .tree-project-add:disabled,
 .tree-project-menu:disabled,

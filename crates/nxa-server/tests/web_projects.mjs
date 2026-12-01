@@ -84,6 +84,44 @@ test('blank project names are omitted so the server derives the folder name', as
   assert.match(f.dom.projectStatus.textContent, /Added Folder with spaces/);
 });
 
+test('a successful rename clears status instead of leaving a permanent note', async () => {
+  const sidebarStatus = { textContent: 'old note', hidden: false, dataset: {} };
+  const dom = { projectStatus: { textContent: 'old error', dataset: { state: 'error' } } };
+  const state = { connected: true, projectSaving: false, connectGeneration: 1, projects: { enabled: true } };
+  const context = vm.createContext({
+    state,
+    dom,
+    document: { querySelector: selector => selector === '#sidebar-project-status' ? sidebarStatus : null },
+    api: async (path, options) => {
+      assert.equal(path, '/projects/proj-a/rename');
+      assert.equal(options.method, 'POST');
+      assert.equal(options.body.name, 'Nxa');
+      return { enabled: true, projects: [{ id: 'proj-a', name: 'Nxa' }] };
+    },
+    setStatus(element, text, tone) {
+      element.textContent = text;
+      if (tone) element.dataset.state = tone;
+      else delete element.dataset.state;
+    },
+    setFormStatus(element, text, tone) {
+      element.textContent = text;
+      if (tone) element.dataset.state = tone;
+      else delete element.dataset.state;
+    },
+    populateProjects() {}, renderProjectsList() {}, renderSidebarTree() {},
+    updateSessionDisplay() {}, updateControls() {},
+  });
+  vm.runInContext(source.slice(source.indexOf('function sidebarProjectStatus('), source.indexOf('function forgetRemovedProjectSessions(')), context);
+  const updated = await vm.runInContext("updateProjectCatalog({ id: 'proj-a', label: 'Old' }, 'Nxa')", context);
+  assert.equal(updated, true);
+  assert.equal(state.projectSaving, false);
+  assert.deepEqual(state.projects.projects, [{ id: 'proj-a', name: 'Nxa' }]);
+  assert.equal(sidebarStatus.textContent, '');
+  assert.equal(sidebarStatus.hidden, true);
+  assert.equal(dom.projectStatus.textContent, '');
+  assert.equal(dom.projectStatus.dataset.state, undefined);
+});
+
 test('cancelled, failed, malformed and stale folder results preserve the current selection', async () => {
   for (const kind of ['cancel', 'failure', 'malformed', 'stale']) {
     const f = fixture();

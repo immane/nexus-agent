@@ -16,6 +16,21 @@ test('disabled sidebar actions stay hidden without removing their layout space',
   }
 });
 
+test('a running session spinner shares the delete action geometry', () => {
+  assert.match(rule('.tree-session-activity'), /width:\s*24px\s*;/);
+  assert.match(rule('.tree-session-activity'), /height:\s*24px\s*;/);
+  assert.match(rule('.tree-session-activity'), /margin-right:\s*4px\s*;/);
+  assert.match(rule('.tree-session-delete'), /width:\s*24px\s*;/);
+  assert.match(rule('.tree-session-delete'), /margin-right:\s*4px\s*;/);
+  assert.doesNotMatch(css, /data-state="active"\]\s*\.tree-session-open::after/);
+});
+
+test('compact dialogs size to their content instead of the settings frame', () => {
+  for (const selector of ['.project-edit-dialog', 'dialog.side-question']) {
+    assert.match(rule(selector), /height:\s*fit-content\s*;/, selector);
+  }
+});
+
 test('collapsed command summaries stay on one line and only open summaries wrap', () => {
   assert.match(rule('.tool-target'), /white-space:\s*nowrap\s*;/);
   assert.match(rule('.tool-target'), /text-overflow:\s*ellipsis\s*;/);

@@ -235,7 +235,9 @@ as folder rows with their sessions indented as single-line titles. Selecting a
 session highlights its row without moving it. A running session shows a spinner,
 and a saved session whose runtime is still loaded on the server shows a small dot.
 Model and status text stay in the row tooltip and accessible name. Add and delete
-actions appear on hover or focus.
+actions appear on hover or focus. A project's action menu stays available while a
+run is active so Edit and Reveal in Finder remain reachable; Remove waits until
+active work and history loads finish.
 Without projects, sessions are listed directly under a Sessions label. Rows show
 no timestamps because `GET /sessions` does not report one. **Settings** is the
 last row of the sidebar; with the sidebar collapsed it is reached by expanding
