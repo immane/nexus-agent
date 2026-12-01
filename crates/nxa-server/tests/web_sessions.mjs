@@ -87,6 +87,8 @@ function fixture() {
     ${source.slice(source.indexOf('function describeModelLabel('), source.indexOf('function updateModelDisplay('))}
     ${source.slice(source.indexOf('function selectedOutcome('), source.indexOf('function outcomeTone('))}
     ${source.slice(source.indexOf('function currentSessionStateLabel('), source.indexOf('function syncCurrentSessionTree('))}
+    ${source.slice(source.indexOf('function sessionSwitchLocked('), source.indexOf('function updateProjectTreeState('))}
+    ${source.slice(source.indexOf('function savedRestorePending('), source.indexOf('function clearSavedView('))}
     ${source.slice(source.indexOf('const COLLAPSED_PROJECTS_KEY'), source.indexOf('function setFormStatus('))}
   `, context);
   return {
@@ -165,25 +167,26 @@ test('disabled history keeps the current session visible and explains the settin
   assert.match(dom.sidebarTree.textContent, /--session-store/);
 });
 
-test('saved actions disable during live work', () => {
-  const { state, dom, run, setIndex } = fixture();
+test('live work keeps session navigation available and prevents deleting only the busy session', () => {
+  const { state, dom, run, evaluate, setIndex } = fixture();
   state.savedSessions = [{ session: 'sess-a', title: 'Task', messages: 2, active: false }];
   setIndex({ 'sess-a': { project: 'proj-a' } });
   run();
   const [item] = dom.sidebarTree.querySelectorAll('.tree-session');
   assert.equal(item.children[0].disabled, false);
   assert.equal(item.children[1].disabled, false);
+  state.parkedSessions = new Map([['sess-a', { activity: 'approval' }]]);
   state.active = true;
-  // updateControls applies the busy state; render alone keeps the initial state.
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-  const start = source.lastIndexOf('  const savedBusy = state.active');
+  const start = source.lastIndexOf('  const savedBusy = sessionSwitchLocked()');
   const end = source.indexOf('  for (const record of state.approvals.values())');
-  const context = vm.createContext({ state, dom });
-  vm.runInContext(source.slice(source.indexOf('function savedRestorePending('),
-    source.indexOf('function clearSavedView(')), context);
-  vm.runInContext(source.slice(start, end), context);
-  assert.equal(item.children[0].disabled, true);
+  evaluate(source.slice(start, end));
+  assert.equal(Boolean(item.children[0].disabled), false);
   assert.equal(item.children[1].disabled, true);
+  run();
+  const [waiting] = dom.sidebarTree.querySelectorAll('.tree-session');
+  assert.equal(waiting.dataset.state, 'approval');
+  assert.match(waiting.children[0].title, /Awaiting approval/);
 });
 
 test('without projects the sidebar lists sessions directly under a sessions label', () => {

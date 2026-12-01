@@ -8,6 +8,14 @@ const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}
   .map(([, selectors, body]) => ({ selectors: selectors.trim(), body }));
 const rule = (selector) => rules.filter((entry) => entry.selectors === selector).at(-1)?.body ?? '';
 
+test('disabled sidebar actions stay hidden without removing their layout space', () => {
+  for (const action of ['.section-add', '.tree-project-add', '.tree-project-menu', '.tree-session-delete']) {
+    const disabled = rules.find(({ selectors }) => selectors.split(',').some(selector => selector.trim() === `${action}:disabled`));
+    assert.match(disabled?.body ?? '', /visibility:\s*hidden\s*;/, action);
+    assert.doesNotMatch(disabled.body, /display:\s*none\s*;/, action);
+  }
+});
+
 test('collapsed command summaries stay on one line and only open summaries wrap', () => {
   assert.match(rule('.tool-target'), /white-space:\s*nowrap\s*;/);
   assert.match(rule('.tool-target'), /text-overflow:\s*ellipsis\s*;/);

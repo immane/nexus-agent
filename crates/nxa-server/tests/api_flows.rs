@@ -643,6 +643,41 @@ fn a_cancel_during_the_approval_wait_terminates_the_run_as_cancelled() {
     assert_eq!(late["run"], run, "it names the settled run");
 }
 
+#[test]
+fn parallel_sessions_stream_independently_and_cancel_only_the_target() {
+    let port = spawn_server();
+    let a = create_session(port);
+    let b = create_session(port);
+    let run_a = submit(port, &a, r#"{"input":"first conversation"}"#);
+    let mut stream_a = Stream::attach(port, &a, &run_a);
+    let (notice_a, _) = stream_a.take_until(|event| event["kind"] == "approval-required");
+    let (approval_a, call_a) = grant_identity(&notice_a);
+
+    let run_b = submit(port, &b, r#"{"input":"second conversation"}"#);
+    let mut stream_b = Stream::attach(port, &b, &run_b);
+    stream_b.take_until(|event| event["kind"] == "approval-required");
+    let (status, reply) = post(port, &cancel_path(&b, &run_b), "{}");
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(
+        terminal_event(&stream_b.drive_to_terminal(|_| {}))["detail"]["outcome"],
+        "cancelled"
+    );
+
+    let (status, snapshot) = get(port, &snapshot_path(&a, &run_a));
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["lifecycle"], "active");
+    assert!(pending_approvals(&snapshot).contains(&approval_a));
+    let body = serde_json::json!({ "approval": approval_a, "call": call_a });
+    let (status, reply) = post(
+        port,
+        &decision_path(&a, &run_a, "approve"),
+        &body.to_string(),
+    );
+    assert_eq!(status, 200, "{reply}");
+    let events = drive_granted(port, &a, &run_a, &mut stream_a);
+    assert_eq!(terminal_event(&events)["detail"]["outcome"], "completed");
+}
+
 /// The snapshot is the sync source of truth a reconnecting client reads: it
 /// lists the live grant while the run waits, drops it the moment the grant is
 /// answered, gains each recorded outcome as the run settles, and ends with the

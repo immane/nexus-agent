@@ -48,13 +48,17 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function fixture(respond) {
+function fixture(respond, streams) {
   const state = {
     connected: true, session: 'old', selection: { provider: 'local', model: 'fast' },
     connecting: false, historyLoading: false, submitting: false, inFlightUnknown: false,
     sessionProvider: 'local', sessionModel: 'slow', sessionProjectId: 'project-a',
     savedPersistence: true, choices: [], projects: { enabled: true },
     projectChoices: [], savedSessions: [], approvals: new Map(),
+    sessionStreams: new Map(), parkedSessions: new Map(), inboxFollowers: new Map(),
+    sessionViewGeneration: 0,
+    assistantItems: new Map(), reasoningItems: new Map(), tools: new Map(),
+    delegateJobs: new Map(), notices: new Map(), noticeKeys: new Set(),
   };
   const dom = new Proxy({}, { get(target, key) {
     return target[key] ||= {
@@ -72,6 +76,7 @@ function fixture(respond) {
   const makeNode = (tag, css, text) => ({
     tag, css, text, textContent: text, dataset: {}, children: [], isConnected: true,
     get childElementCount() { return this.children.length; },
+    get childNodes() { return this.children; },
     setAttribute() {},
     append(...children) { this.children.push(...children); },
     prepend(...children) { this.children.unshift(...children); },
@@ -98,7 +103,7 @@ function fixture(respond) {
       return { session: 'saved' };
     },
     savedSessionMeta: () => ({}), rememberSession() {}, rememberCurrentSession() {},
-    stopStream() {}, resetRunState() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
+    stopSessionStream() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
     updateSessionDisplay() {}, populateModels() {}, renderPromptInbox(inbox) { state.inbox = inbox; },
     refreshSavedSessions: async () => {}, setRunStatus: (label) => statuses.push(label),
     projectImageObserver: undefined, observeProjectImages() {},
@@ -117,6 +122,7 @@ function fixture(respond) {
       }));
     },
     AbortController,
+    MAX_SSE_FRAME_CHARS: 1024,
     setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
     addNotice: (_, message, key, action) => {
@@ -125,7 +131,10 @@ function fixture(respond) {
       notices.push(notice);
       return notice;
     },
-    node: makeNode, flushText() {}, appendNode: message => messages.push(message),
+    node: makeNode, flushText() {}, appendNode(message) {
+      messages.push(message);
+      dom.conversation.append(message);
+    },
     imageMime: file => file.type === 'image/png' ? file.type : null,
     clearDraftAttachments() { state.attachmentDraft = []; state.attachmentDraftId = null; },
     renderDraftAttachments() {},
@@ -144,12 +153,33 @@ function fixture(respond) {
     context,
   );
   for (const [start, end] of [
+    ['function sessionSwitchLocked(', 'function updateProjectTreeState('],
     ['async function loadSessionHistory(', 'function renderHistoricalAssistant('],
-    ['function currentSavedView(', 'function resetRunState('],
+    ['function currentSavedView(', 'function setSessionTitleFromInput('],
     ['async function ensureSession(', '/* Sending */'],
     ['function inboxImageRetry(', 'async function askSideQuestion('],
     ['async function sendMessage(', '// True when an assistant message'],
   ]) vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
+  if (streams) {
+    Object.assign(context, {
+      fetch: streams.fetch, TextDecoder, MAX_STREAM_RETRIES: 2,
+      document: { hidden: false },
+      removeNotice() {}, markStreamingDone() {},
+      appendAssistantText: ({ text }) => messages.push({ session: state.session, text }),
+      finishRun: ({ outcome }) => {
+        state.active = false;
+        state.runTerminal = true;
+        state.lastOutcome = outcome;
+      },
+    });
+    for (const [start, end] of [
+      ['function inboxMayStartRun(', 'function inboxImageRetry('],
+      ['async function attachStream(', '/* Markdown */'],
+      ['function showApproval(', '/* Usage */'],
+      ['async function fetchSnapshot(', '/* Interface settings */'],
+      ['async function cancelRun(', '/* Initial state */'],
+    ]) vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
+  }
   return {
     state, dom, requests, notices, messages, rendered, statuses, run: (code) => vm.runInContext(code, context),
     tick() {
@@ -161,6 +191,218 @@ function fixture(respond) {
     fail() { failure = new Error('offline'); },
   };
 }
+
+function streamFixture() {
+  const streams = new Map();
+  const requests = [];
+  return {
+    requests,
+    fetch: async (path, { signal }) => {
+      const body = new ReadableStream({ start(controller) { streams.set(path, { controller, signal }); } });
+      requests.push(path);
+      return { ok: true, body };
+    },
+    emit(path, seq, kind, detail = {}) {
+      streams.get(path).controller.enqueue(Buffer.from(`data: ${JSON.stringify({ seq, kind, detail })}\n\n`));
+    },
+    close(path) { streams.get(path).controller.close(); },
+    aborted(path) { return streams.get(path).signal.aborted; },
+  };
+}
+
+test('two conversations keep independent streams, drafts, approvals and cancellation targets', async () => {
+  const streams = streamFixture();
+  const a = '/sessions/old/runs/run-a/events';
+  const b = '/sessions/saved/runs/run-b/events';
+  const f = fixture(path => {
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.endsWith('/restore')) return { session: 'saved' };
+    if (path === '/sessions/saved/runs') return { reply: 'accepted', run: 'run-b' };
+    if (path.endsWith('/cancel') || path.endsWith('/approve')) return { reply: 'accepted' };
+    assert.fail(`unexpected request: ${path}`);
+  }, streams);
+  f.run("startDisplayingRun('run-a', 'A')");
+  await f.settled();
+  f.dom.message.value = 'draft for A';
+  await f.run("openSavedSession('saved')");
+  f.tick();
+  await f.settled();
+  f.dom.message.value = 'question for B';
+  await f.run('sendMessage()');
+  await f.settled();
+  assert.deepEqual(streams.requests, [a, b]);
+  assert.equal(streams.aborted(a), false);
+
+  streams.emit(a, 1, 'approval-required', { approval: 'approve-a', call: 'call-a' });
+  streams.emit(b, 1, 'assistant-text', { text: 'answer for B' });
+  await f.settled();
+  assert.equal(f.state.parkedSessions.get('old').activity, 'approval');
+  assert.equal(f.state.approvals.size, 0);
+  assert.equal(f.messages.at(-1).text, 'answer for B');
+  await f.run('cancelRun()');
+  assert.equal(f.requests.at(-1).path, '/sessions/saved/runs/run-b/cancel');
+
+  await f.run("openSavedSession('old')");
+  assert.equal(f.dom.message.value, 'draft for A');
+  assert.equal(f.state.run, 'run-a');
+  const approval = f.state.approvals.get('approve-a');
+  assert.equal(approval.call, 'call-a');
+  await f.run("decide(state.approvals.get('approve-a'), true)");
+  assert.equal(f.requests.at(-1).path, '/sessions/old/runs/run-a/approve');
+  assert.equal(f.requests.at(-1).body.call, 'call-a');
+  assert.deepEqual(streams.requests, [a, b], 'switching must not attach competing streams');
+
+  streams.emit(b, 2, 'run-finished', { outcome: 'cancelled' });
+  streams.close(b);
+  streams.emit(a, 2, 'run-finished', { outcome: 'completed' });
+  streams.close(a);
+  await f.settled();
+  assert.equal(f.state.lastOutcome, 'completed');
+  assert.equal(f.state.parkedSessions.get('saved').activity, 'completed');
+});
+
+test('the next queued run is observed even if its conversation remains in the background', async () => {
+  const streams = streamFixture();
+  const first = '/sessions/old/runs/first/events';
+  const second = '/sessions/old/runs/second/events';
+  const f = fixture(path => {
+    if (path === '/sessions/old/inbox') return { items: [], recent: [{ run: 'first' }, { run: 'second', input: 'Follow-up' }] };
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    assert.fail(`unexpected request: ${path}`);
+  }, streams);
+  f.run("startDisplayingRun('first', 'Original')");
+  await f.run("openSavedSession('saved')");
+  streams.emit(first, 1, 'run-finished', { outcome: 'completed' });
+  streams.close(first);
+  await f.settled();
+  assert.deepEqual(streams.requests, [first, second]);
+  streams.emit(second, 1, 'assistant-text', { text: 'background answer' });
+  await f.settled();
+  assert.equal(f.state.session, 'saved');
+  assert.equal(f.messages.some(message => message.text === 'background answer'), false);
+  await f.run("openSavedSession('old')");
+  assert.equal(f.state.run, 'second');
+  assert.equal(f.messages.at(-1).text, 'background answer');
+  assert.deepEqual(streams.requests, [first, second]);
+  assert.equal(f.requests.some(r => r.method === 'POST'), false);
+  streams.emit(second, 2, 'run-finished', { outcome: 'completed' });
+  streams.close(second);
+  await f.settled();
+});
+
+test('reopening a run recovers when it was parked during a pending snapshot check', async () => {
+  const streams = streamFixture();
+  const events = '/sessions/old/runs/first/events';
+  const snapshots = [deferred(), deferred()];
+  let checks = 0;
+  const f = fixture(path => {
+    if (path === '/sessions/old/snapshot?run=first') return snapshots[checks++].promise;
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    assert.fail(`unexpected request: ${path}`);
+  }, streams);
+  f.run("startDisplayingRun('first', 'Original')");
+  streams.close(events);
+  await f.settled();
+  assert.equal(checks, 1);
+  await f.run("openSavedSession('saved')");
+  assert.equal(f.state.parkedSessions.get('old').activity, 'interrupted');
+  await f.run("openSavedSession('old')");
+  assert.equal(checks, 2);
+  snapshots[0].resolve({ lifecycle: 'finalized', outcome: 'completed' });
+  await f.settled();
+  assert.equal(f.state.active, true, 'the obsolete request must not change the reopened view');
+  snapshots[1].resolve({ lifecycle: 'finalized', outcome: 'completed' });
+  await f.settled();
+  assert.equal(f.state.active, false);
+  assert.equal(f.state.lastOutcome, 'completed');
+  assert.deepEqual(streams.requests, [events]);
+});
+
+for (const resume of ['tab becomes visible', 'conversation is reopened']) {
+  test(`queued runs missed while hidden are picked up when the ${resume}`, async () => {
+    const streams = streamFixture();
+    const first = '/sessions/old/runs/first/events';
+    const second = '/sessions/old/runs/second/events';
+    let admitted = false;
+    const f = fixture(path => {
+      if (path === '/sessions/old/inbox') {
+        return admitted
+          ? { items: [], active_run: 'second', recent: [{ run: 'first' }, { run: 'second' }] }
+          : { items: [{ id: 'queued' }], recent: [{ run: 'first' }] };
+      }
+      if (path.includes('/history?')) return { items: [], next_before: 1 };
+      assert.fail(`unexpected request: ${path}`);
+    }, streams);
+    f.run("startDisplayingRun('first', 'Original')");
+    await f.run("openSavedSession('saved')");
+    f.run('document.hidden = true');
+    streams.emit(first, 1, 'run-finished', { outcome: 'completed' });
+    streams.close(first);
+    await f.settled();
+    assert.equal(f.state.inboxFollowers.size, 0);
+    assert.deepEqual(streams.requests, [first]);
+
+    admitted = true;
+    f.run('document.hidden = false');
+    if (resume === 'tab becomes visible') {
+      f.run('resumeInboxFollowers()');
+      await f.settled();
+      assert.equal(f.state.session, 'saved');
+      assert.deepEqual(streams.requests, [first, second]);
+    }
+    await f.run("openSavedSession('old')");
+    await f.settled();
+    assert.equal(f.state.run, 'second');
+    assert.deepEqual(streams.requests, [first, second]);
+    streams.emit(second, 1, 'run-finished', { outcome: 'completed' });
+    streams.close(second);
+    await f.settled();
+  });
+}
+
+test('parked transcript overflow still delivers exact approvals and terminal events', async () => {
+  const streams = streamFixture();
+  const events = '/sessions/old/runs/first/events';
+  const f = fixture(path => {
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    assert.fail(`unexpected request: ${path}`);
+  }, streams);
+  f.run("startDisplayingRun('first', 'Original')");
+  await f.run("openSavedSession('saved')");
+  assert.equal(f.dom.disconnect.disabled, true);
+  for (let seq = 1; seq <= 6; seq += 1) {
+    streams.emit(events, seq, 'assistant-text', { text: 'a'.repeat(900) });
+  }
+  streams.emit(events, 7, 'approval-required', { approval: 'expired', call: 'call-expired' });
+  streams.emit(events, 8, 'tool-finished', { call: 'call-expired', outcome: { status: 'Denied', effect: 'NotStarted' } });
+  streams.emit(events, 9, 'approval-required', { approval: 'pending', call: 'call-pending', args_preview: '{"file":"notes.md"}' });
+  await f.settled();
+  assert.equal(f.state.parkedSessions.get('old').activity, 'approval');
+  assert.ok(f.state.parkedSessions.get('old').eventChars <= f.run('MAX_PARKED_EVENT_CHARS'));
+
+  await f.run("openSavedSession('old')");
+  assert.equal(f.state.approvals.has('expired'), false);
+  const approval = f.state.approvals.get('pending');
+  assert.equal(approval.call, 'call-pending');
+  assert.equal(approval.argumentDetails.children[1].textContent, '{"file":"notes.md"}');
+  assert.match(f.notices.at(-1).textContent, /transcript content was omitted/);
+
+  await f.run("openSavedSession('saved')");
+  for (let seq = 10; seq <= 15; seq += 1) {
+    streams.emit(events, seq, 'assistant-text', { text: 'b'.repeat(900) });
+  }
+  streams.emit(events, 16, 'run-finished', { outcome: 'completed' });
+  streams.close(events);
+  await f.settled();
+  assert.equal(f.state.parkedSessions.get('old').activity, 'completed');
+  assert.equal(f.state.sessionStreams.has('old'), false);
+  assert.equal(Boolean(f.dom.disconnect.disabled), false);
+  await f.run("openSavedSession('old')");
+  assert.equal(f.state.lastOutcome, 'completed');
+});
 
 test('history is visible before restore and sending early preserves the draft without auto-submission', async () => {
   const restoring = deferred();
@@ -303,7 +545,7 @@ test('a live run is attached only after history is visible and its saved records
   const opening = f.run("openSavedSession('saved')");
   f.tick();
   await f.settled();
-  assert.equal(f.state.active, undefined);
+  assert.equal(f.state.active, false);
   history.resolve({ items: [{ sequence: 1, run: 'past' }, { sequence: 2, run: 'live' }], next_before: 1 });
   await opening;
   assert.deepEqual(f.rendered, [[1]]);

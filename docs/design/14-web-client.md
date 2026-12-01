@@ -159,6 +159,18 @@ Reloading or closing the page does not cancel an active run. Reading durable
 history never starts or reattaches a run; the Web client checks for a live run
 after the background runtime restore.
 
+While the window stays open, different sessions can run concurrently. Switching
+conversations keeps each active session's event stream and queue follow-up
+separate from the visible chat. The sidebar indicates background runs and
+pending approvals; reopening the session shows its progress and exact approval
+controls. If a background transcript reaches its in-memory limit, the client
+marks it incomplete but keeps reading approvals and run outcomes. Queue
+tracking resumes when the tab becomes visible again or the session is reopened.
+Sending additional prompts to the same session still queues them.
+Cancelling a run affects only its own session. Different sessions can still
+share the same working directory; parallel changes to the same files are not
+isolated by the conversation switch.
+
 When the server starts with `--session-store DIRECTORY`, the sidebar lists saved
 sessions from `GET /sessions`, reads bounded pages from
 `GET /sessions/{id}/history`, restores context without replaying tools, and can

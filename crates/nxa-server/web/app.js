@@ -229,10 +229,10 @@ const state = {
   askingAside: false,
   runTerminal: false,
   streaming: false,
-  streamController: null,
-  streamGeneration: 0,
-  reconnectTimer: 0,
-  retries: 0,
+  sessionStreams: new Map(),
+  parkedSessions: new Map(),
+  inboxFollowers: new Map(),
+  sessionViewGeneration: 0,
   lastSeq: null,
   assistantItems: new Map(),
   reasoningItems: new Map(),
@@ -484,12 +484,13 @@ function scrollToBottom() {
 
 function scrollToBottomSoon() {
   if (!state.pinned) return;
+  const session = state.session;
   scrollToBottom();
   requestAnimationFrame(() => {
-    if (state.pinned) scrollToBottom();
+    if (state.session === session && state.pinned) scrollToBottom();
   });
   setTimeout(() => {
-    if (state.pinned) scrollToBottom();
+    if (state.session === session && state.pinned) scrollToBottom();
   }, 120);
 }
 
@@ -611,6 +612,7 @@ async function api(path, options = {}) {
 }
 
 function markUnauthorized() {
+  stopAllSessionStreams();
   clearSavedView({ keepSelection: true });
   state.connected = false;
   state.savedPersistence = false;
@@ -833,6 +835,16 @@ function buildSessionGroups() {
       project: enabled && typeof project === 'string' ? project : '',
     });
   }
+  for (const [id, view] of state.parkedSessions || []) {
+    const found = entries.find(entry => entry.session === id);
+    const activity = view.activity;
+    if (found) Object.assign(found, { activity, outcome: view.outcome });
+    else entries.push({
+      session: id, title: view.fields.sessionTitle || 'New conversation', messages: 0,
+      activity, outcome: view.outcome, active: false, current: false, saved: false,
+      project: enabled ? view.fields.sessionProjectId || '' : '',
+    });
+  }
   for (const entry of entries) {
     const group = enabled ? byId.get(entry.project) : null;
     (group || unassigned).sessions.push(entry);
@@ -845,15 +857,20 @@ function buildSessionGroups() {
 
 function sessionTreeMeta(entry) {
   if (entry.current) return `${describeModelLabel()} · ${currentSessionStateLabel()}`;
+  if (entry.activity === 'completed') return selectedOutcome(entry.outcome);
+  if (entry.activity) return { active: 'Running', approval: 'Awaiting approval',
+    interrupted: 'Check run status', queued: 'Queued' }[entry.activity];
   return `${entry.messages || 0} items · ${entry.active ? 'open' : 'saved'}`;
 }
 
 function appendSessionTreeItem(panel, entry, savedBusy) {
   const item = node('div', 'tree-session');
   item.dataset.session = entry.session;
+  if (entry.current) item.dataset.current = 'true';
+  if (entry.outcome) item.dataset.outcome = entry.outcome;
   item.dataset.state = entry.current
     ? state.active ? 'active' : 'current'
-    : entry.active ? 'open' : 'idle';
+    : entry.activity || (entry.active ? 'open' : 'idle');
   const open = node('button', 'tree-session-open');
   open.type = 'button';
   open.disabled = savedBusy;
@@ -871,7 +888,7 @@ function appendSessionTreeItem(panel, entry, savedBusy) {
     remove.dataset.session = entry.session;
     remove.title = 'Delete saved session';
     remove.setAttribute('aria-label', 'Delete saved session');
-    remove.disabled = savedBusy;
+    remove.disabled = savedBusy || sessionDeleteLocked(entry.session);
     remove.addEventListener('click', () => void deleteSavedSession(entry.session));
     item.append(remove);
   }
@@ -1088,7 +1105,7 @@ function renderProjectGroup(group, index, { savedBusy, projectBusy, currentProje
   row.append(toggle);
 
   if (group.id) {
-    appendProjectMenu(row, group, index, !state.connected || projectBusy);
+    appendProjectMenu(row, group, index, !state.connected || projectBusy || anyRunningSession());
     const add = node('button', 'tree-project-add');
     add.type = 'button';
     add.disabled = !state.connected || projectBusy;
@@ -1125,8 +1142,8 @@ function renderSidebarTree() {
   const visible = [...groups];
   if (unassigned.sessions.length) visible.push(unassigned);
 
-  const savedBusy = state.active || state.submitting || state.connecting || state.inFlightUnknown;
-  const projectBusy = state.active || state.submitting || state.connecting || state.projectSaving;
+  const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
+  const projectBusy = state.submitting || state.connecting || state.projectSaving;
   if (projectsEnabled) {
     visible.forEach((group, index) => {
       dom.sidebarTree.append(renderProjectGroup(group, index, { savedBusy, projectBusy, currentProject }));
@@ -1154,7 +1171,7 @@ function renderSidebarTree() {
 }
 
 function updateSidebarProjectControls() {
-  const busy = state.active || state.submitting || state.connecting;
+  const busy = state.submitting || state.connecting || state.cancelling || state.deciding;
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-toggle')) {
     button.disabled = !state.connected || busy;
   }
@@ -1162,7 +1179,7 @@ function updateSidebarProjectControls() {
     button.disabled = !state.connected || busy;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-project-menu')) {
-    button.disabled = !state.connected || busy || Boolean(state.projectSaving);
+    button.disabled = !state.connected || busy || anyRunningSession() || Boolean(state.projectSaving);
     if (button.disabled) hidePopoverIfOpen(document.getElementById(button.getAttribute('popovertarget')));
   }
   dom.addProjectSidebar.disabled = !state.connected || !state.projects?.enabled;
@@ -1178,7 +1195,7 @@ function selectProjectChoice(id) {
 }
 
 function toggleProjectGroup(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting) return;
+  if (!state.connected || state.connecting) return;
   const key = projectCollapseKey(id);
   const collapsed = !state.collapsedProjects.has(key);
   if (collapsed) state.collapsedProjects.add(key);
@@ -1196,7 +1213,7 @@ function toggleProjectGroup(id) {
 }
 
 function startSessionInProject(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting) return;
+  if (!state.connected || sessionSwitchLocked()) return;
   const choice = state.projectChoices.find((entry) => entry.id === id);
   if (!choice) return;
   if (state.session) {
@@ -1779,7 +1796,7 @@ async function connect(candidate) {
     dom.connectionDetail.textContent = 'Expected exactly 64 hexadecimal characters.';
     return false;
   }
-  if (state.connecting) return false;
+  if (state.connecting || (state.connected && anyRunningSession())) return false;
 
   const generation = ++state.connectGeneration;
   const previous = { connected: state.connected, credential: state.credential };
@@ -1879,7 +1896,9 @@ async function connect(candidate) {
 }
 
 function disconnect() {
-  if (state.active || state.submitting || state.connecting) return;
+  if (anyRunningSession() || state.submitting || state.connecting) return;
+  stopAllSessionStreams();
+  state.parkedSessions.clear();
   clearSavedView({ keepSelection: true });
   state.connectGeneration += 1;
   state.connected = false;
@@ -1915,6 +1934,24 @@ function syncCurrentSessionTree() {
     const [meta] = item.querySelectorAll('.tree-session-meta');
     if (meta) meta.textContent = `${describeModelLabel()} · ${currentSessionStateLabel()}`;
   }
+}
+
+function sessionSwitchLocked() {
+  return Boolean(state.submitting || state.connecting || state.inFlightUnknown
+    || state.cancelInFlight || state.deciding || state.askingAside);
+}
+
+function anyRunningSession() {
+  return state.active || [...(state.parkedSessions?.values() || [])]
+    .some(view => view.activity !== 'completed');
+}
+
+function sessionDeleteLocked(id) {
+  const parked = state.parkedSessions?.get(id);
+  return Boolean((id === state.session && (state.active || state.inFlightUnknown))
+    || state.inboxFollowers?.has(id)
+    || (parked && (parked.activity !== 'completed' || state.sessionStreams?.has(id) || parked.inbox?.items?.length))
+    || savedRestorePending(id));
 }
 
 function updateProjectTreeState() {
@@ -1955,6 +1992,7 @@ async function refreshSavedSessions() {
     state.savedPersistence = reply?.enabled === true;
     state.savedProjectBindings = reply?.project_bindings === true;
     state.savedSessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
+    trimCompletedSessionViews();
   } catch (error) {
     state.savedPersistence = false;
     state.savedProjectBindings = false;
@@ -1965,14 +2003,14 @@ async function refreshSavedSessions() {
 }
 
 async function deleteSavedSession(id) {
-  if (!state.connected || state.active || state.submitting || state.connecting || state.historyLoading
-    || savedRestorePending(id)) return;
+  if (!state.connected || sessionSwitchLocked() || state.historyLoading || sessionDeleteLocked(id)) return;
   if (!window.confirm('Delete this saved session? This cannot be undone.')) return;
   try {
     await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
     const index = readSessionIndex();
     delete index[id];
     writeSessionIndex(index);
+    state.parkedSessions.delete(id);
     if (state.session === id) startNewSession({ force: true });
     await refreshSavedSessions();
   } catch (error) {
@@ -2076,7 +2114,7 @@ function renderHistoricalAssistant(text) {
   const article = node('article', 'message assistant');
   if (continuesAssistantReply()) article.dataset.continued = 'true';
   const head = node('div', 'message-head');
-  head.append(node('span', '', 'nxa'));
+  head.append(node('span', 'message-author', 'NXA'));
   const body = node('div', 'message-body');
   const prose = node('div', 'prose');
   renderMarkdown(prose, text, state.session);
@@ -2370,11 +2408,17 @@ async function loadLatestSavedHistory(view) {
 }
 
 async function openSavedSession(id) {
-  if (!state.connected || !id || state.active || state.submitting || state.connecting
-    || state.inFlightUnknown || state.projectSaving) return;
+  if (!state.connected || !id || sessionSwitchLocked() || state.projectSaving) return;
   const switching = state.session !== id;
   if (!switching && (!state.savedView || currentSavedView(state.savedView))) return;
-  if (switching && state.attachmentDraft?.length && !window.confirm('Switch sessions and discard unsent attachments?')) return;
+  const parked = state.parkedSessions?.get(id);
+  if (switching && !canParkCurrentSession() && (state.attachmentDraft?.length || (parked && dom.message.value.trim()))
+    && !window.confirm('Switch sessions and discard the unsent draft?')) return;
+  if (parked) {
+    leaveCurrentSession();
+    showParkedSession(id, parked);
+    return;
+  }
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
@@ -2401,10 +2445,7 @@ async function openSavedSession(id) {
   }
   if (state.projects?.enabled && project) body.project = project.id;
   if (state.teamwork === false) body.delegation = false;
-  clearSavedView();
-  flushText();
-  stopStream();
-  resetRunState();
+  leaveCurrentSession();
   projectImageObserver?.disconnect();
   state.session = id;
   renderPromptInbox(null);
@@ -2446,7 +2487,7 @@ function updateControls() {
   const connected = state.connected;
   const busy = state.active || state.submitting || state.connecting;
   const blocked = state.inFlightUnknown;
-  const canNewSession = connected && !busy && !blocked;
+  const canNewSession = connected && !sessionSwitchLocked();
 
   dom.newSession.disabled = !canNewSession;
   dom.newSessionMobile.disabled = !canNewSession;
@@ -2481,8 +2522,8 @@ function updateControls() {
   dom.cancel.hidden = !state.active;
   dom.cancel.disabled = !connected || !state.active || state.cancelling || state.cancelRequested || !state.run;
   dom.cancel.title = state.cancelling || state.cancelRequested ? 'Cancelling…' : 'Cancel run';
-  dom.connect.disabled = state.connecting;
-  dom.disconnect.disabled = !connected || busy || state.projectPicking || state.projectSaving;
+  dom.connect.disabled = state.connecting || (connected && anyRunningSession());
+  dom.disconnect.disabled = !connected || busy || anyRunningSession() || state.projectPicking || state.projectSaving;
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.message.placeholder = !connected
@@ -2492,12 +2533,12 @@ function updateControls() {
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
         : 'Message or run a task · / commands · @ project files';
-  const savedBusy = state.active || state.submitting || state.connecting || state.inFlightUnknown || state.projectSaving;
+  const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
   }
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-delete')) {
-    button.disabled = savedBusy || state.historyLoading || savedRestorePending(button.dataset?.session);
+    button.disabled = savedBusy || state.historyLoading || sessionDeleteLocked(button.dataset?.session);
   }
   for (const record of state.approvals.values()) {
     const available = connected && !record.attempted && !state.runTerminal;
@@ -2527,7 +2568,6 @@ function resetRunState() {
   state.runTerminal = false;
   state.streaming = false;
   state.lastSeq = null;
-  state.retries = 0;
   state.lastOutcome = null;
   state.lastUsage = null;
   state.pendingApprovalSeen = false;
@@ -2545,19 +2585,137 @@ function resetRunState() {
   }
 }
 
-function stopStream() {
-  state.streamGeneration += 1;
-  if (state.streamController) state.streamController.abort();
-  state.streamController = null;
-  state.streaming = false;
-  if (state.reconnectTimer) {
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = 0;
+// Run rendering and composer state belong to the visible view. Park their
+// existing nodes and state together; the independently owned stream can keep
+// receiving events while the DOM is detached.
+const PARKED_SESSION_FIELDS = [
+  'session', 'sessionTitle', 'sessionProvider', 'sessionModel', 'sessionProjectId',
+  'sessionDelegation', 'sessionDelegationActive', 'selection', 'savedView',
+  'run', 'active', 'runTerminal', 'inFlightUnknown', 'cancelRequested',
+  'lastSeq', 'lastOutcome', 'lastUsage', 'context', 'inbox', 'imageRetry',
+  'assistantItems', 'reasoningItems', 'tools', 'approvals', 'pendingApprovalSeen',
+  'noticeKeys', 'notices', 'delegateJobs', 'pinned', 'attachmentDraft',
+  'attachmentDraftId', 'skillDraft', 'readOnlyNextTask',
+];
+const MAX_PARKED_EVENT_CHARS = 4 * MAX_SSE_FRAME_CHARS;
+const MAX_REVISITABLE_COMPLETED_SESSIONS = 8;
+
+function canParkCurrentSession() {
+  return Boolean(state.session && (state.active || state.sessionStreams?.has(state.session)
+    || state.inboxFollowers?.has(state.session)
+    || state.inbox?.items?.length || state.inbox?.pending_child_results));
+}
+
+function trimCompletedSessionViews() {
+  const saved = new Set(state.savedSessions.map(entry => entry.session));
+  const replaceable = [...state.parkedSessions].filter(([id, view]) =>
+    saved.has(id) && view.activity === 'completed' && !view.draft
+    && !view.fields.attachmentDraft?.length && !view.fields.skillDraft
+    && !state.sessionStreams.has(id) && !state.inboxFollowers.has(id)
+    && !view.inbox?.items?.length && !view.inbox?.pending_child_results);
+  for (const [id, view] of replaceable.slice(0, Math.max(0, replaceable.length - MAX_REVISITABLE_COMPLETED_SESSIONS))) {
+    view.fields.savedView?.historyController.abort();
+    state.parkedSessions.delete(id);
   }
 }
 
+function leaveCurrentSession() {
+  state.sessionViewGeneration += 1;
+  flushText();
+  if (canParkCurrentSession()) {
+    for (const record of state.assistantItems.values()) {
+      if (record.renderTimer) renderAssistant(record, false);
+    }
+    const fields = Object.fromEntries(PARKED_SESSION_FIELDS.map(key => [key, state[key]]));
+    const approvals = new Set([...state.approvals.values()]
+      .filter(record => !record.settled && !record.root.dataset.decision).map(record => record.call));
+    const activity = state.active
+      ? !state.sessionStreams.has(state.session) ? 'interrupted' : approvals.size ? 'approval' : 'active'
+      : state.runTerminal ? 'completed' : 'queued';
+    const view = {
+      fields, nodes: [...dom.conversation.childNodes], scrollTop: dom.main.scrollTop,
+      draft: dom.message.value, status: [dom.runStatus.textContent, dom.runStatus.dataset.state],
+      run: state.run, lastSeq: state.lastSeq, approvals, inbox: state.inbox, outcome: state.lastOutcome,
+      activity,
+      events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false,
+    };
+    state.parkedSessions.set(state.session, view);
+    // Resetting the foreground must not clear the parked collections.
+    for (const key of ['assistantItems', 'reasoningItems', 'tools', 'approvals', 'notices', 'delegateJobs']) {
+      state[key] = new Map();
+    }
+    state.noticeKeys = new Set();
+    state.savedView = null;
+    state.historyLoading = false;
+    dom.message.value = '';
+    if (state.attachmentDraft?.length) clearDraftAttachments();
+    if (state.skillDraft) selectDraftSkill(null);
+    state.readOnlyNextTask = false;
+  } else {
+    clearSavedView();
+    stopStream();
+  }
+  resetRunState();
+}
+
+function showParkedSession(id, view) {
+  state.parkedSessions.delete(id);
+  Object.assign(state, view.fields);
+  state.streaming = state.sessionStreams.get(id)?.receiving === true;
+  dom.conversation.replaceChildren(...view.nodes);
+  dom.conversation.hidden = !dom.conversation.childElementCount;
+  dom.welcome.hidden = !dom.conversation.hidden;
+  dom.message.value = view.draft;
+  renderDraftAttachments();
+  selectDraftSkill(state.skillDraft);
+  setRunStatus(...view.status);
+  state.replayingSession = true;
+  try {
+    for (const entry of view.events) {
+      if (entry.start) {
+        startDisplayingRun(entry.start.run, entry.start.input, inboxImageRetry(entry.start));
+        if (entry.start.kind === 'child-completion') renderChildCompletion(entry.start);
+      } else handleEvent(entry.event);
+    }
+    for (const event of view.pendingApprovalEvents.values()) handleEvent(event);
+    state.lastSeq = view.lastSeq;
+    if (view.transcriptTruncated) {
+      addNotice('warning', 'Some transcript content was omitted while this conversation was in the background.',
+        'background-transcript-truncated');
+    }
+  } finally {
+    state.replayingSession = false;
+  }
+  state.streaming = state.sessionStreams.get(id)?.receiving === true;
+  renderPromptInbox(view.inbox);
+  populateModels();
+  const project = state.projectChoices.find(entry => entry.id === state.sessionProjectId);
+  if (project) state.projectSelection = project;
+  ensureProjectExpanded(state.sessionProjectId || '');
+  rememberCurrentSession(id);
+  renderSidebarTree();
+  updateSessionDisplay();
+  updateControls();
+  if (state.pinned) scrollToBottomSoon();
+  else dom.main.scrollTop = view.scrollTop;
+  for (const prose of dom.conversation.querySelectorAll('.prose')) observeProjectImages(prose, id);
+  if (!state.sessionStreams.has(id)) {
+    if (state.active) {
+      void handleStreamFailure(view.streamError || new Error('The event stream was disconnected.'));
+    } else if (state.runTerminal || view.activity === 'queued') {
+      void refreshPromptInbox(id, { adopt: true, follow: true });
+    }
+  }
+}
+
+function stopStream() {
+  stopSessionStream(state.session);
+  state.streaming = false;
+}
+
 function startNewSession({ force = false } = {}) {
-  if (!state.connected || state.active || state.submitting || state.connecting) return;
+  if (!state.connected || (sessionSwitchLocked() && !(force && state.inFlightUnknown
+    && !state.submitting && !state.connecting && !state.cancelInFlight && !state.deciding && !state.askingAside))) return;
   if (state.inFlightUnknown && !force) {
     addNotice(
       'error',
@@ -2566,16 +2724,13 @@ function startNewSession({ force = false } = {}) {
     );
     return;
   }
-  if (!force && (dom.conversation.childElementCount > 0 || state.attachmentDraft?.length)) {
+  if (!force && !canParkCurrentSession() && (dom.conversation.childElementCount > 0 || state.attachmentDraft?.length)) {
     const question = state.attachmentDraft?.length
       ? 'Start a new session and discard unsent attachments?'
       : 'Start a new session? The current session remains available in saved history.';
     if (!window.confirm(question)) return;
   }
-  flushText();
-  clearSavedView();
-  stopStream();
-  resetRunState();
+  leaveCurrentSession();
   state.session = null;
   renderPromptInbox(null);
   state.sessionProvider = null;
@@ -2725,38 +2880,93 @@ async function changePromptInbox(session, id, resume) {
   }
 }
 
-async function refreshPromptInbox(session = state.session, { adopt = false, follow = false } = {}) {
+function inboxMayStartRun(inbox) {
+  return Boolean(!inbox?.paused && (inbox?.items?.length || inbox?.pending_child_results > 0));
+}
+
+function resumeInboxFollowers() {
+  if (document.hidden || !state.connected) return;
+  if (state.session && !state.active && !state.sessionStreams.has(state.session) && inboxMayStartRun(state.inbox)) {
+    void refreshPromptInbox(state.session, { adopt: true, follow: true });
+  }
+  for (const [session, view] of state.parkedSessions) {
+    if ((view.activity !== 'queued' && view.activity !== 'completed')
+      || state.sessionStreams.has(session) || !inboxMayStartRun(view.inbox)) continue;
+    void refreshPromptInbox(session, { adopt: true, follow: true, previousRun: view.run });
+  }
+}
+
+async function refreshPromptInbox(session = state.session, { adopt = false, follow = false, previousRun = state.run } = {}) {
   if (!session || !state.connected) return;
-  const previous = state.run;
+  const follower = { run: previousRun };
+  if (follow && state.inboxFollowers) {
+    if (state.inboxFollowers.get(session)?.run === previousRun) return;
+    state.inboxFollowers.set(session, follower);
+  }
+  const credential = state.credential;
+  const current = () => state.connected && state.credential === credential
+    && (state.session === session ? state.run === previousRun : state.parkedSessions?.get(session)?.run === previousRun);
   try {
     const until = Date.now() + 60_000;
     for (let attempt = 0; ; attempt += 1) {
-      const inbox = await api(`/sessions/${encodeURIComponent(session)}/inbox`);
-      if (state.session !== session || state.run !== previous) return;
-      renderPromptInbox(inbox);
-      updateControls();
-      if (adopt && !state.active) {
+      const inbox = await api(`/sessions/${encodeURIComponent(session)}/inbox`, { credential });
+      if (!current()) return;
+      const view = state.parkedSessions?.get(session);
+      if (view) view.inbox = inbox;
+      else {
+        renderPromptInbox(inbox);
+        updateControls();
+      }
+      const active = view ? view.activity === 'active' || view.activity === 'approval' : state.active;
+      if (adopt && !active) {
         const recent = inbox.recent || [];
-        const previousIndex = recent.findIndex(item => item.run === previous);
+        const previousIndex = recent.findIndex(item => item.run === previousRun);
         const next = previousIndex >= 0 ? recent[previousIndex + 1]
-          : previous === null ? recent.find(item => item.run === inbox.active_run)
-            : recent.find(item => item.kind === 'child-completion' && item.parent_run === previous);
+          : previousRun === null ? recent.find(item => item.run === inbox.active_run)
+            : recent.find(item => item.kind === 'child-completion' && item.parent_run === previousRun);
         if (next) {
-          startDisplayingRun(next.run, next.input, inboxImageRetry(next));
-          if (next.kind === 'child-completion') renderChildCompletion(next);
+          if (view) {
+            view.events.push({ start: next });
+            view.run = next.run;
+            view.lastSeq = null;
+            view.approvals.clear();
+            view.activity = 'active';
+            renderSidebarTree();
+            void connectSessionStream(session, next.run);
+          } else {
+            startDisplayingRun(next.run, next.input, inboxImageRetry(next));
+            if (next.kind === 'child-completion') renderChildCompletion(next);
+          }
           return;
         }
       }
       const waitingForChild = inbox.pending_child_results > 0;
+      if (view && (view.activity === 'completed' || view.activity === 'queued')) {
+        const activity = (inbox.items?.length && !inbox.paused) || waitingForChild ? 'queued' : 'completed';
+        if (view.activity !== activity) {
+          view.activity = activity;
+          renderSidebarTree();
+        }
+      }
       if (!follow || inbox.paused || Date.now() >= until
           || (!waitingForChild && (!inbox.items?.length || attempt >= 11))
           || document.hidden) return;
       await new Promise(resolve => setTimeout(resolve, waitingForChild ? 2000 : 150));
-      if (state.session !== session || state.run !== previous || document.hidden) return;
+      if (!current() || document.hidden) return;
     }
   } catch (error) {
-    if (state.session === session && error?.status !== 404) {
+    if (current() && error?.status === 401) markUnauthorized();
+    else if (current() && state.session === session && error?.status !== 404) {
       addNotice('warning', 'Could not refresh queued prompts.', 'inbox-refresh');
+    }
+  } finally {
+    if (follow && state.inboxFollowers?.get(session) === follower) {
+      state.inboxFollowers.delete(session);
+      if (state.parkedSessions.has(session)) {
+        trimCompletedSessionViews();
+        renderSidebarTree();
+        updateControls();
+      }
     }
   }
 }
@@ -2766,7 +2976,7 @@ function inboxImageRetry(item) {
 }
 
 function startDisplayingRun(run, text, imageRetry = null, pending = null) {
-  stopStream();
+  if (!state.replayingSession) stopStream();
   resetRunState();
   if (typeof text === 'string') {
     setSessionTitleFromInput(text);
@@ -2779,7 +2989,7 @@ function startDisplayingRun(run, text, imageRetry = null, pending = null) {
   updateSessionDisplay();
   setRunStatus('Starting…', 'busy');
   updateControls();
-  void attachStream();
+  if (!state.replayingSession) void attachStream();
 }
 
 async function askSideQuestion(draft, question) {
@@ -3005,7 +3215,7 @@ function appendUserMessage(text, status = null) {
   flushText();
   const article = node('article', 'message user');
   const head = node('div', 'message-head');
-  head.append(node('span', '', 'YOU'));
+  head.append(node('span', 'message-author', 'YOU'));
   if (status) head.append(status);
   const body = node('div', 'message-body', text);
   article.append(head, body);
@@ -3028,19 +3238,46 @@ function continuesAssistantReply() {
 
 async function attachStream({ automatic = false } = {}) {
   if (!state.session || !state.run || state.runTerminal || !state.connected) return;
-  const session = state.session;
-  const run = state.run;
-  const generation = ++state.streamGeneration;
-  if (state.streamController) state.streamController.abort();
-  if (state.reconnectTimer) {
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = 0;
-  }
-  const controller = new AbortController();
-  state.streamController = controller;
-  const headers = { Accept: 'text/event-stream' };
-  if (state.credential) headers.Authorization = `Bearer ${state.credential}`;
   if (!automatic) setRunStatus('Connecting to run…', 'busy');
+  return connectSessionStream(state.session, state.run);
+}
+
+function stopSessionStream(session) {
+  const stream = state.sessionStreams?.get(session);
+  if (!stream) return;
+  state.sessionStreams.delete(session);
+  stream.controller.abort();
+  clearTimeout(stream.retryTimer);
+}
+
+function stopAllSessionStreams() {
+  for (const id of state.sessionStreams?.keys() || []) {
+    const view = state.parkedSessions.get(id);
+    if (view && view.activity !== 'completed') {
+      view.activity = 'interrupted';
+      view.streamError = new Error('The event stream was disconnected.');
+    }
+    stopSessionStream(id);
+  }
+  state.streaming = false;
+}
+
+function foregroundStream(stream) {
+  return state.session === stream.session && state.run === stream.run;
+}
+
+function streamIsCurrent(stream) {
+  return state.sessionStreams.get(stream.session) === stream
+    && state.connected && state.credential === stream.credential;
+}
+
+async function connectSessionStream(session, run, retries = 0) {
+  stopSessionStream(session);
+  const controller = new AbortController();
+  const stream = { session, run, controller, credential: state.credential, receiving: false };
+  state.sessionStreams.set(session, stream);
+  const headers = { Accept: 'text/event-stream' };
+  if (stream.credential) headers.Authorization = `Bearer ${stream.credential}`;
 
   try {
     const response = await fetch(
@@ -3063,66 +3300,89 @@ async function attachStream({ automatic = false } = {}) {
       throw new ApiError(response.status, payload?.error || `Server returned HTTP ${response.status}.`);
     }
     if (!response.body) throw new Error('Stream body is unavailable.');
-    if (generation !== state.streamGeneration) return;
-
-    state.streaming = true;
-    state.retries = 0;
-    removeNotice('stream-lost-active');
-    removeNotice('stream-attached');
-    setRunStatus('Running', 'busy');
-    updateSessionDisplay();
-    await readEventStream(response.body, generation);
-  } catch (error) {
-    if (generation !== state.streamGeneration) return;
-    if (controller.signal.aborted) return;
-    if (!(error instanceof ApiError)) {
-      if (state.retries < MAX_STREAM_RETRIES) {
-        state.retries += 1;
-        setRunStatus(`Connection lost · retrying ${state.retries}/${MAX_STREAM_RETRIES}`, 'busy');
-        state.reconnectTimer = setTimeout(() => {
-          state.reconnectTimer = 0;
-          if (generation === state.streamGeneration) void attachStream({ automatic: true });
-        }, 700 * state.retries);
-        return;
-      }
+    if (!streamIsCurrent(stream)) return;
+    stream.receiving = true;
+    retries = 0;
+    if (foregroundStream(stream)) {
+      state.streaming = true;
+      removeNotice('stream-lost-active');
+      removeNotice('stream-attached');
+      setRunStatus('Running', 'busy');
+      updateSessionDisplay();
     }
-    state.streaming = false;
-    await handleStreamFailure(error);
+    await readEventStream(response.body, stream);
+  } catch (error) {
+    if (!streamIsCurrent(stream)) return;
+    stream.receiving = false;
+    if (!(error instanceof ApiError) && !stream.terminal && retries < MAX_STREAM_RETRIES) {
+      if (foregroundStream(stream)) {
+        state.streaming = false;
+        setRunStatus(`Connection lost · retrying ${retries + 1}/${MAX_STREAM_RETRIES}`, 'busy');
+      }
+      stream.retryTimer = setTimeout(() => {
+        if (streamIsCurrent(stream)) void connectSessionStream(session, run, retries + 1);
+      }, 700 * (retries + 1));
+      return;
+    }
+    await settleSessionStream(stream, error);
     return;
   }
 
-  if (generation !== state.streamGeneration) return;
-  state.streaming = false;
-  flushText();
-  if (state.runTerminal) {
-    void refreshPromptInbox(session, { adopt: true, follow: true });
-    return;
+  if (streamIsCurrent(stream)) {
+    await settleSessionStream(stream, new Error('The event stream closed before the run finished.'));
   }
-  await reconcileAfterLoss(new Error('The event stream closed before the run finished.'));
 }
 
-async function readEventStream(body, generation) {
+async function settleSessionStream(stream, error) {
+  const { session, run } = stream;
+  state.sessionStreams.delete(session);
+  if (foregroundStream(stream)) {
+    state.streaming = false;
+    flushText();
+    if (!state.runTerminal) {
+      await handleStreamFailure(error);
+      return;
+    }
+  } else if (!stream.terminal) {
+    const view = state.parkedSessions.get(session);
+    if (!view || view.run !== run) return;
+    view.activity = 'interrupted';
+    view.streamError = error;
+    renderSidebarTree();
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+    return;
+  } else {
+    void refreshSavedSessions();
+  }
+  void refreshPromptInbox(session, { adopt: true, follow: true, previousRun: run });
+}
+
+async function readEventStream(body, stream) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   for (;;) {
+    if (!streamIsCurrent(stream)) {
+      await reader.cancel().catch(() => {});
+      return;
+    }
     const { done, value } = await reader.read();
-    if (generation !== state.streamGeneration) {
+    if (!streamIsCurrent(stream)) {
       await reader.cancel().catch(() => {});
       return;
     }
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    buffer = drainFrames(buffer);
+    buffer = drainFrames(buffer, stream);
     if (buffer.length > MAX_SSE_FRAME_CHARS) {
       throw new Error('The server sent an oversized event frame.');
     }
   }
   buffer += decoder.decode();
-  drainFrames(buffer);
+  drainFrames(buffer, stream);
 }
 
-function drainFrames(buffer) {
+function drainFrames(buffer, stream) {
   for (;;) {
     const lf = buffer.indexOf('\n\n');
     const crlf = buffer.indexOf('\r\n\r\n');
@@ -3135,13 +3395,14 @@ function drainFrames(buffer) {
       width = 4;
     }
     if (index < 0) return buffer;
+    if (index > MAX_SSE_FRAME_CHARS) throw new Error('The server sent an oversized event frame.');
     const frame = buffer.slice(0, index);
     buffer = buffer.slice(index + width);
-    handleFrame(frame);
+    handleFrame(frame, stream);
   }
 }
 
-function handleFrame(frame) {
+function handleFrame(frame, stream) {
   const data = [];
   for (const line of frame.split(/\r?\n/)) {
     if (!line || line.startsWith(':')) continue;
@@ -3154,10 +3415,59 @@ function handleFrame(frame) {
   try {
     event = JSON.parse(data.join('\n'));
   } catch {
-    addNotice('error', 'A malformed server event was ignored.', 'malformed-event');
+    if (foregroundStream(stream)) addNotice('error', 'A malformed server event was ignored.', 'malformed-event');
     return;
   }
-  handleEvent(event);
+  if (!event || typeof event !== 'object') return;
+  if (event.terminal === true || event.kind === 'run-finished') stream.terminal = true;
+  if (foregroundStream(stream)) handleEvent(event);
+  else recordParkedEvent(stream, event, frame.length);
+}
+
+function recordParkedEvent(stream, event, length) {
+  const view = state.parkedSessions.get(stream.session);
+  if (!view || view.run !== stream.run) return;
+  const seq = Number(event.seq);
+  if (Number.isInteger(seq) && seq > 0) {
+    if (view.lastSeq !== null && seq <= view.lastSeq) return;
+    view.lastSeq = seq;
+  }
+  const call = event.detail?.call;
+  const buffered = !view.transcriptTruncated && view.eventChars + length <= MAX_PARKED_EVENT_CHARS;
+  if (buffered) {
+    view.events.push({ event });
+    view.eventChars += length;
+  } else if (stream.terminal) {
+    view.events.push({ event });
+  } else {
+    // Bound the transcript, not the stream. Keep full approval details only
+    // while needed, and retain denials for cards already in the transcript.
+    view.transcriptTruncated = true;
+    if (event.kind === 'approval-required' && typeof call === 'string') {
+      view.pendingApprovalEvents.set(call, event);
+    } else if (event.kind === 'tool-finished' && view.approvals.has(call)
+      && !view.pendingApprovalEvents.has(call)
+      && event.detail.outcome?.status === 'Denied' && event.detail.outcome.effect === 'NotStarted') {
+      view.events.push({ event: {
+        ...event, detail: { call, outcome: { status: 'Denied', effect: 'NotStarted' } },
+      } });
+    }
+  }
+  if (event.kind === 'approval-required') view.approvals.add(call);
+  if (event.kind === 'tool-started' || event.kind === 'tool-finished') {
+    view.approvals.delete(call);
+    view.pendingApprovalEvents.delete(call);
+  }
+  if (stream.terminal) {
+    view.approvals.clear();
+    view.pendingApprovalEvents.clear();
+    view.outcome = event.detail?.outcome ?? null;
+  }
+  const activity = stream.terminal ? 'completed' : view.approvals.size ? 'approval' : 'active';
+  if (activity !== view.activity) {
+    view.activity = activity;
+    renderSidebarTree();
+  }
 }
 
 function handleEvent(event) {
@@ -3182,7 +3492,7 @@ function handleEvent(event) {
       if (typeof detail.text === 'string') {
         markStreamingDone();
         appendUserMessage(detail.text);
-        void refreshPromptInbox();
+        if (!state.replayingSession) void refreshPromptInbox();
       }
       break;
     case 'child-completion':
@@ -4571,7 +4881,7 @@ function appendAssistantText(detail) {
     if (continuesAssistantReply()) article.dataset.continued = 'true';
     article.dataset.streaming = 'true';
     const head = node('div', 'message-head');
-    head.append(node('span', '', 'nxa'));
+    head.append(node('span', 'message-author', 'NXA'));
     const body = node('div', 'message-body');
     const prose = node('div', 'prose plain-text');
     const textNode = document.createTextNode('');
@@ -5337,6 +5647,8 @@ async function decide(record, approve, requestedScope) {
   const session = state.session;
   const run = state.run;
   record.busy = true;
+  state.deciding = true;
+  updateControls();
   record.attempted = true;
   record.approve.disabled = true;
   if (record.approveRun) record.approveRun.disabled = true;
@@ -5381,9 +5693,11 @@ async function decide(record, approve, requestedScope) {
       record.attempted = false;
       markUnauthorized();
     }
+  } finally {
+    state.deciding = false;
+    updateSessionDisplay();
+    updateControls();
   }
-  updateSessionDisplay();
-  updateControls();
 }
 
 /* Usage */
@@ -5449,7 +5763,6 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   state.cancelling = false;
   state.cancelRequested = false;
   state.inFlightUnknown = false;
-  state.retries = 0;
   state.lastOutcome = detail.outcome || null;
   for (const job of state.delegateJobs.values()) {
     if (job.state === 'running' && detail.outcome !== 'completed') job.state = 'cancelled';
@@ -5463,9 +5776,11 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   updateControls();
   scrollToBottomSoon();
   updateJumpLatest();
-  void refreshSavedSessions();
-  void verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot);
-  if (fromSnapshot) void refreshPromptInbox(session, { adopt: true, follow: true });
+  if (!state.replayingSession) {
+    void refreshSavedSessions();
+    void verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot);
+    if (fromSnapshot) void refreshPromptInbox(session, { adopt: true, follow: true });
+  }
 }
 
 function persistenceLabel(value) {
@@ -5584,9 +5899,12 @@ async function resumeIfNeeded() {
   if (state.streaming) return;
   const session = state.session;
   const run = state.run;
+  const generation = state.sessionViewGeneration;
+  const credential = state.credential;
   setRunStatus('Checking run…', 'busy');
   const result = await fetchSnapshot(session, run);
-  if (state.session !== session || state.run !== run) return;
+  if (!state.connected || state.credential !== credential || state.session !== session
+    || state.run !== run || state.sessionViewGeneration !== generation) return;
   if (result.error) {
     if (result.error instanceof ApiError && result.error.status === 401) {
       markUnauthorized();
@@ -5657,9 +5975,12 @@ async function reconcileAfterLoss(error) {
   const session = state.session;
   const run = state.run;
   if (!session || !run) return;
+  const generation = state.sessionViewGeneration;
+  const credential = state.credential;
   setRunStatus('Checking run state…', 'busy');
   const result = await fetchSnapshot(session, run);
-  if (state.session !== session || state.run !== run) return;
+  if (!state.connected || state.credential !== credential || state.session !== session
+    || state.run !== run || state.sessionViewGeneration !== generation) return;
   if (result.error) {
     if (result.error instanceof ApiError && result.error.status === 401) {
       markUnauthorized();
@@ -8076,24 +8397,28 @@ window.addEventListener('beforeunload', (event) => {
 
 window.addEventListener('pagehide', () => {
   flushText();
-  stopStream();
+  stopAllSessionStreams();
 });
 
 window.addEventListener('pageshow', (event) => {
   if (event.persisted && state.connected && state.active) void resumeIfNeeded();
+  if (event.persisted) resumeInboxFollowers();
 });
 
+document.addEventListener('visibilitychange', resumeInboxFollowers);
+
 window.addEventListener('beforeunload', (event) => {
-  if (!state.active && !state.inFlightUnknown) return;
+  if (!anyRunningSession() && !state.inFlightUnknown) return;
   event.preventDefault();
   event.returnValue = '';
 });
 
 async function cancelRun() {
-  if (!state.session || !state.run || !state.active || state.cancelling || state.cancelRequested) return;
+  if (!state.session || !state.run || !state.active || state.cancelInFlight || state.cancelRequested) return;
   const session = state.session;
   const run = state.run;
   state.cancelling = true;
+  state.cancelInFlight = true;
   setRunStatus('Cancelling…', 'busy');
   updateSessionDisplay();
   updateControls();
@@ -8102,18 +8427,12 @@ async function cancelRun() {
       `/sessions/${encodeURIComponent(session)}/runs/${encodeURIComponent(run)}/cancel`,
       { method: 'POST', body: {} },
     );
-    state.cancelRequested = true;
-    state.cancelling = false;
     if (state.session === session && state.run === run && !state.runTerminal) {
+      state.cancelRequested = true;
       setRunStatus(reply?.reply === 'accepted' ? 'Cancellation requested' : 'Run is no longer active', 'busy');
     }
   } catch (error) {
-    state.cancelling = false;
-    if (state.session !== session || state.run !== run || state.runTerminal) {
-      updateSessionDisplay();
-      updateControls();
-      return;
-    }
+    if (state.session !== session || state.run !== run || state.runTerminal) return;
     if (error instanceof ApiError) {
       setRunStatus(error.status === 409 ? 'Run already finished' : 'Cancel was not accepted', 'error');
       addNotice('warning', `Cancel request was not accepted: ${error.message}`, null);
@@ -8128,9 +8447,12 @@ async function cancelRun() {
         'cancel-unknown',
       );
     }
+  } finally {
+    state.cancelInFlight = false;
+    state.cancelling = false;
+    updateSessionDisplay();
+    updateControls();
   }
-  updateSessionDisplay();
-  updateControls();
 }
 
 /* Initial state */
