@@ -8,7 +8,7 @@
   </samp>
 </p>
 
-<h3 align="center">Native execution automation.</h3>
+<h3 align="center">Nano eXecution Agent.</h3>
 <p align="center">Small by design.</p>
 
 <p align="center">
@@ -17,13 +17,15 @@
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
+# nxa
+
 One Rust runtime powers a native terminal, an Apple Silicon desktop app, and an
 embedded Web client. Stream model responses, work in local projects, and pick up
 saved conversations without adding a separate frontend build.
 
 [Download](https://github.com/immane/nxa/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
-Optional standalone command tools for Git review, project checks, documentation
+> Optional standalone command tools for Git review, project checks, documentation
 fetch, multi-language code navigation, and an MCP bridge live in
 [`plugins/`](plugins/README.md).
 
