@@ -1,0 +1,21 @@
+[package]
+name = "nxa-openai"
+version = "0.3.1-alpha"
+edition = "2024"
+
+[dependencies]
+# Core domain types plus the synchronous provider port. Behavior
+# (lifecycle, policy, events) stays in nxa-runtime; this crate only
+# translates turns to one OpenAI-compatible dialect and back.
+nxa-core = { path = "../nxa-core" }
+# Provider profiles and credential references. Values resolve at use
+# time through the documented helper, never from stored text.
+nxa-config = { path = "../nxa-config" }
+# JSON for Chat Completions bodies and responses. No HTTP framework is
+# used; HTTPS uses the verified system openssl bridge.
+serde_json = "1"
+
+[dev-dependencies]
+nxa-runtime = { path = "../nxa-runtime" }
+nxa-tools = { path = "../nxa-tools" }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an extracted Nexus release and install its four commands locally."""
+"""Verify an extracted nxa release and install its four commands locally."""
 
 import argparse
 import hashlib
@@ -12,11 +12,11 @@ import tempfile
 
 def install(root, destination):
     manifest = json.loads((root / "manifest.json").read_text())
-    if manifest["schema"] != "nexus.release/1":
+    if manifest["schema"] != "nxa.release/1":
         raise ValueError("unsupported release manifest")
     if (manifest["system"], manifest["machine"]) != (platform.system(), platform.machine()):
         raise ValueError("release platform does not match this host")
-    names = ("nexus-tui", "nexus-server", "nexus-headless", "nexus-config")
+    names = ("nxa-tui", "nxa-server", "nxa-headless", "nxa-config")
     verified = {}
     # Verify every installed file before modifying the destination. Checksums
     # detect corruption, not authenticity: obtain the archive from a trusted source.
@@ -53,7 +53,7 @@ def main():
     parser.add_argument("destination", nargs="?", type=Path, default=Path.home() / ".local/bin")
     args = parser.parse_args()
     install(Path(__file__).resolve().parent, args.destination.expanduser())
-    print(f"Installed Nexus commands to {args.destination}; add this directory to PATH.")
+    print(f"Installed nxa commands to {args.destination}; add this directory to PATH.")
 
 
 if __name__ == "__main__":

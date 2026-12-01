@@ -1,0 +1,29 @@
+[package]
+name = "nxa-runtime"
+version = "0.3.1-alpha"
+edition = "2024"
+
+[features]
+default = []
+container = []
+
+[dependencies]
+nxa-permissions = { path = "../nxa-permissions" }
+# Core domain types plus the synchronous provider/tool ports (P2). All
+# behavior (lifecycle, policy, events) lives in this crate.
+nxa-core = { path = "../nxa-core" }
+# Pure context estimation, selection, and derived-memory projection.
+nxa-context = { path = "../nxa-context" }
+# Closed M0 tool-schema/argument validator (lock section 4). Schemas compile
+# once at registration; admitted arguments validate through it.
+nxa-validation = { path = "../nxa-validation" }
+nxa-session = { path = "../nxa-session" }
+# JSON parsing for the policy boundary only: exact bounded argument previews
+# and object checks. No schema framework is added here.
+serde_json = "1"
+# Single async runtime, minimal features only: `rt` (executor + blocking
+# pool that adapts the sync core ports), `time` (monotonic
+# sleeps/timeouts/deadlines), `sync` (bounded channels, mutex, cancel
+# notification), `macros` (`select!` for responsive waits only). No
+# net/io/fs/full features, no second runtime.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }

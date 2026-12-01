@@ -9,7 +9,7 @@ export async function run([git], input, signal) {
     const result = await command([git, '--no-optional-locks', '--literal-pathspecs',
       '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=true', ...args, ...tail], signal);
     if (result.code !== 0 && result.stderr.text.includes("could not open '/dev/null'")) {
-      throw new Error('This Git executable cannot open /dev/null under the Nexus sandbox.');
+      throw new Error('This Git executable cannot open /dev/null under the nxa sandbox.');
     }
     insist(result.code === 0, 'Git could not inspect this workspace; verify the workspace and Git installation.');
     return result.stdout;

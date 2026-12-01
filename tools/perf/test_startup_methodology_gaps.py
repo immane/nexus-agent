@@ -188,7 +188,7 @@ class StartupGapTestCase(unittest.TestCase):
 
     def non_repo_dir(self):
         """A temporary directory that is not inside a git repository."""
-        path = tempfile.mkdtemp(prefix="nexus-perf-nonrepo-")
+        path = tempfile.mkdtemp(prefix="nxa-perf-nonrepo-")
         self.addCleanup(shutil.rmtree, path, True)
         self.assertFalse(
             os.path.exists(os.path.join(path, ".git")),
@@ -210,9 +210,9 @@ class BinarySha256ProvenanceTests(StartupGapTestCase):
     def test_recorded_sha256_is_derived_from_binary_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             measured = write_script_file(os.path.join(tmp, "target-a.py"),
-                                         b"# nexus perf target a\n")
+                                         b"# nxa perf target a\n")
             other = write_bytes_file(os.path.join(tmp, "target-b.py"),
-                                     b"# nexus perf target b\n")
+                                     b"# nxa perf target b\n")
             out = os.path.join(tmp, "perf.json")
             proc = self.run_cli(measured, "-n", "1", "--json", out,
                                 cwd=self.non_repo_dir())
@@ -247,7 +247,7 @@ class BinarySha256ProvenanceTests(StartupGapTestCase):
             self.assertTrue(info["timestamp_utc"].endswith("+00:00"))
 
     def test_unresolvable_binary_path_records_unknown_instead_of_raising(self):
-        missing = os.path.join(self.non_repo_dir(), "nexus-perf-absent-binary")
+        missing = os.path.join(self.non_repo_dir(), "nxa-perf-absent-binary")
         info = startup.collect_environment(missing, "unit-test/gaps", None)
         self.assertEqual(info["binary_sha256"], "unknown")
         self.assertEqual(info["binary_bytes"], "unknown")

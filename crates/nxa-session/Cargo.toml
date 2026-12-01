@@ -1,0 +1,12 @@
+[package]
+name = "nxa-session"
+version = "0.3.1-alpha"
+edition = "2024"
+
+[dependencies]
+nxa-core = { path = "../nxa-core" }
+nxa-validation = { path = "../nxa-validation" }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }

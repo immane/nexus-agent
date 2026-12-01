@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in live regression for long-lived sessions against real providers.
 
-This is not part of the default test suite. It starts a real nexus-server,
+This is not part of the default test suite. It starts a real nxa-server,
 asks the configured model to run enough archived commands to exceed the local
 1 MiB context budget, restarts the server, restores the same saved session, and
 verifies that the session continues without a local-context LimitReached.
@@ -26,7 +26,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-SCHEMA = "nexus.live-context-endurance/1"
+SCHEMA = "nxa.live-context-endurance/1"
 LOCAL_CONTEXT_BYTES = 1_048_576
 WAIT_REPORT_SECONDS = 30
 
@@ -62,13 +62,13 @@ def wait_ready(base, token, process, timeout=60):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError(f"nexus-server exited with status {process.returncode}")
+            raise RuntimeError(f"nxa-server exited with status {process.returncode}")
         try:
             api(base, token, "/sessions", timeout=5)
             return
         except (HTTPError, URLError, TimeoutError, ConnectionError, json.JSONDecodeError):
             time.sleep(0.25)
-    raise RuntimeError("nexus-server did not become ready")
+    raise RuntimeError("nxa-server did not become ready")
 
 
 def start_server(binary, port, token_env, root, store, log_path, extra=()):
@@ -155,7 +155,7 @@ def submit_and_wait(base, token, session, prompt, timeout, report):
 
 def diagnostic_lines(text):
     for line in text.splitlines():
-        if line.startswith("nexus-runtime:") or line.startswith("nexus-server:"):
+        if line.startswith("nxa-runtime:") or line.startswith("nxa-server:"):
             yield line
 
 
@@ -278,14 +278,14 @@ def big_output_prompt(bytes_per_call, calls):
 
 def check_server_binary(binary):
     if not binary.is_file():
-        raise SystemExit(f"nexus-server binary not found: {binary}\n"
-                         "Build it with: cargo build --release -p nexus-server --features nexus-server/container --bins")
+        raise SystemExit(f"nxa-server binary not found: {binary}\n"
+                         "Build it with: cargo build --release -p nxa-server --features nxa-server/container --bins")
     return binary.resolve()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--server-binary", type=Path, default=Path("target/release/nexus-server"))
+    parser.add_argument("--server-binary", type=Path, default=Path("target/release/nxa-server"))
     parser.add_argument("--provider", default="opencode-go")
     parser.add_argument("--model", default="deepseek-v4-1-flash")
     parser.add_argument("--calls", type=int, default=6)
@@ -326,7 +326,7 @@ def main():
         "artifacts": {"server_log": str(output / "server.log"), "directory": str(output)},
     }
     report_path = output / "report.json"
-    token_env = "NEXUS_LIVE_CONTEXT_TOKEN"
+    token_env = "NXA_LIVE_CONTEXT_TOKEN"
     server_log = output / "server.log"
     server = None
     session = None

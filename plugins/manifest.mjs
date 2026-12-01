@@ -34,7 +34,7 @@ async function generate(id, cfg) {
     (id === 'lsp' && ['session', 'one-shot'].includes(cfg.lifecycle)), 'Invalid lifecycle for this plugin.');
   switch (id) {
     case 'checks':
-      tools = [tool('check', 'Run a fixed Nexus project check: format or validation.',
+      tools = [tool('check', 'Run a fixed nxa project check: format or validation.',
         obj({ check: str(16) }, ['check']), [await executable(cfg.cargo)])];
       break;
     case 'git-review':

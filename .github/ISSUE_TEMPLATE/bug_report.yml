@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible defect in Nexus Agent.
+description: Report a reproducible defect in nxa.
 title: "bug: "
 body:
   - type: markdown
@@ -18,7 +18,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Nexus Agent version or commit
+      label: nxa version or commit
       description: The version shown by `:help`, or the Git commit being tested.
       placeholder: Version shown by :help / 0123abc
     validations:
@@ -45,7 +45,7 @@ body:
       label: Steps to reproduce
       description: Smallest sequence of inputs or commands that reproduces the issue.
       placeholder: |
-        1. Start nexus-tui with...
+        1. Start nxa-tui with...
         2. Enter...
         3. Observe...
     validations:

@@ -10,7 +10,7 @@ const setup = fileURLToPath(new URL('../lsp/setup.mjs', import.meta.url));
 const manifest = fileURLToPath(new URL('../manifest.mjs', import.meta.url));
 
 function fixture(t) {
-  const cwd = mkdtempSync(join(tmpdir(), 'nexus-lsp-setup-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'nxa-lsp-setup-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const bin = join(cwd, 'bin');
   const prefix = join(cwd, 'installed');
@@ -18,7 +18,7 @@ function fixture(t) {
   mkdirSync(bin);
   function invoke(script, args) {
     const result = spawnSync(process.execPath, [script, ...args], {
-      cwd, env: { ...process.env, PATH: bin, NEXUS_TEST_LOG: log }, encoding: 'utf8', timeout: 5000,
+      cwd, env: { ...process.env, PATH: bin, NXA_TEST_LOG: log }, encoding: 'utf8', timeout: 5000,
     });
     assert.ifError(result.error);
     return result;
@@ -27,7 +27,7 @@ function fixture(t) {
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.NEXUS_TEST_LOG, JSON.stringify(args) + '\\n');
+fs.appendFileSync(process.env.NXA_TEST_LOG, JSON.stringify(args) + '\\n');
 const dest = args[args.indexOf('--prefix') + 1];
 if (dest.endsWith('/yaml')) process.exit(13);
 const target = path.join(dest, 'node_modules', 'pyright', 'langserver.index.js');

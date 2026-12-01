@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from context_metrics import derive_metrics, load_events, main as metrics_main
-from run_nexus_swe_task import (
+from run_nxa_swe_task import (
     capture_event,
     capture_terminal_patch,
     complete_run_usage,
@@ -53,15 +53,15 @@ class HeartbeatTests(unittest.TestCase):
                     "--max-run-seconds", str(max_seconds)]
             with (
                 patch("sys.argv", argv),
-                patch.dict("os.environ", {"NEXUS_BENCH_SMOKE_TOKEN": "test-only"}),
+                patch.dict("os.environ", {"NXA_BENCH_SMOKE_TOKEN": "test-only"}),
                 patch("sys.stdout", new_callable=io.StringIO),
                 patch("sys.stderr", new_callable=io.StringIO) as stderr,
-                patch("run_nexus_swe_task.time.monotonic", side_effect=lambda: clock[0]),
-                patch("run_nexus_swe_task.validate_container_git_checkout"),
-                patch("run_nexus_swe_task.git", side_effect=[SimpleNamespace(stdout="base\n"), SimpleNamespace(stdout="")]),
-                patch("run_nexus_swe_task.request", side_effect=[{"session": "s1"}, {"run": "r1"}, {}]) as request_mock,
-                patch("run_nexus_swe_task.urlopen", return_value=Stream()),
-                patch("run_nexus_swe_task.collect_patch", return_value="diff"),
+                patch("run_nxa_swe_task.time.monotonic", side_effect=lambda: clock[0]),
+                patch("run_nxa_swe_task.validate_container_git_checkout"),
+                patch("run_nxa_swe_task.git", side_effect=[SimpleNamespace(stdout="base\n"), SimpleNamespace(stdout="")]),
+                patch("run_nxa_swe_task.request", side_effect=[{"session": "s1"}, {"run": "r1"}, {}]) as request_mock,
+                patch("run_nxa_swe_task.urlopen", return_value=Stream()),
+                patch("run_nxa_swe_task.collect_patch", return_value="diff"),
             ):
                 runner_main()
             run_dir = next((output / "runs").iterdir())
@@ -192,18 +192,18 @@ class EventCaptureTests(unittest.TestCase):
             ]
             with (
                 patch("sys.argv", argv),
-                patch.dict("os.environ", {"NEXUS_BENCH_SMOKE_TOKEN": "test-only"}),
+                patch.dict("os.environ", {"NXA_BENCH_SMOKE_TOKEN": "test-only"}),
                 patch("sys.stdout", new_callable=io.StringIO),
                 patch("sys.stderr", new_callable=io.StringIO),
-                patch("run_nexus_swe_task.validate_container_git_checkout"),
-                patch("run_nexus_swe_task.git", side_effect=[
+                patch("run_nxa_swe_task.validate_container_git_checkout"),
+                patch("run_nxa_swe_task.git", side_effect=[
                     SimpleNamespace(stdout="base\n"), SimpleNamespace(stdout=""),
                 ]),
-                patch("run_nexus_swe_task.request", side_effect=[
+                patch("run_nxa_swe_task.request", side_effect=[
                     {"session": "s1"}, {"run": "r1"}, {},
                 ]) as request_mock,
-                patch("run_nexus_swe_task.urlopen", return_value=stream),
-                patch("run_nexus_swe_task.collect_patch") as collect,
+                patch("run_nxa_swe_task.urlopen", return_value=stream),
+                patch("run_nxa_swe_task.collect_patch") as collect,
             ):
                 self.assertEqual(runner_main(), 1)
             self.assertTrue(stream.closed)
@@ -277,7 +277,7 @@ class EventCaptureTests(unittest.TestCase):
 
         status = {"error": None}
         records = []
-        with patch("run_nexus_swe_task.urlopen", return_value=InterruptedStream()):
+        with patch("run_nxa_swe_task.urlopen", return_value=InterruptedStream()):
             with event_stream_response("http://local/events", {}, status) as stream:
                 for record in stream:
                     records.append(record)
@@ -285,7 +285,7 @@ class EventCaptureTests(unittest.TestCase):
         self.assertEqual(status["error"], "event stream interrupted")
 
         status = {"error": None}
-        with patch("run_nexus_swe_task.urlopen", side_effect=URLError("offline")):
+        with patch("run_nxa_swe_task.urlopen", side_effect=URLError("offline")):
             with event_stream_response("http://local/events", {}, status) as stream:
                 self.assertEqual(list(stream), [])
         self.assertEqual(status["error"], "event stream connection failed")
@@ -301,7 +301,7 @@ class EventCaptureTests(unittest.TestCase):
 
         observation = new_run_observation()
         status = {"error": None}
-        with patch("run_nexus_swe_task.urlopen", return_value=InterruptedStream()):
+        with patch("run_nxa_swe_task.urlopen", return_value=InterruptedStream()):
             with event_stream_response("http://local/events", {}, status) as stream:
                 for raw in stream:
                     observe_run_event(observation, json.loads(raw[6:]))
@@ -309,7 +309,7 @@ class EventCaptureTests(unittest.TestCase):
         self.assertEqual(observation["last_tool_outcome"]["status"], "Succeeded")
         self.assertIsNone(observation["outcome"])
         self.assertEqual(stream_end_error(observation, status["error"]), "event stream interrupted")
-        with patch("run_nexus_swe_task.collect_patch") as collect:
+        with patch("run_nxa_swe_task.collect_patch") as collect:
             self.assertIsNone(capture_terminal_patch(Path("/workspace"), "base", observation))
             collect.assert_not_called()
 
@@ -321,7 +321,7 @@ class EventCaptureTests(unittest.TestCase):
             "terminal": True,
             "detail": {"outcome": "completed", "error": None},
         })
-        with patch("run_nexus_swe_task.collect_patch", return_value="patch") as collect:
+        with patch("run_nxa_swe_task.collect_patch", return_value="patch") as collect:
             self.assertEqual(capture_terminal_patch(Path("/workspace"), "base", observation), "patch")
             collect.assert_called_once_with(Path("/workspace"), "base")
 

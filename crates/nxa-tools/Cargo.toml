@@ -1,0 +1,22 @@
+[package]
+name = "nxa-tools"
+version = "0.3.1-alpha"
+edition = "2024"
+autotests = false
+
+[[test]]
+name = "behavior"
+path = "tests/behavior.rs"
+
+[dependencies]
+nxa-config = { path = "../nxa-config" }
+nxa-permissions = { path = "../nxa-permissions" }
+# Core domain types plus the synchronous tool port. Behavior (lifecycle,
+# policy, events) stays in nxa-runtime; this crate only executes admitted
+# calls against the real filesystem inside one rooted jail.
+nxa-core = { path = "../nxa-core" }
+nxa-validation = { path = "../nxa-validation" }
+# JSON for reading the admitted tool arguments. No schema framework is added
+# here; schemas are validated at registration.
+serde_json = "1"
+rustix = { version = "1.1.5", features = ["event", "fs", "process"] }

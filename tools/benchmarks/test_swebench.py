@@ -21,7 +21,7 @@ def row():
 
 
 def owner():
-    return {"nonce": "a" * 32, "gateway_name": "nexus-gw-" + "a" * 32,
+    return {"nonce": "a" * 32, "gateway_name": "nxa-gw-" + "a" * 32,
             "gateway_id": "b" * 64, "workload_id": "c" * 64}
 
 
@@ -96,10 +96,10 @@ class CleanupTests(unittest.TestCase):
         record = owner()
         workspace = Path("workspace").resolve()
         worker = {"Id": record["workload_id"],
-                  "Config": {"Labels": {"io.nexus-agent.workload-owner": "workload-" + record["nonce"]}},
+                  "Config": {"Labels": {"io.nxa.workload-owner": "workload-" + record["nonce"]}},
                   "Mounts": [{"Type": "bind", "Source": str(workspace), "Destination": "/workspace"}]}
         gateway = {"Id": record["gateway_id"],
-                   "Config": {"Labels": {"io.nexus-agent.gateway-owner": record["gateway_name"]}}}
+                   "Config": {"Labels": {"io.nxa.gateway-owner": record["gateway_name"]}}}
         outputs = [record["workload_id"] + "\n" + record["gateway_id"], json.dumps([worker]), "", json.dumps([gateway]), ""]
         with patch.object(swebench, "command", side_effect=outputs) as commands:
             swebench.cleanup_containers(record, workspace)
@@ -120,7 +120,7 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(any("rm" in call.args[0] for call in commands.call_args_list))
 
     def test_mismatched_mount_blocks_cleanup(self):
-        info = {"Id": "c" * 64, "Config": {"Labels": {"io.nexus-agent.workload-owner": "workload-" + "a" * 32}},
+        info = {"Id": "c" * 64, "Config": {"Labels": {"io.nxa.workload-owner": "workload-" + "a" * 32}},
                 "Mounts": [{"Type": "bind", "Source": "/another-workspace", "Destination": "/workspace"}]}
         with patch.object(swebench, "command", side_effect=["c" * 64, json.dumps([info])]), \
                 self.assertRaisesRegex(RuntimeError, "mismatched workspace"):
@@ -129,10 +129,10 @@ class CleanupTests(unittest.TestCase):
     def test_runtime_removed_workload_does_not_leak_gateway(self):
         record = {**owner(), "workload_id": None, "workload_name": None}
         gateway = {"Id": record["gateway_id"],
-                   "Config": {"Labels": {"io.nexus-agent.gateway-owner": record["gateway_name"]}}}
+                   "Config": {"Labels": {"io.nxa.gateway-owner": record["gateway_name"]}}}
         with patch.object(swebench, "command", side_effect=[record["gateway_id"], "", json.dumps([gateway]), ""]) as commands:
             swebench.cleanup_containers(record, Path("workspace"))
-        self.assertEqual(commands.call_args_list[1].args[0][-1], "name=^nexus-workload-" + record["nonce"] + "$")
+        self.assertEqual(commands.call_args_list[1].args[0][-1], "name=^nxa-workload-" + record["nonce"] + "$")
         self.assertEqual(commands.call_args_list[-1].args[0], ["docker", "rm", "-f", record["gateway_id"]])
 
     def test_missing_id_with_surviving_named_workload_fails_closed(self):
@@ -197,7 +197,7 @@ class ModelPreflightTests(unittest.TestCase):
         req = opener.return_value.open.call_args.args[0]
         self.assertEqual(req.full_url, "https://opencode.ai/inference/go/v1/models")
         self.assertEqual(req.get_method(), "GET")
-        self.assertEqual(req.get_header("User-agent"), "nexus-agent-benchmark/0.2")
+        self.assertEqual(req.get_header("User-agent"), "nxa-benchmark/0.2")
         self.assertEqual(req.get_header("Authorization"), "Bearer dummy")
 
     def test_ollama_preflight_does_not_require_or_send_a_token(self):
@@ -308,7 +308,7 @@ class ArchiveLaunchTests(unittest.TestCase):
                      global_effort=None, model_effort=None, expected_effort=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            server = root / "target/release/nexus-server"
+            server = root / "target/release/nxa-server"
             server.parent.mkdir(parents=True)
             server.write_bytes(b"fixture")
             config = root / "config.json"
@@ -385,7 +385,7 @@ class ArchiveLaunchTests(unittest.TestCase):
     def test_launcher_uses_a_run_local_archive_outside_the_workload_mount(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            server = root / "target/release/nexus-server"
+            server = root / "target/release/nxa-server"
             server.parent.mkdir(parents=True)
             server.write_bytes(b"fixture")
             config = root / "config.json"

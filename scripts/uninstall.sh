@@ -13,7 +13,7 @@ if [ "$#" -gt 1 ]; then
 fi
 
 printf 'Remove the following commands from %s?\n' "$destination"
-printf '  nexus-tui, nexus-server, nexus-headless, nexus-config\n'
+printf '  nxa-tui, nxa-server, nxa-headless, nxa-config\n'
 printf 'Configuration and credentials will not be removed. [y/N] '
 IFS= read -r answer || exit 1
 case "$answer" in
@@ -21,7 +21,7 @@ case "$answer" in
     *) printf 'Cancelled.\n'; exit 0 ;;
 esac
 
-for binary in nexus-tui nexus-server nexus-headless nexus-config; do
+for binary in nxa-tui nxa-server nxa-headless nxa-config; do
     if [ -f "$destination/$binary" ] || [ -L "$destination/$binary" ]; then
         rm -- "$destination/$binary"
         printf 'Removed %s\n' "$destination/$binary"

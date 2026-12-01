@@ -33,7 +33,7 @@ POSIX = os.name == "posix" and hasattr(os, "fork") and hasattr(os, "wait4")
 # so a mere footer redraw can never satisfy default cancel evidence.
 FRAME = (
     "\x1b[?1049h"
-    "\x1b[1;1H nexus-tui  M0-TEST run:run-1"
+    "\x1b[1;1H nxa-tui  M0-TEST run:run-1"
     "\x1b[3;1H composer (fixed) "
     "\x1b[5;1H m0-test  ctrl+c cancel  tab focus  ctrl+d quit "
 )
@@ -279,7 +279,7 @@ class EvidenceTrackerTests(unittest.TestCase):
 class PtyTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory(prefix="nexus-readiness-")
+        cls._tmp = tempfile.TemporaryDirectory(prefix="nxa-readiness-")
         cls.tmp = cls._tmp.name
 
     @classmethod

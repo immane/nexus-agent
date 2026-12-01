@@ -13,8 +13,9 @@ import tarfile
 import tomllib
 
 
-BINARIES = ("nexus-tui", "nexus-server", "nexus-headless")
-FEATURES = "nexus-tui/container,nexus-server/container"
+PACKAGES = ("nxa-tui", "nxa-server", "nxa-headless")
+BINARIES = ("nxa-tui", "nxa-server", "nxa-headless")
+FEATURES = "nxa-tui/container,nxa-server/container"
 
 
 def output(argv, root):
@@ -39,7 +40,7 @@ def native_platform(target):
 
 def create_archive(root, binary_dir, destination, version, target, provenance):
     system, machine = native_platform(target)
-    name = f"nexus-agent-{version}-{target}"
+    name = f"nxa-{version}-{target}"
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / f"{name}.tar.gz"
     sidecar_path = archive.with_suffix(archive.suffix + ".sha256")
@@ -48,12 +49,12 @@ def create_archive(root, binary_dir, destination, version, target, provenance):
     files = {f"bin/{binary}": ((binary_dir / binary).read_bytes(), 0o755)
              for binary in BINARIES}
     files.update({
-        "bin/nexus-config": ((root / "scripts/config.sh").read_bytes(), 0o755),
+        "bin/nxa-config": ((root / "scripts/config.sh").read_bytes(), 0o755),
         "install.py": ((root / "scripts/install-release.py").read_bytes(), 0o755),
         "LICENSE": ((root / "LICENSE").read_bytes(), 0o644),
     })
     manifest = {
-        "schema": "nexus.release/1", "version": version, "target": target,
+        "schema": "nxa.release/1", "version": version, "target": target,
         "system": system, "machine": machine,
         "build": provenance,
         "files": {path: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
@@ -88,7 +89,7 @@ def main():
     target = next(line.removeprefix("host: ") for line in compiler.splitlines()
                   if line.startswith("host: "))
     native_platform(target)
-    version = tomllib.loads((root / "crates/nexus-tui/Cargo.toml").read_text())["package"]["version"]
+    version = tomllib.loads((root / "crates/nxa-tui/Cargo.toml").read_text())["package"]["version"]
     commit = output(["git", "rev-parse", "HEAD"], root)
     tracked_diff = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=root)
     status = output(["git", "status", "--porcelain", "--untracked-files=all"], root)
@@ -114,8 +115,8 @@ def main():
     target_dir = root / "target/release-package"
     command = ["cargo", "build", "--release", "--locked", "--target", target,
                "--target-dir", str(target_dir)]
-    for binary in BINARIES:
-        command.extend(["-p", binary])
+    for package in PACKAGES:
+        command.extend(["-p", package])
     command.extend(["--features", FEATURES, "--bins"])
     if args.offline:
         command.append("--offline")

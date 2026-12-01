@@ -1,0 +1,55 @@
+[package]
+name = "nxa-server"
+version = "0.3.1-alpha"
+edition = "2024"
+autotests = false
+autobins = false
+
+[[bin]]
+name = "nxa-server"
+path = "src/main.rs"
+
+[features]
+default = []
+container = [
+    "nxa-runtime/container",
+    "dep:nxa-container",
+    "nxa-container/container-worker",
+    "nxa-container/container-keeper",
+]
+
+[[test]]
+name = "behavior"
+path = "tests/behavior.rs"
+
+[dependencies]
+# Core domain types plus the synchronous provider/tool ports. Behavior
+# (lifecycle, policy, events) lives in nxa-runtime; this crate only
+# transports its command/event port over loopback HTTP.
+nxa-core = { path = "../nxa-core" }
+# Single-active-run execution loop shared with the TUI and headless paths.
+nxa-runtime = { path = "../nxa-runtime" }
+# Optional private source-history and operation persistence, selected at startup.
+nxa-session = { path = "../nxa-session" }
+# User configuration: path resolution, strict load, atomic save, redacted
+# summary, and credential references (never values) for submit gating.
+nxa-config = { path = "../nxa-config" }
+# Scripted doubles for the test-only demo wiring (no real providers).
+nxa-fakes = { path = "../nxa-fakes" }
+# OpenAI-compatible chat adapter for sessions bound to a configured
+# provider. Plain HTTP only; https needs a TLS transport that is out of
+# scope, and unknown usage stays unknown.
+nxa-openai = { path = "../nxa-openai" }
+# Real root-jailed file reader for opt-in `--tools real` sessions.
+# Mutations stay scripted; reads that escape the jail are denied.
+nxa-tools = { path = "../nxa-tools" }
+nxa-validation = { path = "../nxa-validation" }
+nxa-container = { path = "../nxa-container", optional = true }
+# JSON for the HTTP API only: request parsing and event/snapshot encoding.
+# No HTTP framework is used; the transport is hand-rolled std I/O.
+serde_json = "1"
+# Async executor for driving the runtime port from blocking connection
+# threads: `rt` + `rt-multi-thread` (shared handle, concurrent block_on),
+# `time` (SSE heartbeats), `sync` (event channels), `macros` (`select!`).
+# No `net`/`io-util`: sockets stay plain blocking std I/O.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }

@@ -35,17 +35,17 @@ fixture and samples a TUI process while it streams, then verifies cancellation.
 It supports Linux and macOS and never contacts a live provider:
 
 ```sh
-python3 tools/perf/measure_tui_stream_resources.py target/release/nexus-tui \
+python3 tools/perf/measure_tui_stream_resources.py target/release/nxa-tui \
   --runs 10 --window 3 --sample-interval 0.1 --output stream-resources.json
 
-python3 tools/perf/measure_tui_stream_resources.py target/release/nexus-tui \
+python3 tools/perf/measure_tui_stream_resources.py target/release/nxa-tui \
   --runs 10 --finite-chunks 128 --sample-interval 0.05 --output finite-stream.json
 
-python3 tools/perf/measure_tui_stream_resources.py target/release/nexus-tui \
+python3 tools/perf/measure_tui_stream_resources.py target/release/nxa-tui \
   --runs 10 --finite-chunks 128 --payload-profile coding \
   --sample-interval 0.05 --output coding-stream.json
 
-python3 tools/perf/measure_tui_stream_resources.py target/release/nexus-tui \
+python3 tools/perf/measure_tui_stream_resources.py target/release/nxa-tui \
   --runs 10 --finite-chunks 128 --payload-profile coding-workflow \
   --sample-interval 0.05 --output coding-workflow.json
 ```
@@ -175,7 +175,7 @@ failed purge (or CLI/JSON output error).
 
 ## JSON record (`--json PATH`)
 
-Schema `nexus.perf.startup/1`, written with no `NaN` values:
+Schema `nxa.perf.startup/1`, written with no `NaN` values:
 
 - `methodology`: timestamp, OS/release/version, architecture, processor,
   hardware model, Python version, binary path, size, and SHA-256 (files up
@@ -258,7 +258,7 @@ warm caches. Report these as user-prepared observations, not proven cold runs.
 For an initially focused composer, the no-fixed-delay probe is:
 
 ```sh
-python3 tools/perf/readiness.py /path/to/nexus-tui --mode ready --runs 20 --require composer --probe-composer --json readiness.json -- --demo
+python3 tools/perf/readiness.py /path/to/nxa-tui --mode ready --runs 20 --require composer --probe-composer --json readiness.json -- --demo
 ```
 
 After the required frame output, it samples PTY `ECHO`, sends a fresh random
@@ -285,7 +285,7 @@ initial frame, wait 350 ms for the standalone key, then send `:` and observe
 the command-completion panel text:
 
 ```sh
-python3 tools/perf/readiness.py /path/to/nexus-tui --mode ready --runs 10 --probe-command --json readiness.json
+python3 tools/perf/readiness.py /path/to/nxa-tui --mode ready --runs 10 --probe-command --json readiness.json
 ```
 
 `input_probe.spawn_to_response_ms` measures spawn to observed panel text;
@@ -312,8 +312,8 @@ specified non-root account with a temporary home and working directory, and
 uses its own tracefs instance without changing global tracing settings:
 
 ```sh
-sudo python3 tools/perf/tracefs_wakeup.py --user nexus-test \
-  --binary /absolute/path/to/nexus-tui --runs 3
+sudo python3 tools/perf/tracefs_wakeup.py --user nxa-test \
+  --binary /absolute/path/to/nxa-tui --runs 3
 ```
 
 It reports `sched_wakeup` events for the target TIDs observed after the composer

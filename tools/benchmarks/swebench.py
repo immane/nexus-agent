@@ -21,7 +21,7 @@ import uuid
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from run_nexus_swe_task import read_page_bytes, request, write_json
+from run_nxa_swe_task import read_page_bytes, request, write_json
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -98,7 +98,7 @@ def check_model(provider, model, env):
            if endpoint == "https://opencode.ai/inference/go/openai/v1"
            else endpoint + "/models")
     value = env.get(provider["credential"]["env"])
-    headers = {"User-Agent": "nexus-agent-benchmark/0.2"}
+    headers = {"User-Agent": "nxa-benchmark/0.2"}
     if value:
         headers["Authorization"] = "Bearer " + value
     req = Request(url, headers=headers)
@@ -156,13 +156,13 @@ def agent_task(row):
 
 
 def owner_record(run):
-    records = list((run / "state/nexus-agent/container").glob("*.json"))
+    records = list((run / "state/nxa/container").glob("*.json"))
     if len(records) != 1:
         raise RuntimeError("expected exactly one ownership record for this launcher")
     record = json.loads(records[0].read_text())
     if not re.fullmatch(r"[a-f0-9]{16,64}", record["nonce"]):
         raise RuntimeError("invalid ownership nonce")
-    if record["gateway_name"] != "nexus-gw-" + record["nonce"]:
+    if record["gateway_name"] != "nxa-gw-" + record["nonce"]:
         raise RuntimeError("gateway identity mismatch")
     return record
 
@@ -175,8 +175,8 @@ def verify_owned(record, workspace):
     containers = json.loads(command(["docker", "inspect", gateway, workload], timeout=15))
     gw, worker = containers
     if (gw["Id"] != gateway or worker["Id"] != workload
-            or gw["Config"]["Labels"].get("io.nexus-agent.gateway-owner") != record["gateway_name"]
-            or worker["Config"]["Labels"].get("io.nexus-agent.workload-owner") != "workload-" + record["nonce"]
+            or gw["Config"]["Labels"].get("io.nxa.gateway-owner") != record["gateway_name"]
+            or worker["Config"]["Labels"].get("io.nxa.workload-owner") != "workload-" + record["nonce"]
             or worker["HostConfig"]["NetworkMode"] != "container:" + gateway):
         raise RuntimeError("container ownership/network identity mismatch")
     mounts = [mount for mount in worker["Mounts"] if mount["Type"] == "bind"]
@@ -214,13 +214,13 @@ def cleanup_containers(record, workspace):
     if not re.fullmatch(r"[a-f0-9]{16,64}", record.get("nonce", "")):
         raise RuntimeError("invalid ownership nonce")
     existing = set(command(["docker", "ps", "-aq", "--no-trunc"], timeout=15).splitlines())
-    for kind, prefix in (("workload", "workload-"), ("gateway", "nexus-gw-")):
+    for kind, prefix in (("workload", "workload-"), ("gateway", "nxa-gw-")):
         identity = record.get(kind + "_id")
         if not identity:
             # Runtime quarantine can already have removed the workload and
             # cleared its durable ID. Never infer absence from the ID alone:
             # partial creation can also leave a named container without an ID.
-            name = ("nexus-workload-" if kind == "workload" else "nexus-gw-") + record["nonce"]
+            name = ("nxa-workload-" if kind == "workload" else "nxa-gw-") + record["nonce"]
             if command(["docker", "ps", "-aq", "--no-trunc", "--filter", "name=^" + name + "$"], timeout=15):
                 raise RuntimeError("incomplete ownership record; inspect preparation manually")
             continue
@@ -229,7 +229,7 @@ def cleanup_containers(record, workspace):
         if identity not in existing:
             continue
         info = json.loads(command(["docker", "inspect", identity], timeout=15))[0]
-        if (info["Id"] != identity or info["Config"]["Labels"].get("io.nexus-agent." + kind + "-owner")
+        if (info["Id"] != identity or info["Config"]["Labels"].get("io.nxa." + kind + "-owner")
                 != prefix + record["nonce"]):
             raise RuntimeError("refusing cleanup of a container with mismatched ownership")
         if kind == "workload" and not any(
@@ -286,8 +286,8 @@ def verify_task_environment(record, row):
         prefix + ["git", "status", "--porcelain"], timeout=status_timeout
     ):
         raise RuntimeError("agent checkout is not clean at the task base")
-    support = json.loads(command(prefix + ["python", "/usr/local/lib/nexus-swe-support.py", "restore",
-                                          "/opt/nexus-task-support", "/workspace"], timeout=120))
+    support = json.loads(command(prefix + ["python", "/usr/local/lib/nxa-swe-support.py", "restore",
+                                          "/opt/nxa-task-support", "/workspace"], timeout=120))
     if command(prefix + ["git", "status", "--porcelain"], timeout=status_timeout):
         raise RuntimeError("native build support changed tracked/unignored task files")
     code = ("import importlib, importlib.util, json, pathlib, sys; "
@@ -323,8 +323,8 @@ def launch(args, profiles, task):
     gateway = inspect_image(args.gateway_image or profiles["gateway_image"])
     workload = inspect_image(args.container_image or task["image"])
     if args.build:
-        subprocess.run(["cargo", "build", "--release", "-p", "nexus-server", "--features", "container", "--locked", "--offline"], cwd=REPO, check=True)
-    server = REPO / "target/release/nexus-server"
+        subprocess.run(["cargo", "build", "--release", "-p", "nxa-server", "--features", "container", "--locked", "--offline"], cwd=REPO, check=True)
+    server = REPO / "target/release/nxa-server"
     if not server.is_file():
         raise RuntimeError("server missing; use --build")
     run = args.work_root / ("run-" + args.task + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8])
@@ -340,7 +340,7 @@ def launch(args, profiles, task):
     workspace.mkdir()
     env["XDG_STATE_HOME"] = str(run / "state")
     token = secrets.token_hex(32)
-    env["NEXUS_BENCH_LAUNCH_TOKEN"] = token
+    env["NXA_BENCH_LAUNCH_TOKEN"] = token
     write_json(run / "task.json", row)
     revision = command(["git", "rev-parse", "HEAD"], cwd=REPO)
     diff = command(["git", "diff", "HEAD", "--binary"], cwd=REPO)
@@ -348,9 +348,9 @@ def launch(args, profiles, task):
                 "exposure": task["exposure"], "os": platform.platform(), "architecture": platform.machine(),
                 "python": sys.version, "rustc": command(["rustc", "--version"]),
                 "docker": command(["docker", "version", "--format", "{{.Server.Version}}"], timeout=15),
-                "nexus_revision": revision, "working_diff_sha256": hashlib.sha256(diff.encode()).hexdigest(),
+                "nxa_revision": revision, "working_diff_sha256": hashlib.sha256(diff.encode()).hexdigest(),
                 "launcher_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                "runner_sha256": hashlib.sha256((HERE / "run_nexus_swe_task.py").read_bytes()).hexdigest(),
+                "runner_sha256": hashlib.sha256((HERE / "run_nxa_swe_task.py").read_bytes()).hexdigest(),
                 "profile_sha256": hashlib.sha256(args.profiles.read_bytes()).hexdigest(),
                 "task_sha256": hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest(),
                 "server_sha256": hashlib.sha256(server.read_bytes()).hexdigest(),
@@ -394,7 +394,7 @@ def launch(args, profiles, task):
                 "--session-store", str((run / "session-store").resolve()),
                 "--tools", "real", "--tools-root", str(workspace.resolve()), "--execution", "container",
                 "--gateway-image", gateway["Id"], "--container-image", workload["Id"],
-                "--benchmark-pilot", "--auth-token-env", "NEXUS_BENCH_LAUNCH_TOKEN"]
+                "--benchmark-pilot", "--auth-token-env", "NXA_BENCH_LAUNCH_TOKEN"]
         manifest["server_argv"] = argv
         write_json(run / "launch.json", manifest)
         process, pump, errors = logged_process(argv, env, run / "server.log")
@@ -429,11 +429,11 @@ def launch(args, profiles, task):
         if args.prepare_only:
             print("PASS: session prepared; only loopback is UP, no IPv4 routes; no inference", flush=True)
             return 0
-        runner = [sys.executable, "-u", str(HERE / "run_nexus_swe_task.py"),
+        runner = [sys.executable, "-u", str(HERE / "run_nxa_swe_task.py"),
                   "--task-json", str(run / "task.json"), "--workspace", str(workspace),
-                  "--server", url, "--session-id", session, "--token-env", "NEXUS_BENCH_LAUNCH_TOKEN",
+                  "--server", url, "--session-id", session, "--token-env", "NXA_BENCH_LAUNCH_TOKEN",
                   "--provider", provider_id, "--model", model_id, "--output-dir", str(run / "artifacts"),
-                  "--nexus-revision", revision + "+diff-" + manifest["working_diff_sha256"],
+                  "--nxa-revision", revision + "+diff-" + manifest["working_diff_sha256"],
                   "--run-label", task["exposure"] + "; network-disabled", "--max-run-seconds", str(args.max_run_seconds),
                   "--max-tool-calls", str(args.max_tool_calls), "--tool-log-bytes", str(args.tool_log_bytes)]
         if args.read_page_bytes is not None:
@@ -475,7 +475,7 @@ def launch(args, profiles, task):
         # The server can retain containers after exit. Reconcile only this run's
         # durable ownership record, including a partially successful /sessions call.
         try:
-            records = list((run / "state/nexus-agent/container").glob("*.json"))
+            records = list((run / "state/nxa/container").glob("*.json"))
             if records:
                 record = owner_record(run)
                 cleanup_containers(record, workspace)
@@ -505,7 +505,7 @@ def main():
     parser.add_argument("task", nargs="?")
     parser.add_argument("--work-root", type=Path, default=REPO.parent / "nexus-benchmark-work")
     parser.add_argument("--profiles", type=Path, default=HERE / "local_profiles.json")
-    parser.add_argument("--config", type=Path, default=Path.home() / ".config/nexus-agent/config.json")
+    parser.add_argument("--config", type=Path, default=Path.home() / ".config/nxa/config.json")
     parser.add_argument("--provider")
     parser.add_argument("--model")
     parser.add_argument("--model-output-tokens", type=int,

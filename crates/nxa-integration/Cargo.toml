@@ -1,0 +1,27 @@
+[package]
+name = "nxa-integration"
+version = "0.3.1-alpha"
+edition = "2024"
+
+[lib]
+name = "nxa_integration"
+path = "src/lib.rs"
+
+[dev-dependencies]
+# P6 drives the real runtime plus the real fakes/TUI/headless consumers over
+# path dependencies only; no new capability enters through these.
+nxa-core = { path = "../nxa-core" }
+nxa-runtime = { path = "../nxa-runtime" }
+# Context compaction exercises the runtime through all real protocol encoders
+# against loopback fixtures, never a live provider.
+nxa-config = { path = "../nxa-config" }
+nxa-openai = { path = "../nxa-openai" }
+serde_json = "1"
+nxa-fakes = { path = "../nxa-fakes" }
+nxa-tui = { path = "../nxa-tui" }
+nxa-headless = { path = "../nxa-headless" }
+# tokio solely to drive the async runtime APIs under test (block_on,
+# timeouts, select over the two event channels). This is the exact minimal
+# feature set already used by nxa-runtime and nxa-headless
+# (rt/time/sync/macros): no net/io/fs/full features, no second runtime.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }

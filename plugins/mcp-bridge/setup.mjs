@@ -32,7 +32,7 @@ export async function selectedTools(config) {
     fields(selection, ['name', 'server', 'tool', 'description', 'fixed', 'map', 'inputSchema', 'example', 'requiredFiles', 'runApproval']);
     insist(selection.runApproval === undefined || typeof selection.runApproval === 'boolean',
       'runApproval must be a boolean.');
-    insist(name(selection.name) && !names.has(selection.name), 'Invalid or duplicate Nexus tool name.');
+    insist(name(selection.name) && !names.has(selection.name), 'Invalid or duplicate nxa tool name.');
     names.add(selection.name);
     text(selection.tool, 128);
     if (selection.description !== undefined) text(selection.description, 240);

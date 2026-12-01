@@ -45,7 +45,7 @@ POSIX = os.name == "posix" and hasattr(os, "fork") and hasattr(os, "wait4")
 # cannot pass by accident on defaults.
 FRAME = (
     "\x1b[?1049h"
-    "\x1b[1;1H nexus-tui  M0-TEST run:run-1"
+    "\x1b[1;1H nxa-tui  M0-TEST run:run-1"
     "\x1b[3;1H composer (fixed) "
     "\x1b[5;1H m0-test  ctrl+c cancel  tab focus  ctrl+d quit "
 )
@@ -62,7 +62,7 @@ FRAME_NO_HEADER_NO_ALT = (
 # from the ANSI-filtered stream.
 FRAME_MARKER_IN_ESCAPE = (
     "\x1b[?1049h"
-    "\x1b[1;1H nexus-tui  M0-TEST run:run-1"
+    "\x1b[1;1H nxa-tui  M0-TEST run:run-1"
     "\x1b[3;1H \x1b[1composer (fixed)\x1b[0m"
     "\x1b[5;1H m0-test  ctrl+c cancel "
 )
@@ -93,7 +93,7 @@ while True:
 BODY_SPLIT_MARKERS = r'''
 import sys, tty, time
 sys.stdout.write("\x1b[?1049h"); sys.stdout.flush()
-sys.stdout.write("\x1b[1;1H nexus-tui  M0-TEST run:run-1"); sys.stdout.flush()
+sys.stdout.write("\x1b[1;1H nxa-tui  M0-TEST run:run-1"); sys.stdout.flush()
 sys.stdout.write("\x1b[3;1H composer (fix"); sys.stdout.flush()
 time.sleep(0.05)
 sys.stdout.write("ed)"); sys.stdout.flush()
@@ -110,7 +110,7 @@ while True:
 BODY_FRAME_NO_FOOTER = r'''
 import sys, tty, time
 sys.stdout.write("\x1b[?1049h"); sys.stdout.flush()
-sys.stdout.write("\x1b[1;1H nexus-tui  M0-TEST run:run-1"); sys.stdout.flush()
+sys.stdout.write("\x1b[1;1H nxa-tui  M0-TEST run:run-1"); sys.stdout.flush()
 sys.stdout.write("\x1b[3;1H composer (fixed) \r\n"); sys.stdout.flush()
 tty.setraw(0)
 while True:
@@ -316,7 +316,7 @@ class ContractAssertions(unittest.TestCase):
 class PtyTestCase(ContractAssertions, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory(prefix="nexus-readiness-gaps-")
+        cls._tmp = tempfile.TemporaryDirectory(prefix="nxa-readiness-gaps-")
         cls.tmp = cls._tmp.name
 
     @classmethod

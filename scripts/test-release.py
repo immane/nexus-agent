@@ -61,8 +61,8 @@ class ReleaseTests(unittest.TestCase):
         destination = self.root / "installed"
         installer.install(root, destination)
         self.assertEqual(len(list(destination.iterdir())), 4)
-        self.assertEqual((destination / "nexus-tui").stat().st_mode & 0o777, 0o755)
-        (root / "bin/nexus-headless").write_text("tampered")
+        self.assertEqual((destination / "nxa-tui").stat().st_mode & 0o777, 0o755)
+        (root / "bin/nxa-headless").write_text("tampered")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             installer.install(root, self.root / "rejected")
         self.assertFalse((self.root / "rejected").exists())
@@ -73,12 +73,12 @@ class ReleaseTests(unittest.TestCase):
         destination.mkdir()
         victim = self.root / "victim"
         victim.write_text("unchanged")
-        (destination / "nexus-tui").symlink_to(victim)
+        (destination / "nxa-tui").symlink_to(victim)
         with self.assertRaisesRegex(ValueError, "symbolic-link destination"):
             installer.install(root, destination)
         self.assertEqual(victim.read_text(), "unchanged")
-        (root / "bin/nexus-tui").unlink()
-        (root / "bin/nexus-tui").symlink_to(victim)
+        (root / "bin/nxa-tui").unlink()
+        (root / "bin/nxa-tui").symlink_to(victim)
         with self.assertRaisesRegex(ValueError, "regular release file"):
             installer.install(root, self.root / "rejected")
 
@@ -98,22 +98,22 @@ class ReleaseTests(unittest.TestCase):
         destination.mkdir()
         victim = self.root / "victim"
         victim.write_text("old binary")
-        (destination / "nexus-tui").hardlink_to(victim)
+        (destination / "nxa-tui").hardlink_to(victim)
         installer.install(root, destination)
         self.assertEqual(victim.read_text(), "old binary")
-        self.assertEqual((destination / "nexus-tui").read_text(), "test binary nexus-tui")
+        self.assertEqual((destination / "nxa-tui").read_text(), "test binary nxa-tui")
 
     def test_verified_bytes_survive_source_change(self):
         root = self.extract()
         original_mkdir = Path.mkdir
 
         def mutate_source(path, *args, **kwargs):
-            (root / "bin/nexus-tui").write_text("changed after verification")
+            (root / "bin/nxa-tui").write_text("changed after verification")
             return original_mkdir(path, *args, **kwargs)
 
         with patch.object(Path, "mkdir", mutate_source):
             installer.install(root, self.root / "installed")
-        self.assertEqual((self.root / "installed/nexus-tui").read_text(), "test binary nexus-tui")
+        self.assertEqual((self.root / "installed/nxa-tui").read_text(), "test binary nxa-tui")
 
     def test_dangling_checksum_symlink_does_not_get_followed(self):
         destination = self.root / "dist"

@@ -34,7 +34,7 @@ POSIX = os.name == "posix" and hasattr(os, "fork") and hasattr(os, "wait4")
 # satisfy the default cancel-evidence literals.
 FRAME = (
     "\x1b[?1049h"
-    "\x1b[1;1H nexus-tui  M0-TEST run:run-1"
+    "\x1b[1;1H nxa-tui  M0-TEST run:run-1"
     "\x1b[3;1H composer (fixed) "
     "\x1b[5;1H m0-test  ctrl+c cancel  tab focus  ctrl+d quit "
 )
@@ -506,7 +506,7 @@ class SummarizeRunsShapeTests(unittest.TestCase):
 class PtyShapeTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory(prefix="nexus-readiness-gaps-")
+        cls._tmp = tempfile.TemporaryDirectory(prefix="nxa-readiness-gaps-")
         cls.tmp = cls._tmp.name
 
     @classmethod
@@ -640,7 +640,7 @@ time.sleep(30)
         # and _exit(127)). The run is otherwise indistinguishable from a target
         # that started and exited cleanly.
         result = readiness.run_measurement(
-            readiness.RunConfig(timeout=1.0), ["/nonexistent/nexus-shape-binary"], 0
+            readiness.RunConfig(timeout=1.0), ["/nonexistent/nxa-shape-binary"], 0
         )
         self.assertEqual(result["spawn"]["status"], "ok")
         self.assertEqual(result["exit"]["exit_code"], 127)

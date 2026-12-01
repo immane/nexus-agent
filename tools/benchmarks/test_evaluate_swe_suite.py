@@ -111,7 +111,7 @@ class EvaluationTests(unittest.TestCase):
             if report:
                 path = Path(argv[argv.index("--report_dir") + 1])
                 run_id = argv[argv.index("--run_id") + 1]
-                (path / f"nexus-{self.args.mode}.{run_id}.json").write_text(json.dumps(official_report(outcome)))
+                (path / f"nxa-{self.args.mode}.{run_id}.json").write_text(json.dumps(official_report(outcome)))
             return returncode
         return run
 

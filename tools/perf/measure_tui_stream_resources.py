@@ -276,7 +276,7 @@ def measure(binary, run_index, window_s, sample_interval_s, finite_chunks=None,
     try:
         with ExitStack() as cleanup:
             root = cleanup.enter_context(tempfile.TemporaryDirectory(
-                prefix="nexus-stream-resources-"))
+                prefix="nxa-stream-resources-"))
             for name in ("config", "state", "data", "cache"):
                 (Path(root) / name).mkdir(mode=0o700)
             if payload_profile == "coding-workflow":
@@ -293,7 +293,7 @@ def measure(binary, run_index, window_s, sample_interval_s, finite_chunks=None,
                 "providers": [{"id": "local", "display_name": "Loopback fixture",
                                "adapter": "direct", "protocol": "chat_completions",
                                "endpoint": endpoint,
-                               "credential": {"env": "NEXUS_RESOURCE_TEST_KEY"},
+                               "credential": {"env": "NXA_RESOURCE_TEST_KEY"},
                                "default_model": "model"}],
                 "models": [{"id": "model-id", "provider": "local", "name": "model"}],
                 "favourites": [], "recent": [],
@@ -302,8 +302,8 @@ def measure(binary, run_index, window_s, sample_interval_s, finite_chunks=None,
             config_path.write_text(json.dumps(config))
             env = {"HOME": root, "XDG_CONFIG_HOME": root + "/config",
                    "XDG_STATE_HOME": root + "/state", "XDG_DATA_HOME": root + "/data",
-                   "XDG_CACHE_HOME": root + "/cache", "NEXUS_CONFIG": str(config_path),
-                   "NEXUS_RESOURCE_TEST_KEY": "loopback-only", "TERM": "xterm-256color",
+                   "XDG_CACHE_HOME": root + "/cache", "NXA_CONFIG": str(config_path),
+                   "NXA_RESOURCE_TEST_KEY": "loopback-only", "TERM": "xterm-256color",
                    "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
             master, slave = pty.openpty()
             fcntl = __import__("fcntl")

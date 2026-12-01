@@ -46,7 +46,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-SCHEMA = "nexus.perf.startup/1"
+SCHEMA = "nxa.perf.startup/1"
 OK = "ok"
 INVALID_OUTCOMES = ("nonzero", "timeout", "launch_error", "wait_error")
 

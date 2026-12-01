@@ -14,10 +14,10 @@ from live_context_endurance import (
 
 
 LOG = """\
-nexus-runtime: context budget run=r-1 turn=t-1-0 stage=dispatch purpose=Task window_tokens=Some(1000000) configured_max_output_tokens=None planning_output_reserve_tokens=Some(16384) request_max_output_tokens=Some(16384) raw_estimated_input_tokens=237430 estimated_input_tokens=296788 estimate_scale_millis=1250 framing_tokens=15104 payload_bytes=BudgetPayloadBytes { instructions: 769, context_note: 186, tool_definitions: 3546, user_text: 1597, assistant_text: 35614, reasoning: 209585, arguments: 98604, tool_results: 282465, derived_memory: 0, retained_evidence: 0, identities: 34610 } measurement=heuristic_not_provider_usage
-nexus-runtime: context reduced: removed_items=0 retained_items=470 max_items=8192 retained_bytes=500000 max_bytes=1048576
-nexus-runtime: run finished run=r-1 outcome=Completed error_category=None source_persistence=Saved turns=5 calls=5 elapsed_ms=43443 output_limit_recovery_used=false data_dropped=false terminal_delivery=Sent
-nexus-runtime: context budget exhausted: items=464 max_items=8192 bytes=1048899 max_bytes=1048576 continuation=0
+nxa-runtime: context budget run=r-1 turn=t-1-0 stage=dispatch purpose=Task window_tokens=Some(1000000) configured_max_output_tokens=None planning_output_reserve_tokens=Some(16384) request_max_output_tokens=Some(16384) raw_estimated_input_tokens=237430 estimated_input_tokens=296788 estimate_scale_millis=1250 framing_tokens=15104 payload_bytes=BudgetPayloadBytes { instructions: 769, context_note: 186, tool_definitions: 3546, user_text: 1597, assistant_text: 35614, reasoning: 209585, arguments: 98604, tool_results: 282465, derived_memory: 0, retained_evidence: 0, identities: 34610 } measurement=heuristic_not_provider_usage
+nxa-runtime: context reduced: removed_items=0 retained_items=470 max_items=8192 retained_bytes=500000 max_bytes=1048576
+nxa-runtime: run finished run=r-1 outcome=Completed error_category=None source_persistence=Saved turns=5 calls=5 elapsed_ms=43443 output_limit_recovery_used=false data_dropped=false terminal_delivery=Sent
+nxa-runtime: context budget exhausted: items=464 max_items=8192 bytes=1048899 max_bytes=1048576 continuation=0
 """
 
 

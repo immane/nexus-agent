@@ -17,7 +17,7 @@ try:
 except Exception as e: sys.exit("cannot verify local Docker endpoint: " + str(e))'
 fi
 BASE='nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa'
-IMAGE='nexus-public-egress-gateway:test'
+IMAGE='nxa-public-egress-gateway:test'
 docker image inspect "$BASE" >/dev/null || { echo "Required cached base image missing: $BASE" >&2; exit 1; }
 docker build --pull=false -t "$IMAGE" gateway
 docker run --rm --entrypoint /bin/sh "$IMAGE" -c 'nft --version'
@@ -25,10 +25,10 @@ docker run --rm --cap-add NET_ADMIN --entrypoint /bin/sh "$IMAGE" -c 'nft -c -f 
 python3 -c 'import json, os, re, subprocess, sys, tempfile, time, uuid, ipaddress, platform, shutil, socket, unittest
 image = sys.argv[1]
 suffix = uuid.uuid4().hex[:12]
-gateway = "nexus-egress-gateway-" + suffix
-workload = "nexus-egress-workload-" + suffix
-listener = "nexus-egress-listener-" + suffix
-control = "nexus-egress-control-" + suffix
+gateway = "nxa-egress-gateway-" + suffix
+workload = "nxa-egress-workload-" + suffix
+listener = "nxa-egress-listener-" + suffix
+control = "nxa-egress-control-" + suffix
 resolver_name = None
 resolver_contents = "nameserver 127.0.0.1\noptions ndots:0\n"
 desktop_proxy = "docker desktop" in subprocess.check_output(["docker", "info", "--format", "{{.OperatingSystem}}"], text=True, timeout=5).lower()

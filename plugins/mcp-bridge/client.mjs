@@ -7,7 +7,7 @@ export async function withMcp(command, signal, use) {
   insist(Array.isArray(command) && command.length > 0 &&
     command.every(arg => typeof arg === 'string' && !/[\p{Cc}\p{Cf}]/u.test(arg)) &&
     isAbsolute(command[0]), 'MCP services require an absolute executable and fixed argv.');
-  const client = new Client({ name: 'nexus-mcp-bridge', version: '0.1.0' });
+  const client = new Client({ name: 'nxa-mcp-bridge', version: '0.1.0' });
   // The SDK's POSIX environment allowlist omits TMPDIR. Forward only the
   // absolute directory supplied by the launcher, not the full environment.
   const tmp = process.env.TMPDIR;

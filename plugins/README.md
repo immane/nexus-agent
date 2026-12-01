@@ -1,6 +1,6 @@
-# Optional Nexus command plugins
+# Optional nxa command plugins
 
-These standalone Node.js ESM programs use Nexus command-plugin v2. They are
+These standalone Node.js ESM programs use nxa command-plugin v2. They are
 not Cargo workspace members, are not bundled in the DMG, and are never
 loaded automatically. Node.js 24 LTS is recommended; Node.js 22 also works.
 Only the MCP bridge needs npm dependencies, installed separately.
@@ -8,7 +8,7 @@ Only the MCP bridge needs npm dependencies, installed separately.
 ## Install and import
 
 1. Copy this directory (including `lib/` and all five command directories) to
-   a stable location readable by the Nexus command sandbox. On macOS, a
+   a stable location readable by the nxa command sandbox. On macOS, a
    trusted operator-managed location under `/usr/local/share` is one option.
    Node, Git, Cargo, language servers, and their required files must also be
    accessible to the sandbox. A runtime installed only under your home
@@ -19,9 +19,9 @@ Only the MCP bridge needs npm dependencies, installed separately.
    It writes one compact manifest to stdout:
 
    ```sh
-   node /usr/local/share/nexus-plugins/manifest.mjs git-review > git-review.json
-   node /usr/local/share/nexus-plugins/manifest.mjs docs-fetch > docs-fetch.json
-   node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json > mcp-bridge.json
+   node /usr/local/share/nxa-plugins/manifest.mjs git-review > git-review.json
+   node /usr/local/share/nxa-plugins/manifest.mjs docs-fetch > docs-fetch.json
+   node /usr/local/share/nxa-plugins/manifest.mjs mcp-bridge ./mcp.local.json > mcp-bridge.json
    ```
 
    An optional JSON configuration can specify `"node"` (absolute path; default
@@ -36,7 +36,7 @@ Only the MCP bridge needs npm dependencies, installed separately.
 
 Calls still require exact-call approval and use the host's sandbox, network
 policy and deadline. Even tools that only read data are command plugins and
-cannot run in Nexus read-only mode. Returned text is untrusted data. Do not
+cannot run in nxa read-only mode. Returned text is untrusted data. Do not
 put credentials in manifests or setup JSON. Prefer trusted workspaces and
 local tools; for example, Cargo tests can execute project code.
 
@@ -45,8 +45,8 @@ local tools; for example, Cargo tests can execute project code.
 | ID | Configuration | Input |
 | --- | --- | --- |
 | `git-review` | Optional absolute `git` path; defaults to `/usr/bin/git`. | `{"view":"status"}` separates staged, unstaged and untracked files. `{"view":"unstaged","path":"src/lib.rs"}` or `staged` gives a bounded diff for a literal workspace-relative path. |
-| `checks` | Required absolute `cargo` path. The toolchain and offline dependencies must already be available in the sandbox. | `{"check":"format"}` runs the workspace format check. `{"check":"validation"}` runs Nexus's targeted validation integration tests; it is bounded, not a substitute for CI. Builds requiring a cold toolchain or cache may be unavailable or time out. |
-| `lsp` | Configure absolute paths to installed stdio language servers. Starts the server for each file type on demand and reuses it in the Nexus session. | Navigate to definitions, declarations, type definitions, implementations and references; show hover info; list file symbols; search workspace symbols. See below. |
+| `checks` | Required absolute `cargo` path. The toolchain and offline dependencies must already be available in the sandbox. | `{"check":"format"}` runs the workspace format check. `{"check":"validation"}` runs nxa's targeted validation integration tests; it is bounded, not a substitute for CI. Builds requiring a cold toolchain or cache may be unavailable or time out. |
+| `lsp` | Configure absolute paths to installed stdio language servers. Starts the server for each file type on demand and reuses it in the nxa session. | Navigate to definitions, declarations, type definitions, implementations and references; show hover info; list file symbols; search workspace symbols. See below. |
 | `docs-fetch` | Optional `origins` list of exact public HTTPS documentation origins. Defaults to `https://nodejs.org`, `https://doc.rust-lang.org`, and `https://docs.rs`. Requires tool networking. | `{"url":"https://nodejs.org/en/learn"}`; accepts bounded plain text, Markdown, or best-effort HTML-to-text. Redirects are checked before following. No browser, login, or JavaScript execution. |
 | `mcp-bridge` | Required local stdio service configuration and hand-selected tools, described below. | The selected MCP tool's supported typed arguments, or an explicit mapping. Returns bounded text, including textual resource contents, links and structured results; binary blocks are omitted. |
 
@@ -55,34 +55,34 @@ Use a separate setup JSON for Cargo or rust-analyzer, for example
 argument to `manifest.mjs`. Paths here are examples, not installed dependencies.
 
 **macOS limitation:** The Apple Command Line Tools Git tested here could run
-standalone, but failed inside Nexus's strict sandbox because it opens
+standalone, but failed inside nxa's strict sandbox because it opens
 `/dev/null` read/write. The `/usr/bin/git` launcher can also fail to locate the
 developer tools under that sandbox. Do not treat a standalone Git test as
-proof that `git-review` works inside Nexus with your Git installation.
+proof that `git-review` works inside nxa with your Git installation.
 
 ### Multi-language code navigation with LSP
 
 #### Detect or install servers
 
-Run this on the machine hosting Nexus, outside the Nexus sandbox. Use a
-trusted `PATH` and run setup with the Node executable you intend Nexus to use.
+Run this on the machine hosting nxa, outside the nxa sandbox. Use a
+trusted `PATH` and run setup with the Node executable you intend nxa to use.
 By default it only looks for executables; it does not launch servers, contact
 the network, or write files. It writes JSON to stdout and reports missing
 profiles on stderr. Omit `--profile` to detect every supported profile:
 
 ```sh
-node /usr/local/share/nexus-plugins/lsp/setup.mjs \
+node /usr/local/share/nxa-plugins/lsp/setup.mjs \
   --profile typescript --profile python --profile clang > lsp.local.json
 ```
 
 To install missing servers, choose an absolute, operator-managed directory
-that Nexus can read while sandboxed. Setup shows the packages and asks before
+that nxa can read while sandboxed. Setup shows the packages and asks before
 installing; `--yes` confirms explicitly for scripts without a terminal.
 
 ```sh
-node /usr/local/share/nexus-plugins/lsp/setup.mjs \
+node /usr/local/share/nxa-plugins/lsp/setup.mjs \
   --profile typescript --profile python \
-  --prefix /absolute/path/to/nexus-language-servers --install > lsp.local.json
+  --prefix /absolute/path/to/nxa-language-servers --install > lsp.local.json
 ```
 
 The installer uses npm for **TypeScript/JavaScript, Pyright, Bash and YAML**,
@@ -116,7 +116,7 @@ for stdio. Paths below are examples; use your actual installation.
 Generate and import the manifest from the installed copy:
 
 ```sh
-node /usr/local/share/nexus-plugins/manifest.mjs lsp ./lsp.local.json > lsp.json
+node /usr/local/share/nxa-plugins/manifest.mjs lsp ./lsp.local.json > lsp.json
 ```
 
 | Profiles | Example server executables |
@@ -155,9 +155,9 @@ or capped. Hover text is capped separately. These tools do not edit files.
 
 Each server starts on the first approved call that needs it. Document tools
 choose the profile by filename or extension and give the server the latest file
-on disk. Servers receive the Nexus project root; choose a package as your Nexus
+on disk. Servers receive the nxa project root; choose a package as your nxa
 project if its server needs that package as the root in a monorepo. There is no
-unsaved editor state. Up to four servers stay warm per Nexus session; opening a
+unsaved editor state. Up to four servers stay warm per nxa session; opening a
 fifth evicts the least recently used. A failed server does not reset the other
 servers, and no failed request is replayed. Cold indexes can give incomplete
 results. Available operations depend on the respective server; this plugin does
@@ -170,17 +170,17 @@ manifest if you want a fresh server for each call instead.
 Install the locked dependencies in the **installed** `mcp-bridge` directory:
 
 ```sh
-npm ci --ignore-scripts --prefix /usr/local/share/nexus-plugins/mcp-bridge
+npm ci --ignore-scripts --prefix /usr/local/share/nxa-plugins/mcp-bridge
 ```
 
 Use trusted local executable paths. The `--list`, `--check` and manifest
 generation commands start configured programs **as your user outside the
-Nexus sandbox** to inspect their schemas. They do not call any MCP tool.
+nxa sandbox** to inspect their schemas. They do not call any MCP tool.
 Passing preflight does not guarantee sandbox compatibility: both the
-service and its data must be reachable inside Nexus. For example, on macOS
+service and its data must be reachable inside nxa. For example, on macOS
 the official filesystem server may fail if it cannot canonicalize a file
 path through a sandbox-restricted ancestor.
-The bridge forwards the private `TMPDIR` assigned by Nexus to local MCP
+The bridge forwards the private `TMPDIR` assigned by nxa to local MCP
 servers, but external application bundles are still subject to sandbox read
 permissions.
 
@@ -217,23 +217,23 @@ permissions.
 ```
 
 ```sh
-node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json --list
-node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json --check
-node /usr/local/share/nexus-plugins/manifest.mjs mcp-bridge ./mcp.local.json > mcp-bridge.json
+node /usr/local/share/nxa-plugins/manifest.mjs mcp-bridge ./mcp.local.json --list
+node /usr/local/share/nxa-plugins/manifest.mjs mcp-bridge ./mcp.local.json --check
+node /usr/local/share/nxa-plugins/manifest.mjs mcp-bridge ./mcp.local.json > mcp-bridge.json
 ```
 
-Only the selected entries become Nexus tools (up to eight). For a compatible
-MCP schema, the bridge derives the Nexus schema and removes fixed fields from
+Only the selected entries become nxa tools (up to eight). For a compatible
+MCP schema, the bridge derives the nxa schema and removes fixed fields from
 model input. If a constraint cannot be represented (for example `pattern`,
-`enum` or `$ref`), supply a Nexus-compatible `inputSchema` and an `example`;
-optional `map` entries map Nexus parameter names to MCP parameter names.
+`enum` or `$ref`), supply an nxa-compatible `inputSchema` and an `example`;
+optional `map` entries map nxa parameter names to MCP parameter names.
 The complete outgoing arguments are still checked against the live MCP schema.
 
 The fixed command, service alias, MCP tool name, schema fingerprint, mapping
 and fixed arguments appear in the manifest and approval. The final command
 has up to 16 argv elements, each up to 256 bytes. Import itself does not start
 any service. At call time, the bridge starts the selected process in the
-existing Nexus sandbox, verifies that the tool and its schema still match,
+existing nxa sandbox, verifies that the tool and its schema still match,
 makes one call, then closes the connection. Regenerate and re-import if
 the schema changes. This is the default one-shot behavior. Do not include
 credentials in the configuration.
@@ -265,26 +265,26 @@ a full browser compatibility test; other dependencies may still fail.
 
 ### Browser services on macOS
 
-Nexus always runs command plugins inside its mandatory macOS sandbox. Chromium's
+nxa always runs command plugins inside its mandatory macOS sandbox. Chromium's
 own sandbox cannot start inside another macOS sandbox, so start Chrome-launching
 MCP services with Chromium's internal sandbox disabled through the MCP server's
-own configuration. Nexus's outer sandbox, approvals, read-only grant and
+own configuration. nxa's outer sandbox, approvals, read-only grant and
 private temporary/home directories remain in force. Do not apply this to
 untrusted browsers or services.
 
 For Playwright MCP, configure its `browser.launchOptions.args` and pass the
 file with `--config` in the server command. Store both the config and launcher
 in a trusted directory already readable inside the sandbox, such as
-`/usr/local/share/nexus-mcp-services/` on macOS:
+`/usr/local/share/nxa-mcp-services/` on macOS:
 
 ```json
 { "browser": { "launchOptions": { "args": ["--no-sandbox"] } } }
 ```
 
 For this example, save the following operator-managed launcher as
-`/usr/local/share/nexus-mcp-services/playwright-launch.sh`, outside the MCP
+`/usr/local/share/nxa-mcp-services/playwright-launch.sh`, outside the MCP
 bridge installation. It
-uses the private `TMPDIR` supplied by Nexus for Chromium's macOS socket
+uses the private `TMPDIR` supplied by nxa for Chromium's macOS socket
 and for automatically named Playwright artifacts:
 
 ```sh
@@ -305,9 +305,9 @@ exec "$@" "--output-dir=${TMPDIR%/}/playwright-output"
 {
   "servers": {
     "playwright": [
-      "/bin/sh", "/usr/local/share/nexus-mcp-services/playwright-launch.sh",
+      "/bin/sh", "/usr/local/share/nxa-mcp-services/playwright-launch.sh",
       "/usr/local/bin/node", "/usr/local/lib/node_modules/@playwright/mcp/cli.js",
-      "--config", "/usr/local/share/nexus-mcp-services/playwright.json", "--headless", "--isolated"
+      "--config", "/usr/local/share/nxa-mcp-services/playwright.json", "--headless", "--isolated"
     ]
   },
   "tools": [{
@@ -336,11 +336,11 @@ Playwright's handling of artifact errors. Scratch files are cleaned up when the
 invocation (or plugin session) ends. Omit `filename` in `browser_snapshot` to
 receive the snapshot inline instead of relying on a scratch file.
 
-Existing Nexus Playwright registrations that relied on the bridge to set
+Existing nxa Playwright registrations that relied on the bridge to set
 `MAC_CHROMIUM_TMPDIR` need the launcher too. Add the two launcher entries to the
 service command in the setup JSON, regenerate and re-import the manifest, and
-start a new Nexus session. If running
-`--list` or `--check` outside Nexus, ensure `TMPDIR` is set to an existing
+start a new nxa session. If running
+`--list` or `--check` outside nxa, ensure `TMPDIR` is set to an existing
 absolute temporary directory.
 
 ### Keep a browser open across approved calls
@@ -376,7 +376,7 @@ The explicit click schema exposes only `target` and avoids Playwright MCP
 0.0.86's unsupported optional `enum` fields. Run the same `manifest.mjs
 mcp-bridge` command; it now emits a separate `mcp-session` manifest. Import it,
 set its own Chrome read-only grant while it is disabled, enable it, and start a
-new Nexus session. Disable the one-shot plugin if you no longer need it.
+new nxa session. Disable the one-shot plugin if you no longer need it.
 
 To register multiple configurations side by side, generate a separate
 manifest for each setup JSON and give each a distinct `"pluginId"` (1–24
@@ -413,14 +413,14 @@ you want (up to eight in total). In Playwright MCP 0.0.86, `browser_evaluate`,
 `browser_tabs`, and `browser_take_screenshot` are available without `--caps`.
 For diagnostics, omit `filename` to get console or network output inline.
 The bridge forwards text only; adding `browser_take_screenshot` does not
-make image blocks visible in Nexus.
+make image blocks visible in nxa.
 Treat page evaluation as code execution in the browser page, and avoid
 exposing signed URLs or credentials in tool output.
 
-In one Nexus session, approve navigation to a trusted test page, then approve a
+In one nxa session, approve navigation to a trusted test page, then approve a
 click using a target from its snapshot. A follow-up snapshot sees the same page.
 The bridge launches only on the first approved call. Its private profile is not
-shared across Nexus sessions or restored from chat history. Nexus closes the
+shared across nxa sessions or restored from chat history. nxa closes the
 connection when the runtime session is released, the plugin is disabled, the
 call is interrupted, or the process is idle for two minutes. A subsequent call
 can start a fresh browser but will not replay the previous action. The verified
