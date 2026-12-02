@@ -314,7 +314,8 @@ pipe, and retains only 1 KiB per pipe. It repeats this while cancelling an
 active child and requires both job cleanup and output EOF. The fixed small
 input does not establish arbitrary-size stdin streaming or backpressure
 behavior for a production executor. On the validation host recorded below,
-this probe failed at the post-cleanup EOF check.
+the follow-up at `d0a4725` observed EOF on both pipes after Job cleanup and
+verified workspace cleanup.
 
 To diagnose an I/O failure from source, run just this probe:
 
@@ -339,38 +340,31 @@ It does not inject every setup failure.
 
 **Validation record (2026-12-02).** A non-elevated Windows 11 x64 build 26200
 host with Windows PowerShell 5.1 and the in-box x64 .NET Framework MSBuild
-ran the six local probes at commit `a518a36`:
+ran the six local probes at commit `d0a4725`:
 
 | Probe | Result | Duration |
 | --- | --- | --- |
-| `appcontainer_fixed_fixture` | Pass | 14.75s |
-| `appcontainer_msbuild_fixture` | Pass | 1.59s |
-| `appcontainer_checkout_replace_fixture` | Pass | 1.05s |
-| `appcontainer_ntfs_alias_fixture` | Pass | 1.10s |
-| `appcontainer_process_io_fixture` | Fail | 2.31s, repeated at 2.46s |
-| `appcontainer_failed_admission_fixture` | Pass | 0.29s |
+| `appcontainer_fixed_fixture` | Pass | 14.24s |
+| `appcontainer_msbuild_fixture` | Pass | 1.35s |
+| `appcontainer_checkout_replace_fixture` | Pass | 0.95s |
+| `appcontainer_ntfs_alias_fixture` | Pass | 0.97s |
+| `appcontainer_process_io_fixture` | Pass | 2.34s |
+| `appcontainer_failed_admission_fixture` | Pass | 0.26s |
 
-`appcontainer_process_io_fixture` failed twice with:
+All six local probes passed. The I/O probe read 131,076 bytes on each pipe,
+observed EOF about 25 ms after Job cleanup in both phases, and verified
+workspace cleanup.
 
-````text
-probe workspace cleanup could not be confirmed:
-The process cannot access the file because it is being used by another process. (os error 32)
+The same probe failed twice at `a518a36` with a workspace sharing violation
+and unconfirmed stdout/stderr EOF after cleanup. `afa63bb` showed that normal
+exit passed but cancellation delivered all bytes without immediate EOF while
+the Job reported zero active processes. `d0a4725` added the bounded
+post-cleanup EOF wait; the failure no longer reproduces. The earlier failure
+did not identify a handle owner, so this is evidence about this host and
+workload, not all cancellation or descendant-handle cases.
 
-Error: Custom { kind: Other, error:
-"stdout/stderr EOF could not be confirmed after job cleanup" }
-````
-
-The follow-up at `afa63bb` passed normal exit but failed cancellation: both
-pipes delivered all 131,076 bytes without reporting EOF during the immediate
-checks, the Job reported zero active processes, and workspace cleanup hit
-the same sharing violation. This does not identify a handle owner or prove
-that the pipe and workspace symptoms have the same cause. The bounded EOF
-wait is pending native retesting.
-
-The failure leaves the standard-I/O and cleanup requirements unverified.
-The other five local probes passed. The LAN and
-internet probes were **blocked** because no controlled endpoints were
-provided (`NXA_PROBE_LAN_ENDPOINT` and `NXA_PROBE_INTERNET_ENDPOINT` were
+The LAN and internet probes were **blocked** because no controlled endpoints
+were provided (`NXA_PROBE_LAN_ENDPOINT` and `NXA_PROBE_INTERNET_ENDPOINT` were
 unset); this record did not change network or firewall settings. Record
 results by exact name, including failed and blocked cases, and do not turn a
 failure into a pass by disabling isolation.
