@@ -69,6 +69,8 @@
         <input id="attachment-picker" type="file" multiple hidden>
         <div id="attachment-draft" class="attachment-draft" aria-label="Draft attachments" hidden></div>
         <textarea id="message" rows="1" disabled aria-controls="composer-palette" aria-autocomplete="list" placeholder="Connect to start a task…"></textarea>
+        <p class="composer-mode-hint" id="composer-mode-hint" hidden>Tab switches mode · Esc, then Tab moves to the next control</p>
+        <span class="sr-only" id="tools-mode-announcement" role="status"></span>
         <div id="skill-draft" class="skill-draft" hidden>
           <span id="skill-draft-name"></span>
           <button id="remove-skill" type="button" aria-label="Remove selected skill">×</button>
@@ -103,7 +105,10 @@
       <div class="popover-panel tools-mode-menu" id="tools-mode-menu" popover role="dialog" aria-label="Mode for next task">
         <button id="tools-mode-auto" type="button" aria-pressed="true">Auto in project</button>
         <button id="tools-mode-read-only" type="button" aria-pressed="false">Read only</button>
-        <button id="allow-helper-edits" type="button" aria-pressed="false" hidden>Allow Helpers to edit files</button>
+        <div class="tools-mode-helper" id="tools-mode-helper" hidden>
+          <label><input id="allow-helper-edits" type="checkbox" aria-describedby="helper-edits-hint" disabled>Allow helpers to edit files</label>
+          <p id="helper-edits-hint">Next task only</p>
+        </div>
       </div>
       <div class="popover-panel context-panel" id="context-panel" popover role="dialog" aria-label="Context usage">
         <div class="popover-head"><span><strong id="context-panel-percent">0%</strong> of model window used</span><span id="context-panel-total"></span></div>

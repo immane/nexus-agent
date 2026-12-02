@@ -256,6 +256,11 @@ a single speaker label. Approval cards compact after a decision. On narrow
 screens the top bar stays on one row, with an icon-only New session button
 and a status dot whose text remains available to assistive technology.
 
+Keyboard focus uses local indicators rather than framing whole panels. Scrollable
+content stays keyboard reachable, and keyboard focus is distinct from selection in
+navigation and appearance settings. The composer frame highlights only while the
+message field is focused; its tools highlight individually.
+
 ## Installed web app
 
 The composer shows animated activity bars and a breathing outer border during
@@ -475,19 +480,25 @@ a round stop button, and a round send/queue button on the right. The native
 model `<select>` is kept hidden as the data source.
 
 In development mode the tool-mode chip is a menu with **Auto in project** and
-**Read only**. Read only sends `mode: "read_only"` with the new submission; the
-server's existing runtime check denies mutations, commands, and approval-gated
-tools for that run. Switching the chip affects new submissions only: active
+**Read only**. With the message field focused, **Tab** switches between them
+without moving the caret. **Tab** still opens the selected directory in the
+file picker. **Escape**, then **Tab** moves to the next control; **Shift+Tab**
+always moves backward. Read only sends `mode: "read_only"` with the new
+submission; the server's existing runtime check denies mutations, commands, and
+approval-gated tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
 Steer rejects mode changes. Strict, fake, and container wiring keeps its
 static `Ask first`, `Demo tools`, or `Container` label.
 
-Eligible teamwork-enabled local development tasks also show **Allow Helpers
-to edit files** in the tool-mode menu. It is off by default, is not a saved
-preference, and is consumed by the next Send or Queue, not by Steer.
+In **Auto in project**, eligible teamwork-enabled tasks show an **Allow helpers
+to edit files** checkbox under the two modes. Choosing a mode keeps the menu
+open so the checkbox can be reached immediately. It is unchecked by default, is
+not a saved preference, and is consumed by the next Send or Queue, not by Steer.
 Turning off teamwork or choosing **Read only** clears it. To avoid conflicting
 writes, use Propose if another tool or editor is modifying the same files;
 wait until Collect before running mutating validation on assigned files.
+
+![Composer tool-mode menu with Auto in project selected and the one-task Helper checkbox checked](../images/web-composer-tools-mode.png)
 
 The **context meter** shows the latest task request's
 `estimated_input_tokens / context_window_tokens` as a ring and percentage. Its
