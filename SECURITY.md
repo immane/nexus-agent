@@ -2,68 +2,83 @@
 
 ## Supported versions
 
-nxa has no stable release yet. Security fixes are made against the
-latest `main` branch; older commits and experimental builds are not maintained
-security branches. The current alpha includes live provider access and real
-coding tools, but neither M0 acceptance nor cross-platform security readiness
-is complete. Successful coding benchmarks do not establish a production
-security boundary.
+nxa is in the `0.4.0` beta series and has no stable release. Security fixes
+target `main`; older releases and experimental builds do not receive separate
+security maintenance. Scoped milestone acceptance, CI, and benchmark results
+are not evidence of production or cross-platform security readiness.
 
 ## Reporting a vulnerability
 
-Please do not report suspected vulnerabilities in a public issue, discussion,
-or pull request. Use GitHub's **Report a vulnerability** option on this
-repository's Security page to send a private report. If that option is
-unavailable, contact the repository maintainer through their GitHub profile
-and request a private channel before sharing technical details.
+Do not report suspected vulnerabilities in a public issue, discussion, or
+pull request. Use **Report a vulnerability** on the
+[repository's Security page](https://github.com/immane/nxa/security) when
+private reporting is available. Otherwise, use any private contact method
+listed on the [maintainer's profile](https://github.com/immane) to request
+a channel before sharing technical details.
 
 Include, where possible:
 
-- the affected commit, version, platform, and configuration;
-- the impact and security boundary affected;
-- minimal reproduction steps or a proof of concept; and
-- any relevant logs with credentials, tokens, and personal data removed.
+- the affected version or commit, OS and architecture, frontend, and relevant
+  tool, plugin, or network settings;
+- the expected protection, observed behavior, and potential impact;
+- a minimal reproduction using synthetic data or a disposable workspace; and
+- relevant logs or screenshots with secrets, private source, and personal data removed.
 
-Please allow the maintainer a reasonable opportunity to investigate and
-coordinate a fix before publicly disclosing the issue. There is currently no
-published response-time guarantee or bug-bounty program. The maintainer will
-acknowledge and follow up as availability permits.
+Please allow time for investigation and coordinate disclosure with the
+maintainer. There is no published response-time guarantee or bug bounty.
 
 ## Scope and safe testing
 
-Reports are most useful when they demonstrate an impact on the implementation
-that exists in this repository, such as approval enforcement, filesystem
-scoping, credential handling, provider requests, or unsafe handling of
-untrusted model/tool output. Features described only as planned or draft are
-not implemented security guarantees.
+Report issues in behavior that ships, such as authentication, approval or
+scope enforcement, credential handling, provider data routing, or unsafe
+rendering of untrusted model and tool output. Draft designs are not security
+guarantees. Test only systems, accounts, endpoints, and data you own or have
+explicit permission to use. Prefer disposable workspaces and local mocks;
+avoid destructive actions, denial of service, and access to other users' data.
+Report third-party dependency issues upstream as well, and describe their
+nxa-specific impact in the private report here.
 
-The optional container backend is a feature-gated, explicitly selectable
-prototype. Docker Desktop checks and offline SWE-bench runs are not complete
-isolation validation. Do not rely on it as an approved security boundary;
-native Linux host/LAN, metadata, DNS/IPv6, and public egress validation remains
-outstanding. Its `host_exec.shell_command` interface runs inside the workload
-container, not on the host. Use only disposable workspaces without secrets or
-valuable data. See the [container validation notes](containers/README.md).
+## Security boundaries and limitations
 
-The filesystem root restriction is not an OS sandbox. Local `host_exec` requires
-an OS sandbox and fails closed when it is unavailable, but Linux hardening is
-not yet verified and process-group cleanup cannot prove that all escaped
-descendants have terminated. Project/temp operations are automatic by default;
-use `--strict-tools` for stricter confirmation. Planned external plugins are
-not implemented and must not be assumed to provide untrusted-code containment.
-
-The HTTP server binds to loopback, but loopback is not isolation from other
-local processes. Its bearer token authorizes approval and control operations;
-protect it like a provider credential. Provider requests can send workspace
-content to the configured service, so use only providers authorized to receive
-that data. Optional persisted session records and benchmark artifacts may
-contain source code and tool output; treat them as sensitive and redact them
-before sharing. See [Safety and Trust](README.md#safety-and-trust).
-
-Do not test against systems, accounts, provider endpoints, or data that you do
-not own or have explicit permission to use. Avoid destructive actions, denial
-of service, and access to other users' data while investigating.
-
-Please report vulnerabilities in third-party dependencies to their respective
-maintainers as well; include only the nxa-specific impact in your
-private report here.
+- **Local server.** HTTP is unencrypted and binds to `127.0.0.1`. Real tools
+  or configured providers require authentication. The bearer token grants
+  server-wide API access, including session inspection, tool approvals, and
+  configuration changes; loopback does not isolate other local processes.
+  The Web client can remember the token in same-origin browser storage. Use
+  a trusted profile and do not expose or forward the service to other users
+  or networks.
+- **Local tools.** Development mode does not prompt for project/temp file
+  operations or sandboxed commands with project/temp write scope. Built-in
+  file access or declared command writes outside those roots require approval.
+  Development-mode commands can read beyond the project; known credential-path
+  protections are not exhaustive. `--strict-tools` narrows reads and requires
+  confirmation for mutations and commands. A project root is not an OS
+  sandbox. Local `host_exec` refuses to run without a working OS sandbox.
+  The recorded [macOS and Linux checks](docs/tasks/08-architecture-migration.md)
+  cover specific cases, not general hostile-code containment. Cancellation does
+  not undo changes or establish that every descendant has terminated.
+- **Tool networking.** Local tool networking is on by default, even in strict
+  mode. Online tools can reach services on the host or local network and can
+  transmit data they can read. `--network disabled` restricts tool networking,
+  not provider requests or discovery. See the
+  [tool network notes](QUICKSTART.md#tool-network-access) for platform limits.
+- **Plugins and Helpers.** Web and desktop can enable
+  [local command plugins](docs/design/04-tool-plugins.md), including an optional
+  bridge to selected local MCP tools. Use only trusted executables and services;
+  approval and the command sandbox do not make them safe to run as hostile
+  code. Plugin task and session grants are scoped to one tool and are not
+  restored from history. [Edit Helpers](docs/tasks/15-writable-helpers.md)
+  require explicit per-task opt-in and may patch only assigned project files.
+  Their reservations coordinate nxa's built-in mutations, not editors, shells,
+  or other processes.
+- **Experimental containers.** The opt-in backend mounts the selected
+  workspace read/write and is not a validated isolation boundary. Docker
+  Desktop and benchmark results do not verify native Linux host/LAN,
+  metadata, DNS/IPv6, or public-egress behavior. Use only disposable workspaces
+  without secrets or valuable data. See the
+  [container validation notes](containers/README.md#validation-status).
+- **Credentials and workspace data.** Provider requests may include prompts,
+  attachments, source, and tool results. Use only endpoints authorized to
+  receive that data. Stored provider keys are in an owner-only plaintext file,
+  not an encrypted vault. Treat saved sessions, reports, and benchmark
+  artifacts as sensitive and redact them before sharing.
