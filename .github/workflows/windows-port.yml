@@ -26,15 +26,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Compile and link the x64 probe
-        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer --no-run
       - name: Check Windows probe lints
         run: cargo clippy -p nxa-windows --target x86_64-pc-windows-msvc --locked --all-targets -- -D warnings
-      - name: Stage the test executable and checksum
+      - name: Compile, link, and stage the x64 probe
         shell: pwsh
         run: |
-          $deps = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/debug/deps'
-          $tests = @(Get-ChildItem -LiteralPath $deps -File -Filter 'appcontainer-*.exe')
+          $messages = cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $tests = @($messages | ForEach-Object {
+            $message = ConvertFrom-Json -InputObject $_
+            if ($message.reason -eq 'compiler-artifact' -and
+                $message.target.name -eq 'appcontainer' -and
+                $message.target.kind -contains 'test' -and $message.executable) {
+              $message.executable
+            }
+          })
           if ($tests.Count -ne 1) {
             throw "Expected exactly one AppContainer test executable, found $($tests.Count)."
           }
@@ -42,7 +50,7 @@ jobs:
           New-Item -Path $folder -ItemType Directory | Out-Null
           $name = 'nxa-windows-appcontainer-probe.exe'
           $exe = Join-Path $folder $name
-          Copy-Item -LiteralPath $tests[0].FullName -Destination $exe
+          Copy-Item -LiteralPath $tests[0] -Destination $exe
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content -LiteralPath (Join-Path $folder 'SHA256SUMS') -Encoding ascii
       - name: Upload the opt-in Windows probe
