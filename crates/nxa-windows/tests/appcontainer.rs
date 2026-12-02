@@ -22,6 +22,12 @@ const DEADLINE: Duration = Duration::from_secs(30);
 #[ignore = "requires a non-elevated Windows 11 x64 account and a local NTFS temp directory"]
 fn appcontainer_fixed_fixture() -> io::Result<()> {
     let user = identity()?;
+    // CreateProcessW looks up LOCALAPPDATA in the supplied environment to
+    // initialize the AppContainer's per-user profile. Pass that one Windows
+    // profile path, not the host environment or any extra filesystem grants.
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .filter(|path| Path::new(path).is_absolute() && Path::new(path).is_dir())
+        .ok_or_else(|| io::Error::other("AppContainer startup requires a valid LOCALAPPDATA"))?;
     let name = format!(
         "nxa.probe.{}.{:x}",
         std::process::id(),
@@ -56,6 +62,7 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
     let port = endpoint.port().to_string();
     let env = [
         ("ComSpec", cmd.as_os_str()),
+        ("LOCALAPPDATA", local_app_data.as_os_str()),
         ("NXA_PROBE_CHECKS", OsStr::new(CHECKS)),
         ("NXA_PROBE_PORT", OsStr::new(&port)),
         ("NXA_PROBE_POWERSHELL", powershell.as_os_str()),

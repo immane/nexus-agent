@@ -141,6 +141,15 @@ If startup is blocked, capture the reported error without changing Windows
 security settings or rerunning with elevated privileges. The checksum
 detects corruption, not publisher authenticity.
 
+The initial Windows 11 run reached `CreateProcessW` but failed before the
+fixture ran (`ERROR_ENVVAR_NOT_FOUND`, Win32 error 203; probe exit 101).
+The next probe adds the Windows profile path `LOCALAPPDATA` to the explicit
+environment block, matching an
+[independent report of the same AppContainer startup error](https://github.com/altqx/hikari/pull/1404).
+It does not inherit other host environment variables, loosen access, or
+retry outside AppContainer. A Windows rerun is needed to confirm the fix and
+exercise the actual isolation checks.
+
 With a native Rust toolchain already available, the equivalent source command
 from the repository root is:
 
