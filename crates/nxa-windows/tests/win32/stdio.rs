@@ -15,6 +15,7 @@ use super::{Handle, check};
 
 const PIPE_BYTES: usize = 4096;
 const RETAINED_BYTES: usize = 1024;
+const DIAGNOSTIC_TAIL_BYTES: usize = 32;
 const EOF_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub(crate) struct ChildStdio {
@@ -33,6 +34,28 @@ impl ChildStdio {
 pub(crate) struct Stream {
     pub bytes: Vec<u8>,
     pub total: usize,
+    // Fixed workloads only. Keep the end separately so unexpected bytes
+    // after a long fixture payload remain visible beyond the prefix cap.
+    tail: [u8; DIAGNOSTIC_TAIL_BYTES],
+}
+
+impl Stream {
+    fn record(&mut self, data: &[u8]) {
+        let keep = (RETAINED_BYTES - self.bytes.len()).min(data.len());
+        self.bytes.extend_from_slice(&data[..keep]);
+        if data.len() >= DIAGNOSTIC_TAIL_BYTES {
+            self.tail
+                .copy_from_slice(&data[data.len() - DIAGNOSTIC_TAIL_BYTES..]);
+        } else {
+            self.tail.copy_within(data.len().., 0);
+            self.tail[DIAGNOSTIC_TAIL_BYTES - data.len()..].copy_from_slice(data);
+        }
+        self.total = self.total.saturating_add(data.len());
+    }
+
+    pub(crate) fn tail(&self) -> &[u8] {
+        &self.tail[DIAGNOSTIC_TAIL_BYTES - self.total.min(DIAGNOSTIC_TAIL_BYTES)..]
+    }
 }
 
 #[derive(Debug, Default)]
@@ -196,11 +219,24 @@ fn read_available(pipe: &Handle, output: &mut Stream) -> io::Result<bool> {
     {
         return pipe_error("read probe pipe");
     }
-    let bytes = bytes as usize;
-    output.total = output.total.saturating_add(bytes);
-    let keep = (RETAINED_BYTES - output.bytes.len()).min(bytes);
-    output.bytes.extend_from_slice(&buffer[..keep]);
+    output.record(&buffer[..bytes as usize]);
     Ok(false)
+}
+
+#[test]
+fn capped_capture_keeps_a_bounded_diagnostic_tail_across_reads() {
+    let mut stream = Stream::default();
+    stream.record(b"err:");
+    assert_eq!(stream.tail(), b"err:");
+    stream.record(&[0; PIPE_BYTES]);
+    assert_eq!(stream.tail(), &[0; DIAGNOSTIC_TAIL_BYTES]);
+    stream.record(b"#< CLI");
+    stream.record(b"XML\r\n");
+    assert_eq!(stream.total, 4 + PIPE_BYTES + 11);
+    assert_eq!(stream.bytes.len(), RETAINED_BYTES);
+    assert!(stream.bytes.starts_with(b"err:"));
+    assert!(stream.tail().ends_with(b"#< CLIXML\r\n"));
+    assert_eq!(stream.tail().len(), DIAGNOSTIC_TAIL_BYTES);
 }
 
 fn pipe_error(operation: &str) -> io::Result<bool> {

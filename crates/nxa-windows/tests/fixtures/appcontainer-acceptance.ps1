@@ -8,6 +8,7 @@ param(
     [string]$PublicUdpEndpoint,
     [string]$DnsSuffix,
     [string]$DnsIPv4,
+    [switch]$FollowUp,
     [switch]$ManualCancel
 )
 
@@ -80,8 +81,8 @@ $msbuild = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\MSBui
 $cases = @(
     @{ Name = 'appcontainer_fixed_fixture' }
     @{ Name = 'appcontainer_msbuild_fixture'; Missing = $(if (-not [IO.File]::Exists($msbuild)) { 'Installed x64 .NET Framework MSBuild not found.' }) }
-    @{ Name = 'acceptance::appcontainer_acceptance_checkout_original_acl'; Missing = $(if (-not $GitExe) { 'Git for Windows is unavailable.' }) }
-    @{ Name = 'acceptance::appcontainer_acceptance_checkout_pregranted_control'; Missing = $(if (-not $GitExe) { 'Git for Windows is unavailable.' }) }
+    @{ Name = 'acceptance::appcontainer_acceptance_checkout_original_acl'; FollowUp = $true; Missing = $(if (-not $GitExe) { 'Git for Windows is unavailable.' }) }
+    @{ Name = 'acceptance::appcontainer_acceptance_checkout_pregranted_control'; FollowUp = $true; Missing = $(if (-not $GitExe) { 'Git for Windows is unavailable.' }) }
     @{ Name = 'appcontainer_checkout_replace_fixture' }
     @{ Name = 'appcontainer_hard_link_write_fixture' }
     @{ Name = 'appcontainer_hard_link_selected_file_fixture' }
@@ -89,9 +90,9 @@ $cases = @(
     @{ Name = 'appcontainer_ntfs_alias_fixture' }
     @{ Name = 'acceptance::appcontainer_acceptance_hard_link_rename' }
     @{ Name = 'acceptance::appcontainer_acceptance_hard_link_delete_replace' }
-    @{ Name = 'appcontainer_process_io_fixture' }
-    @{ Name = 'acceptance::appcontainer_acceptance_active_cancel' }
-    @{ Name = 'acceptance::appcontainer_acceptance_timeout' }
+    @{ Name = 'appcontainer_process_io_fixture'; FollowUp = $true }
+    @{ Name = 'acceptance::appcontainer_acceptance_active_cancel'; FollowUp = $true }
+    @{ Name = 'acceptance::appcontainer_acceptance_timeout'; FollowUp = $true }
     @{ Name = 'appcontainer_failed_admission_fixture' }
     @{ Name = 'acceptance::network::appcontainer_acceptance_loopback_tcp' }
     @{ Name = 'acceptance::network::appcontainer_acceptance_loopback_udp' }
@@ -100,6 +101,9 @@ $cases = @(
     @{ Name = 'acceptance::network::appcontainer_acceptance_public_udp_roundtrip'; Missing = $(if (-not $PublicUdpEndpoint) { 'No controlled public UDP echo endpoint.' }) }
     @{ Name = 'acceptance::network::appcontainer_acceptance_dns_resolution'; Missing = $(if (-not $DnsSuffix -or -not $DnsIPv4) { 'No controlled wildcard DNS record.' }) }
 )
+if ($FollowUp) {
+    $cases = @($cases | Where-Object { $_['FollowUp'] })
+}
 try {
     foreach ($name in $inputs.Keys) {
         $old[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')

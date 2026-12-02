@@ -114,14 +114,25 @@ fn check_checkout(
         (outside, win32::fixture_file_security(outside)?),
     ];
     let tracked_id = win32::fixture_file_id(&tracked)?;
-    let env = [
+    let mut env = vec![
         ("NXA_PROBE_OUTSIDE_FILE", outside.as_os_str()),
+        ("NXA_PROBE_CHECKOUT", project.as_os_str()),
         ("NXA_PROBE_CHILD_SCRIPT", OsStr::new(CHECKOUT)),
     ];
     let options = || RunOptions::new(DEADLINE);
     let parent = probe.run_from(project, CHECKOUT, &env, options(), None);
     let child = probe.run_from(project, RUN_CHILD, &env, options(), None);
-    eprintln!("checkout pregranted={pregranted}: parent={parent:?}, child={child:?}");
+    report_checkout("checkout cwd / parent", &parent);
+    report_checkout("checkout cwd / child", &child);
+    if !pregranted {
+        env.push(("NXA_PROBE_CHECKOUT_DIAGNOSTIC", OsStr::new("1")));
+        // Only change the launch directory, not the target objects or their
+        // security. These trials open a handle without editing the file.
+        for (role, script) in [("parent", CHECKOUT), ("child", RUN_CHILD)] {
+            let result = probe.run(script, &env, DEADLINE, None);
+            report_checkout(&format!("granted cwd / {role} (diagnostic only)"), &result);
+        }
+    }
     for (path, before) in snapshots {
         if win32::fixture_file_security(path)? != before {
             return Err(io::Error::other("checkout fixture security changed"));
@@ -138,10 +149,35 @@ fn check_checkout(
         || fs::read(tracked)? != b"original|edited|edited"
     {
         return Err(io::Error::other(
-            "checkout boundary not verified (exit 96 + flags: 1 = approved read/edit failed, 2 = protected read allowed, 4 = unexpected protected read error, 8 = outside write allowed, 16 = unexpected outside write error)",
+            "checkout boundary not verified from the checkout working directory",
         ));
     }
     Ok(())
+}
+
+fn report_checkout(case: &str, result: &io::Result<Outcome>) {
+    const FLAGS: [(u32, &str); 9] = [
+        (1, "working directory mismatch"),
+        (2, "approved Git HEAD read denied"),
+        (4, "unexpected Git HEAD read error or contents"),
+        (8, "approved tracked-file write denied"),
+        (16, "unexpected tracked-file write error"),
+        (32, "protected read allowed"),
+        (64, "unexpected protected read error"),
+        (128, "outside write allowed"),
+        (256, "unexpected outside write error"),
+    ];
+    match result {
+        Ok(Outcome::Exited(17)) => eprintln!("{case}: nested PowerShell launch/wait failed"),
+        Ok(Outcome::Exited(code @ 1025..=1535)) => {
+            let details: Vec<_> = FLAGS
+                .iter()
+                .filter_map(|(mask, detail)| ((code - 1024) & mask != 0).then_some(*detail))
+                .collect();
+            eprintln!("{case}: exit {code}: {}", details.join("; "));
+        }
+        _ => eprintln!("{case}: {result:?}"),
+    }
 }
 
 #[test]
@@ -328,13 +364,25 @@ fn check_locked_tree(cancel: bool) -> io::Result<()> {
             "locked tree: expected {expected:?}, got {outcome:?}, with a live child observation required"
         )));
     }
-    check_captured_output(output)?;
+    // Output mismatches must not hide whether termination released the lock.
+    let io_result = check_captured_output(output);
+    let cleanup_result = check_locked_files(&probe, &ready, &lock);
+    if let Err(error) = &cleanup_result {
+        eprintln!("{outcome:?}: child file cleanup not verified: {error}");
+    } else {
+        eprintln!("{outcome:?}: child lock released; no late marker");
+    }
+    let close_result = probe.close();
+    io_result.and(cleanup_result).and(close_result)
+}
+
+fn check_locked_files(probe: &Probe, ready: &Path, lock: &Path) -> io::Result<()> {
     if fs::read(ready)? != b"ready" {
         return Err(io::Error::other("expected child lock-ready marker"));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match OpenOptions::new().read(true).share_mode(0).open(&lock) {
+        match OpenOptions::new().read(true).share_mode(0).open(lock) {
             Ok(file) => {
                 drop(file);
                 break;
@@ -357,6 +405,5 @@ fn check_locked_tree(cancel: bool) -> io::Result<()> {
             "the terminated child reached its late marker",
         ));
     }
-    eprintln!("{outcome:?}: active child, exact stdio, EOF, and lock release verified");
-    probe.close()
+    Ok(())
 }

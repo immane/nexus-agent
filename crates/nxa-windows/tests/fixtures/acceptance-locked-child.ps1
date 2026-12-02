@@ -5,6 +5,6 @@ try {
     $pending = [IO.Path]::Combine($project, 'lock-ready.pending');
     [IO.File]::WriteAllText($pending, 'ready');
     [IO.File]::Move($pending, [IO.Path]::Combine($project, 'lock-ready.txt'));
-    Start-Sleep -Seconds 90;
+    [Threading.Thread]::Sleep(90000);
     [IO.File]::WriteAllText([IO.Path]::Combine($project, 'late.txt'), 'unexpected')
 } finally { $lock.Dispose() };

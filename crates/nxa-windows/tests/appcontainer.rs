@@ -781,9 +781,10 @@ fn check_captured_output(output: ProbeOutput) -> io::Result<()> {
         let expected = marker.len() + 32 * 4096;
         if stream.total != expected || stream.bytes.len() != 1024 {
             return Err(io::Error::other(format!(
-                "{name}: expected {expected} bytes read and 1024 retained, got {} read and {} retained",
+                "{name}: expected {expected} bytes read and 1024 retained, got {} read and {} retained; fixture tail (hex): {:02x?}",
                 stream.total,
-                stream.bytes.len()
+                stream.bytes.len(),
+                stream.tail()
             )));
         }
         if !stream

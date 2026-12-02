@@ -853,6 +853,39 @@ second-device LAN listener, public UDP echo listener, or wildcard DNS record
 was supplied. No network profile or firewall setting was changed and no
 third-party service was substituted.
 
+**Focused follow-up (pending native execution).** Run the original-ACL
+and pre-granted checkout cases, byte/EOF baseline, active cancellation, and
+timeout together, without rerunning network or namespace tests:
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\appcontainer-acceptance.ps1 -FollowUp
+```
+
+Add `-ManualCancel` for an operator request, or `-ProbeExe` with a verified
+artifact built from the same revision as the script. Keep all four
+original-ACL diagnostic lines. The exact checkout working directory remains
+a requirement. The two extra trials start from a pre-granted working
+directory but target the same unchanged checkout and sentinel objects by
+absolute path. They separate nested launch/working-directory failures from
+Git HEAD reads and tracked-file write opens. They do not edit the tracked
+file, do not grant AppContainer access to those objects, and cannot turn a
+failed checkout into a pass. Neither variant isolates DACL and integrity
+label effects from each other.
+
+The timeout child now waits without the `Start-Sleep` cmdlet. The extra
+11 bytes were not retained in the previous run: a PowerShell CLIXML
+preamble is one possibility, not a confirmed cause. The expected byte
+counts, retained prefix cap and EOF requirements are unchanged; on a
+mismatch the fixed fixture prints up to 32 tail bytes in hex. Lock release
+and late-marker checks still run after a byte-count mismatch.
+
+Loopback policy is unchanged. Another identical run would not provide an
+online positive control for a backend that cannot reach the host. Do not
+add firewall or loopback exceptions to this probe. If a candidate cannot
+satisfy the original-ACL and networking requirements, evaluate a
+different design rather than promoting a successful diagnostic or
+pre-granted fixture to `host_exec` acceptance.
+
 Stage A remains incomplete: the MXC hard-link read/write and `ProcessIo`
 failures, the AppContainer checkout-original-ACL and timeout failures, the
 loopback positive-control failures, and three blocked external cases must be
