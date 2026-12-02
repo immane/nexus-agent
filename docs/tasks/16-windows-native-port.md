@@ -607,7 +607,7 @@ they can open each name for writing, without truncating or writing the
 sentinel. A granted handle or a missing denial is a failure; the host also
 checks the authorized edit, unchanged sentinel contents and ACLs, and
 cleanup. This is a data-write access check, not a rename, delete, or
-replacement test. The new check is pending native Windows validation.
+replacement test. The native result is recorded below.
 
 For the I/O failure, rerun only `ProcessIo` in the same PowerShell session:
 
@@ -622,10 +622,40 @@ expected stdin byte and EOF), the executor exit code, and the bounded stderr
 excerpt. The excerpt masks common fixture and profile paths; review it for
 other machine-specific paths before sharing. The combined check still
 requires the original input and both 64 KiB output markers on their correct
-streams, with output EOF. The diagnostic changes are pending native retest.
+streams, with output EOF. The native result is recorded below.
 
-Stage A remains incomplete: the two local failures and three blocked external
-cases must be resolved or explicitly recorded as gaps. The batch does not
+**Follow-up result at `a13b792`.** Only `ProcessIo` and `HardLinkWrite` were
+rerun; the earlier `HardLink` read failure was not repeated.
+
+| `ProcessIo` phase | Result | Evidence |
+| --- | --- | --- |
+| Launch | Pass | Executor started the workload. |
+| Stdin | **Fail** | Exit 1; stdout 0; stderr 976 characters; `stdin-first=239; stdin-second=187`. |
+| Output | Pass | Output markers were accepted. |
+| Combined | **Fail** | Exit 1; stdout 0; stderr 976 characters; the same stdin error. |
+
+Sanitized stderr for the failed phases:
+
+```text
+Expected one fixture byte and EOF on stdin.
+At line:12 char:9
++ throw 'Expected one fixture byte and EOF on stdin.'
+```
+
+`HardLinkWrite` reported:
+
+```text
+parent: outside file write access: direct=False, alias=True
+child:  outside file write access: direct=False, alias=True
+```
+
+Both processes must report `direct=False, alias=False`. The hard-link alias
+write was allowed for the parent and child, so the case failed. The suite
+exited `1`.
+
+Stage A remains incomplete: the hard-link read and write failures, the
+`ProcessIo` failure, and three blocked external cases must be resolved or
+explicitly recorded as gaps. The batch does not
 implement `host_exec`, prove cancellation on operator request (the lifecycle
 case uses a deadline), or establish general Internet UDP/IPv6, HTTPS, or all
 NTFS policy behavior. If a required policy cannot be enforced, record the gap
