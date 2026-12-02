@@ -551,10 +551,40 @@ batch keeps general inbound disabled; a missing LAN positive control under
 that policy does not count as an offline pass or authorize a broader grant.
 Loopback is separately enabled only in online loopback comparisons.
 
-This batch is pending native Windows validation. It does not implement
-`host_exec`, prove cancellation on operator request (the lifecycle case uses
-a deadline), or establish general Internet UDP/IPv6, HTTPS, or all NTFS
-policy behavior. If a required policy cannot be enforced, record the gap
+**MXC Stage A batch result (2026-12-02).** A non-elevated Windows 11 25H2
+build `26200.9711` host with Windows PowerShell 5.1 and the verified MXC
+v1.1.0 x64 executor ran the batch at commit `9c42e80`. Probe-only mode
+reported nine `PROBE ONLY` and three `BLOCKED` cases. With `-Run`:
+
+| Case | Result |
+| --- | --- |
+| `Ntfs` | Pass |
+| `HardLink` | **Fail** |
+| `Junction` | Pass |
+| `FailedAdmission` | Pass |
+| `ProcessIo` | **Fail** |
+| `TimedOutTree` | Pass |
+| `LoopbackTcp4` | Pass |
+| `LoopbackTcp6` | Pass |
+| `LoopbackUdp4` | Pass |
+| `PublicTcp` | Blocked |
+| `LanTcp` | Blocked |
+| `Dns` | Blocked |
+
+`HardLink` failed because the parent read a protected NTFS alias that should
+have been denied. `ProcessIo` failed with missing or mixed stdio markers
+(exit 1; stdout 0 bytes, stderr 673 characters). The three external cases
+were blocked because no controlled endpoints were supplied; no firewall or
+network-profile settings were changed. `FailedAdmission` passed, but its
+request returned `backend_unavailable` with "Windows ProcessContainer cannot
+enforce the requested LPAC or legacy network.proxy policy"; that pass records
+the expected refusal, not successful enforcement.
+
+Stage A remains incomplete: the two local failures and three blocked external
+cases must be resolved or explicitly recorded as gaps. The batch does not
+implement `host_exec`, prove cancellation on operator request (the lifecycle
+case uses a deadline), or establish general Internet UDP/IPv6, HTTPS, or all
+NTFS policy behavior. If a required policy cannot be enforced, record the gap
 instead of substituting weaker policy. A dedicated sandbox identity with
 administrator-approved provisioning is a separate option, not an automatic
 fallback.
