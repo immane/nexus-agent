@@ -107,11 +107,12 @@ The first [probe](../../crates/nxa-windows/tests/appcontainer.rs) uses the
 public [AppContainer APIs](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation)
 with no network capabilities. It uses one disposable profile, an NTFS fixture
 created with explicit ACLs, and fixed PowerShell scripts. The job owns each
-process before its primary thread is resumed. The checks cover a workspace
-build invoking `cmd.exe`, parent and child access to the same synthetic files
-and reachable loopback listener, cancellation, and timeout. No existing
-project ACL or firewall rule is changed. The package uses the version of
-`windows-sys` already in the lockfile, as a Windows-only test dependency.
+process before its primary thread is resumed. The checks cover PowerShell
+workspace I/O, parent and child access to the same synthetic files and
+reachable loopback listener, cancellation, timeout, and a separate `cmd.exe`
+build check. No existing project ACL or firewall rule is changed. The package
+uses the version of `windows-sys` already in the lockfile, as a Windows-only
+test dependency.
 
 The [Windows CI workflow](../../.github/workflows/windows-port.yml) compiles,
 links, and lints the probe without running it. It uploads
@@ -147,8 +148,12 @@ The next probe adds the Windows profile path `LOCALAPPDATA` to the explicit
 environment block, matching an
 [independent report of the same AppContainer startup error](https://github.com/altqx/hikari/pull/1404).
 It does not inherit other host environment variables, loosen access, or
-retry outside AppContainer. A Windows rerun is needed to confirm the fix and
-exercise the actual isolation checks.
+retry outside AppContainer. A second Windows run with `1c7336a` passed
+process creation and reached the PowerShell fixture but failed during the
+combined workspace/cmd step (test exit 101). The revised fixture isolates
+PowerShell workspace reads and writes, runs the other isolation checks before
+the native child build, and reports `cmd.exe` start failures separately from
+nonzero process exit codes. All checks are still required for the test to pass.
 
 With a native Rust toolchain already available, the equivalent source command
 from the repository root is:

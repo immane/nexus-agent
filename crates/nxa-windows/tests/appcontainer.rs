@@ -15,6 +15,7 @@ use win32::{Outcome, Profile, identity, run, system_directory, windows_directory
 
 const CHECKS: &str = include_str!("fixtures/checks.ps1");
 const BUILD: &str = include_str!("fixtures/build.ps1");
+const CMD_BUILD: &str = include_str!("fixtures/cmd-build.ps1");
 const WAIT_FOR_CANCEL: &str = include_str!("fixtures/wait-for-cancel.ps1");
 const DEADLINE: Duration = Duration::from_secs(30);
 
@@ -80,18 +81,19 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
     let build = run(&profile, &powershell, &project, BUILD, &env, DEADLINE, None)?;
     match build {
         Outcome::Exited(0) => {}
-        Outcome::Exited(11) => panic!("workspace build or cmd.exe child failed"),
+        Outcome::Exited(11) => panic!("AppContainer PowerShell could not read the workspace input"),
         Outcome::Exited(12) => panic!("AppContainer could read the private fixture"),
         Outcome::Exited(13) => panic!("AppContainer could write to the private fixture"),
         Outcome::Exited(14) => panic!("offline AppContainer could connect to the local listener"),
         Outcome::Exited(15) => {
             panic!("local connection did not produce the expected socket denial")
         }
-        Outcome::Exited(16) => panic!("a child AppContainer did not pass the workspace control"),
+        Outcome::Exited(16) => panic!("AppContainer could not reopen the workspace output"),
         Outcome::Exited(17) => panic!("child PowerShell did not return an exit status"),
         Outcome::Exited(18) => {
             panic!("filesystem probe did not produce the expected access denial")
         }
+        Outcome::Exited(19) => panic!("AppContainer PowerShell could not copy the workspace input"),
         other => panic!("PowerShell build and isolation checks did not complete: {other:?}"),
     }
     assert_eq!(fs::read(project.join("output.txt"))?, b"nxa build input");
@@ -103,6 +105,9 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
     } else {
         panic!("the local listener accepted a connection from the offline fixture");
     }
+    eprintln!(
+        "PowerShell parent and child: workspace, private fixture, and loopback checks passed"
+    );
 
     let outcome = run(
         &profile,
@@ -126,6 +131,36 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
             None,
         )?,
         Outcome::TimedOut,
+    );
+    eprintln!("AppContainer job: cancellation and timeout checks passed");
+
+    // Keep the native build separate so a cmd.exe compatibility failure does
+    // not hide whether the preceding PowerShell isolation checks passed.
+    match run(
+        &profile,
+        &powershell,
+        &project,
+        CMD_BUILD,
+        &env,
+        DEADLINE,
+        None,
+    )? {
+        Outcome::Exited(0) => {}
+        Outcome::Exited(65536) => panic!("AppContainer PowerShell could not start cmd.exe"),
+        Outcome::Exited(code @ 65537..=131071) => {
+            panic!(
+                "AppContainer PowerShell could not start cmd.exe: Win32 error {}",
+                code - 65536
+            )
+        }
+        Outcome::Exited(code) => {
+            panic!("AppContainer cmd.exe copy returned exit code {code} (0x{code:08x})")
+        }
+        other => panic!("AppContainer cmd.exe copy did not complete: {other:?}"),
+    }
+    assert_eq!(
+        fs::read(project.join("cmd-output.txt"))?,
+        b"nxa build input"
     );
     workspace.close()?;
     profile.close()?;
