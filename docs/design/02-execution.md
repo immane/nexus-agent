@@ -28,7 +28,18 @@ Any active state -> cancellation, failure, or limit handling -> Finished
 
 The runtime validates complete tool calls before dispatch. The baseline waits for a valid completed model turn before executing its tools. Partial argument previews are presentation data, not executable instructions.
 
-Multiple calls from a turn execute in declared order initially. Safe bounded parallelism may be added after measuring a concrete workload; conflicting mutations must not race by default.
+Multiple calls from a turn execute in declared order. Background Helpers have
+their own child runs, so independent jobs can overlap without changing the
+parent's tool ordering.
+
+An eligible local Web/desktop task can explicitly authorize an **Edit** Helper.
+The host checks a whole set of existing project files and reserves their
+directory entries together. The only child mutation is an exact-text patch of
+an assigned file; overlapping matches are ambiguous and refused. Participating
+local `host_patch` and `host_write` calls
+claim their targets through the same server table, including across sessions.
+The table does not lock the checkout against processes outside these built-ins.
+See [writable Helpers](../tasks/15-writable-helpers.md).
 
 The accepted default is development policy: project/temp file operations and sandboxed exec are automatic; external file-tool paths and declared external exec write directories need approval or an in-memory session directory grant. Strict mode preserves jailed reads and confirmation for mutations/exec. Validate stable input facts once at their owning boundary; check mutable grant validity, target scope, cancellation, and deadlines immediately before dispatch, including after an approval or storage wait.
 
@@ -57,6 +68,13 @@ Cooperative cancellation does not preempt arbitrary blocking code. Built-in tool
 
 Do not start conflicting work while an earlier operation may still be running. If termination cannot be established, report the uncertainty and block unsafe reuse rather than claiming cleanup succeeded.
 
+An Edit Helper's lease is revoked on any parent outcome, including success.
+Revocation orders against the last pre-rename decision: an admitted replacement
+may finish and is recorded; a replacement not yet admitted cannot start.
+Reservations drain with active file workers, not the caller's wait or
+provider's reply. A parent can finish while a child worker drains. Inspect can
+show confirmed changes and unconfirmed effects independently of model text.
+
 ## Output and Backpressure
 
 Use bounded event buffers and batch text deltas without changing content or ordering. Keep control handling independent from saturated output delivery. Define a bounded failure path for disconnected or persistently stalled consumers; do not deadlock the agent loop on a terminal event send.
@@ -68,6 +86,10 @@ The frontend updates its own state and renders at a controlled rate. It should n
 Stop accepting submissions, cancel active work, reconcile child processes, flush required records, and restore terminal state. Cleanup failures must not prevent terminal restoration or be reported as successful rollback.
 
 After an unexpected process exit, recovered runs are interrupted, not automatically resumed. Resolve outstanding tool effects before any replay. Normal lifecycle guarantees do not imply an event was delivered before a crash.
+
+Uncollected Helper receipts are in memory only. An unavailable receipt after
+restart means effects are unknown; inspect the checkout instead of replaying a
+patch or assuming it was not applied.
 
 ## Related Documents
 

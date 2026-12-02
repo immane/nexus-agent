@@ -22,5 +22,8 @@ debug = true
 [profile.release-package]
 inherits = "release"
 opt-level = "s"
+# Full LTO removes the largest packaged-server binary without a measured
+# startup or idle-RSS regression. See docs/measurements.md.
+lto = "fat"
 codegen-units = 1
 strip = "symbols"

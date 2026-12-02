@@ -183,6 +183,7 @@ const dom = {
   teamworkSwitch: document.querySelector('#teamwork-switch'),
   teamworkInfo: document.querySelector('#teamwork-info'),
   teamworkHelp: document.querySelector('#teamwork-help'),
+  allowHelperEdits: document.querySelector('#allow-helper-edits'),
   main: document.querySelector('#main'),
   welcome: document.querySelector('#welcome'),
   welcomeContext: document.querySelector('#welcome-context'),
@@ -251,6 +252,8 @@ const state = {
   teamwork: true,
   sessionDelegation: null,
   sessionDelegationActive: null,
+  sessionWritableHelpers: false,
+  allowHelperEditsNextTask: false,
   pinned: true,
   connectGeneration: 0,
   healthWatching: false,
@@ -2482,6 +2485,7 @@ async function restoreSavedView(job) {
       ensureProjectExpanded(state.sessionProjectId || '');
     }
     state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
+    state.sessionWritableHelpers = reply.writable_helpers === true;
     rememberSession(view.id, {
       title: state.sessionTitle,
       provider: state.sessionProvider,
@@ -2649,6 +2653,7 @@ async function openSavedSession(id) {
   state.sessionProjectId = project?.id || null;
   state.sessionDelegation = body.delegation !== false;
   state.sessionDelegationActive = null;
+  state.sessionWritableHelpers = false;
   state.context = null;
   state.selection = choice || state.selection;
   populateModels();
@@ -2784,7 +2789,7 @@ function resetRunState() {
 // receiving events while the DOM is detached.
 const PARKED_SESSION_FIELDS = [
   'session', 'sessionTitle', 'sessionProvider', 'sessionModel', 'sessionProjectId',
-  'sessionDelegation', 'sessionDelegationActive', 'selection', 'savedView',
+  'sessionDelegation', 'sessionDelegationActive', 'sessionWritableHelpers', 'selection', 'savedView',
   'run', 'active', 'runTerminal', 'inFlightUnknown', 'cancelRequested',
   'lastSeq', 'lastOutcome', 'lastUsage', 'context', 'inbox', 'imageRetry',
   'assistantItems', 'reasoningItems', 'tools', 'approvals', 'pendingApprovalSeen',
@@ -2815,6 +2820,7 @@ function trimCompletedSessionViews() {
 
 function leaveCurrentSession() {
   state.sessionViewGeneration += 1;
+  state.allowHelperEditsNextTask = false;
   flushText();
   if (canParkCurrentSession()) {
     for (const record of state.assistantItems.values()) {
@@ -2935,6 +2941,7 @@ function startNewSession({ force = false } = {}) {
   state.sessionProjectId = null;
   state.sessionDelegation = null;
   state.sessionDelegationActive = null;
+  state.sessionWritableHelpers = false;
   state.context = null;
   state.delegateJobs.clear();
   state.sessionTitle = '';
@@ -2989,6 +2996,7 @@ async function ensureSession({ restore = false } = {}) {
     state.sessionModel = model;
     state.sessionDelegation = delegation;
     state.sessionDelegationActive = typeof restored?.delegation === 'boolean' ? restored.delegation : null;
+    state.sessionWritableHelpers = restored?.writable_helpers === true;
     rememberSession(state.session, { provider, model, delegation });
     return;
   }
@@ -3013,6 +3021,7 @@ async function ensureSession({ restore = false } = {}) {
     : null;
   state.sessionDelegation = state.teamwork !== false;
   state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
+  state.sessionWritableHelpers = reply.writable_helpers === true;
   ensureProjectExpanded(state.sessionProjectId || '');
   rememberSession(state.session, {
     title: state.sessionTitle || 'New conversation',
@@ -3050,7 +3059,8 @@ function renderPromptInbox(inbox) {
   for (const [index, item] of items.entries()) {
     const row = byId.get(item.id) || createPromptInboxRow(session, item.id);
     const label = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
-      : item.delivery === 'steer' ? `Steer: ${item.input}` : item.input;
+      : item.delivery === 'steer' ? `Steer: ${item.input}`
+        : item.allow_helper_edits === true ? `Helper edits allowed · ${item.input}` : item.input;
     const details = [item.mode === 'read_only' ? 'Read only' : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
     const [text, actions] = row.children;
     const summary = [label, ...details].join(' · ');
@@ -3285,6 +3295,8 @@ async function sendMessage({ steer = false } = {}) {
   const queued = state.active || Boolean(state.inbox?.items?.length);
   const steerRun = steer ? state.run : null;
   const readOnly = !steer && state.readOnlyNextTask;
+  const allowHelperEdits = !steer && !readOnly && state.allowHelperEditsNextTask === true;
+  if (!steer) state.allowHelperEditsNextTask = false;
   const attachmentId = state.attachmentDraftId;
   state.submitting = true;
   state.pinned = true;
@@ -3298,11 +3310,15 @@ async function sendMessage({ steer = false } = {}) {
 
   try {
     await ensureSession();
+    if (allowHelperEdits && state.sessionWritableHelpers !== true) {
+      throw new ApiError(409, 'This session does not support writable Helpers. Restore the draft to send it without Helper edits.');
+    }
     const path = `/sessions/${encodeURIComponent(state.session)}/runs`;
     const options = {
       method: 'POST',
       body: { input: text, delivery: steer ? 'steer' : 'queue', submission_id: crypto.randomUUID(),
         ...(readOnly ? { mode: 'read_only' } : {}),
+        ...(allowHelperEdits ? { allow_helper_edits: true } : {}),
         ...(skill ? { skill_id: skill.id } : {}),
         ...(steerRun ? { run: steerRun } : {}) },
     };
@@ -3330,6 +3346,9 @@ async function sendMessage({ steer = false } = {}) {
     } catch (error) {
       if (steer || state.active || !(error instanceof ApiError)
           || error.status !== 404 || error.message !== 'unknown session') throw error;
+      if (allowHelperEdits) {
+        throw new ApiError(409, 'The session expired. Restore the draft, reopen the session, and explicitly allow Helper edits again.');
+      }
       // Session lookup rejected the request before a run could start.
       submittingRun = false;
       setRunStatus('Restoring session…', 'busy');
@@ -5286,7 +5305,7 @@ function toolPresentation(tool, preview) {
   return result;
 }
 
-const DELEGATE_ROLES = { explore: 'Explore', propose: 'Propose' };
+const DELEGATE_ROLES = { explore: 'Explore', propose: 'Propose', edit: 'Edit' };
 
 function delegateRoleLabel(role) {
   return DELEGATE_ROLES[role] || 'Helper';
@@ -5305,7 +5324,7 @@ function delegatePresentation(tool, args) {
     const facts = [];
     if (typeof args.model === 'string') facts.push(`Model: ${args.model}`);
     if (typeof args.thinking === 'string') facts.push(`Thinking: ${args.thinking}`);
-    facts.push(`Delivery: ${typeof args.delivery === 'string' ? args.delivery : 'default'}`);
+    facts.push(`Delivery: ${typeof args.delivery === 'string' ? args.delivery : role === 'edit' ? 'await' : 'default'}`);
     return {
       label: 'HELPER', kind: 'delegate', targetKnown: Boolean(task),
       target: task ? `${delegateRoleLabel(role)} · ${task.replace(/\s+/g, ' ').trim()}` : 'Task preview unavailable',
@@ -5335,6 +5354,7 @@ function delegateStatusLabel(status) {
     case 'cancelled': return 'Cancelled';
     case 'failed': return 'Failed';
     case 'refused': return 'Refused';
+    case 'parent-ended': return 'Parent finished';
     default: return status ? String(status) : 'Unknown';
   }
 }
@@ -5360,23 +5380,25 @@ function helperInspect(onInspect) {
 
 function helperSectionHeading(label, inspect) {
   const heading = node('div', 'helper-response-heading');
-  heading.append(node('span', 'tool-label', label), inspect);
+  heading.append(node('span', 'tool-label', label));
+  if (inspect) heading.append(inspect);
   return heading;
 }
 
-function createHelperResponse(record, job) {
+function createHelperResponse(record, job, status = 'running') {
   const section = node('div', 'tool-section helper-response');
   const text = node('pre');
   const note = node('p', 'tool-note');
+  const edits = node('section', 'helper-effects');
   note.setAttribute('role', 'status');
   const helper = {
-    role: record.delegate.role, task: record.delegate.task, state: 'running',
+    role: record.delegate.role, task: record.delegate.task, state: status,
     run: state.historyRender?.run ?? state.run,
-    session: state.historyRender ? null : state.session,
-    record, job, text: '', truncated: false, response: { text, note },
+    session: state.historyRender && record.delegate.role !== 'edit' ? null : state.session,
+    record, job, text: '', truncated: false, edits: [], response: { text, note, edits },
     controller: null,
   };
-  section.append(helperSectionHeading('Response', helperInspect(() => showHelperResponse(helper))), note, text);
+  section.append(helperSectionHeading('Response', helperInspect(() => showHelperResponse(helper))), note, edits, text);
   record.resultSlot.append(section);
   record.root.addEventListener('toggle', () => watchHelperResponse(helper));
   paintHelperResponse(helper);
@@ -5385,6 +5407,15 @@ function createHelperResponse(record, job) {
 }
 
 function helperResponseNotice(helper) {
+  if (helper.role === 'edit' && (helper.unavailable || (helper.response && (!helper.session || !helper.run)))) {
+    return 'Live edit receipt unavailable. Unrecorded effects are unknown; inspect the workspace.';
+  }
+  if (helper.role === 'edit' && helper.state === 'unknown') {
+    return 'Helper start was not confirmed. Open Inspect to check for a live receipt.';
+  }
+  if (helper.role === 'edit' && helper.state === 'parent-ended') {
+    return 'Open Inspect to check the final file effects. Cancellation is not a rollback.';
+  }
   return helper.unavailable ? 'Live preview unavailable.'
     : helper.truncated ? 'Response preview truncated.'
     : helper.text || helper.diff ? ''
@@ -5393,8 +5424,34 @@ function helperResponseNotice(helper) {
     : 'No reply available.';
 }
 
+function editReceipt(value) {
+  const outcomes = ['applied', 'conflict', 'failed', 'not-run', 'unconfirmed'];
+  return Array.isArray(value) ? value.slice(0, 8).filter(row =>
+    row && typeof row.path === 'string' && row.path.length <= 1024
+    && Number.isInteger(row.applied_patches) && row.applied_patches >= 0
+    && outcomes.includes(row.last_outcome)) : [];
+}
+
+function paintEditReceipt(element, rows, inspect) {
+  if (!element) return;
+  element.replaceChildren();
+  element.hidden = !rows?.length;
+  if (!rows?.length) return;
+  const list = node('ul', 'helper-edit-list');
+  for (const row of rows) {
+    const item = node('li');
+    item.append(node('code', '', row.path), node('span', '',
+      ` · ${row.applied_patches} ${row.applied_patches === 1 ? 'patch' : 'patches'} applied · ${row.last_outcome}`));
+    list.append(item);
+  }
+  element.append(helperSectionHeading('Host-observed file effects', inspect), list);
+  if (rows.some(row => row.last_outcome === 'unconfirmed')) {
+    element.append(node('p', 'tool-note', 'Some effects are not yet confirmed. Inspect the workspace; do not retry blindly.'));
+  }
+}
+
 function paintHelperResponse(helper) {
-  const { text, note } = helper.response;
+  const { text, note, edits } = helper.response;
   const message = helperResponseNotice(helper);
   if (text.textContent !== helper.text) {
     const follow = text.scrollHeight - text.scrollTop - text.clientHeight < 48;
@@ -5404,6 +5461,7 @@ function paintHelperResponse(helper) {
   text.hidden = !helper.text;
   note.textContent = message;
   note.hidden = !message;
+  paintEditReceipt(edits, helper.edits);
   if (openHelperResponse === helper) paintHelperDialog(helper);
 }
 
@@ -5415,6 +5473,7 @@ function paintHelperDialog(helper) {
   const label = delegateStatusLabel(helper.state);
   const message = helperResponseNotice(helper);
   status.textContent = message ? `${label} · ${message}` : label;
+  paintEditReceipt(helperResponseDialog.querySelector('#helper-response-edits'), helper.edits);
   if (helper.diff) {
     prose.replaceChildren();
     appendToolSection(prose, helper.diff);
@@ -5424,14 +5483,22 @@ function paintHelperDialog(helper) {
   if (follow) body.scrollTop = body.scrollHeight;
 }
 
-function updateHelperResponse(helper, status, text, truncated) {
+function helperNeedsPreview(helper) {
+  return helper.state === 'running'
+    || (helper.role === 'edit' && (helper.state === 'parent-ended' || !helper.edits?.length
+      || helper.edits.some(row => row.last_outcome === 'unconfirmed')));
+}
+
+function updateHelperResponse(helper, status, text, truncated, edits) {
   const changed = status !== helper.state || text !== helper.text
-    || truncated !== helper.truncated || helper.unavailable;
+    || truncated !== helper.truncated || helper.unavailable
+    || (edits && JSON.stringify(edits) !== JSON.stringify(helper.edits));
   helper.state = status;
   helper.text = text;
   helper.truncated = truncated;
+  if (edits?.length) helper.edits = edits;
   helper.unavailable = false;
-  if (status !== 'running') helper.controller?.abort();
+  if (!helperNeedsPreview(helper)) helper.controller?.abort();
   if (!changed) return;
   const tone = status === 'running' ? 'running' : status === 'completed' ? 'ok'
     : status === 'failed' || status === 'refused' ? 'error' : 'busy';
@@ -5466,7 +5533,7 @@ async function watchHelperResponse(helper) {
   const { session, run, job, record } = helper;
   const visible = () => record.root.isConnected && session === state.session
     && (record.root.open || (openHelperResponse === helper && helperResponseDialog?.open));
-  if (!session || !run || helper.state !== 'running' || !visible()) {
+  if (!session || !run || !helperNeedsPreview(helper) || !visible()) {
     helper.controller?.abort();
     return;
   }
@@ -5475,7 +5542,7 @@ async function watchHelperResponse(helper) {
   helper.controller = controller;
   const path = `/sessions/${encodeURIComponent(session)}/runs/${encodeURIComponent(run)}/helpers/${encodeURIComponent(job)}`;
   try {
-    while (!controller.signal.aborted && visible() && helper.state === 'running') {
+    while (!controller.signal.aborted && visible() && helperNeedsPreview(helper)) {
       try {
         const preview = await api(path, { signal: controller.signal });
         if (controller.signal.aborted || !visible()) break;
@@ -5484,7 +5551,8 @@ async function watchHelperResponse(helper) {
           paintHelperResponse(helper);
           break;
         }
-        updateHelperResponse(helper, preview.status, preview.text, preview.truncated === true);
+        updateHelperResponse(helper, preview.status, preview.text, preview.truncated === true,
+          editReceipt(preview.edits));
       } catch (error) {
         if (controller.signal.aborted || !visible()) break;
         if (!helper.unavailable) {
@@ -5493,7 +5561,7 @@ async function watchHelperResponse(helper) {
         }
         if (error.status === 404 || error.status === 401) break;
       }
-      if (helper.state === 'running' && !controller.signal.aborted) {
+      if (helperNeedsPreview(helper) && !controller.signal.aborted) {
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
@@ -5514,19 +5582,28 @@ function finishDelegateTool(record, content, toolSucceeded) {
   if (!value || typeof value !== 'object') return null;
   const status = typeof value.status === 'string' ? value.status : '';
   const job = typeof value.job_id === 'string' ? value.job_id : record.delegate.job;
+  const edits = editReceipt(value.edits);
   if (record.delegate.start) {
     if (toolSucceeded && status === 'accepted' && job) {
+      if (value.role === 'edit') record.delegate.role = 'edit';
       state.delegateJobs.set(job, createHelperResponse(record, job));
-      if (!record.targetKnown) record.target.textContent = `Job ${shortJob(job)} · Task preview unavailable`;
+      if (!record.targetKnown) record.target.textContent = `${value.role === 'edit' ? 'Edit · ' : ''}Job ${shortJob(job)} · Task preview unavailable`;
     }
   } else if (job) {
     const known = state.delegateJobs.get(job);
     const text = typeof value.text === 'string' ? value.text : '';
     const truncated = value.truncated === true;
     if (known?.response && status && status !== 'collected') {
-      updateHelperResponse(known, status, text, truncated);
+      known.controller?.abort();
+      updateHelperResponse(known, status, text, truncated, edits);
+      if (known.role === 'edit') watchHelperResponse(known);
     }
-    const result = { role: known?.role, task: known?.task, job, state: status, truncated, text };
+    const result = { role: edits.length ? 'edit' : known?.role, task: known?.task, job, state: status, truncated, text, edits };
+    if (edits.length) {
+      const effects = node('section', 'helper-effects');
+      paintEditReceipt(effects, edits, text ? null : helperInspect(() => showHelperResponse(result)));
+      record.resultSlot.append(effects);
+    }
     if (text) appendToolSection(record.resultSlot, { label: 'Result', text },
       helperInspect(() => showHelperResponse(result)));
     const proposal = value.proposal && typeof value.proposal === 'object' ? value.proposal : null;
@@ -5547,6 +5624,7 @@ function finishDelegateTool(record, content, toolSucceeded) {
       ? status === 'failed' || !toolSucceeded ? 'error' : 'busy'
       : 'ok',
     usage: delegateUsageText(value.input_tokens, value.output_tokens),
+    editReceipt: edits.length > 0,
     helperUsage: Number.isFinite(value.input_tokens) || Number.isFinite(value.output_tokens)
       ? { input: value.input_tokens, output: value.output_tokens }
       : null,
@@ -5880,6 +5958,9 @@ function finishTool(detail) {
     : status === 'TimedOut' ? 'Timed out'
       : status;
   const delegated = record.delegate && content ? finishDelegateTool(record, content, status === 'Succeeded') : null;
+  if (!delegated && outcome.effect === 'Unknown' && record.delegate?.start && record.delegate.role === 'edit') {
+    state.delegateJobs.set(call, createHelperResponse(record, call, 'unknown'));
+  }
   if (delegated) ({ label, tone } = delegated);
   setStatus(record.status, label, tone);
   record.root.dataset.state = tone;
@@ -5901,8 +5982,10 @@ function finishTool(detail) {
   else if (!record.delegate?.start && (!record.userToggled || tone !== 'ok')) record.root.open = tone !== 'ok';
 
   record.meta.replaceChildren();
-  if (typeof outcome.effect === 'string') record.meta.append(node('span', '', `Effect: ${outcome.effect}`));
-  if (typeof outcome.evidence === 'string') record.meta.append(node('span', '', `Evidence: ${outcome.evidence}`));
+  if (record.delegate?.role !== 'edit' && !delegated?.editReceipt) {
+    if (typeof outcome.effect === 'string') record.meta.append(node('span', '', `Effect: ${outcome.effect}`));
+    if (typeof outcome.evidence === 'string') record.meta.append(node('span', '', `Evidence: ${outcome.evidence}`));
+  }
   if (outcome.truncated) record.meta.append(node('span', '', 'Server truncated output'));
   if (record.truncated) record.meta.append(node('span', '', 'View truncated output'));
   if (delegated?.usage) record.meta.append(node('span', '', delegated.usage));
@@ -5910,13 +5993,16 @@ function finishTool(detail) {
 }
 
 function markUnfinishedTools() {
-  for (const record of state.tools.values()) {
+  for (const [call, record] of state.tools) {
     if (!record.finished) {
       record.finished = true;
       setStatus(record.status, 'No final result received', 'error');
       record.root.dataset.state = 'error';
       if (record.group) finishCommandCard(record.group, false);
       else if (!record.delegate?.start) record.root.open = record.kind !== 'patch';
+      if (record.delegate?.start && record.delegate.role === 'edit') {
+        state.delegateJobs.set(call, createHelperResponse(record, call, 'unknown'));
+      }
       record.meta.append(node('span', '', state.historyRender
         ? 'No result in the loaded history'
         : 'The run finished before this call reported a result'));
@@ -6141,6 +6227,13 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   state.inFlightUnknown = false;
   state.lastOutcome = detail.outcome || null;
   for (const job of state.delegateJobs.values()) {
+    if (job.run === run && job.role === 'edit') {
+      if (job.response) {
+        if (job.state === 'running') updateHelperResponse(job, 'parent-ended', job.text, job.truncated);
+        void watchHelperResponse(job);
+      }
+      continue;
+    }
     if (job.run === run && job.state === 'running' && detail.outcome !== 'completed') {
       if (job.response) updateHelperResponse(job, 'cancelled', '', false);
       else job.state = 'cancelled';
@@ -7175,7 +7268,7 @@ function teamworkEligibility() {
 }
 
 function teamworkHelpText() {
-  const base = 'Lets the agent start read-only helper tasks that explore this project in the background and report back. Helpers cannot write files or run commands.';
+  const base = 'Lets the agent explore or propose changes in the background. In eligible projects you can also allow file edits for one task. Helpers cannot run commands.';
   const blocked = teamworkEligibility();
   if (blocked) return `${base} ${blocked}`;
   if (state.session && state.sessionDelegation === true && state.sessionDelegationActive === false) {
@@ -7219,17 +7312,32 @@ function updateToolsModeChip() {
   dom.toolsMode.hidden = !entry;
   const canChoose = mode === 'development';
   if (!canChoose) state.readOnlyNextTask = false;
+  const readOnly = canChoose && Boolean(state.readOnlyNextTask);
+  const canEdit = canChoose && !readOnly && canAllowHelperEdits();
+  if (!canEdit) state.allowHelperEditsNextTask = false;
+  if (dom.allowHelperEdits) {
+    dom.allowHelperEdits.hidden = !canEdit;
+    dom.allowHelperEdits.disabled = !canEdit || Boolean(state.submitting);
+    dom.allowHelperEdits.setAttribute('aria-pressed', String(state.allowHelperEditsNextTask === true));
+  }
   dom.toolsMode.disabled = !canChoose;
   if (!canChoose) hidePopoverIfOpen(dom.toolsModeMenu);
   if (!entry) return;
-  const readOnly = canChoose && Boolean(state.readOnlyNextTask);
-  dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(readOnly ? 'Read only' : entry[0]));
+  const label = readOnly ? 'Read only' : state.allowHelperEditsNextTask ? 'Helper edits allowed' : entry[0];
+  dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
   dom.toolsMode.title = readOnly ? 'Read and search only. Edits and commands are blocked for the next task.' : entry[1];
   dom.toolsModeAuto.textContent = entry[0];
   dom.toolsModeAuto.title = entry[1];
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
   dom.toolsModeReadOnly.setAttribute('aria-pressed', String(readOnly));
+}
+
+function canAllowHelperEdits() {
+  if (state.teamwork === false || teamworkEligibility() || state.readOnlyNextTask) return false;
+  if (!state.session) return state.projects?.writable_helpers === true;
+  return state.sessionWritableHelpers === true && state.sessionDelegation !== false
+    && state.selection.provider === state.sessionProvider && state.selection.model === state.sessionModel;
 }
 
 function chooseToolsMode(readOnly) {
@@ -7822,6 +7930,11 @@ dom.contextPanel.addEventListener('toggle', (event) => {
 });
 dom.toolsModeAuto.addEventListener('click', () => chooseToolsMode(false));
 dom.toolsModeReadOnly.addEventListener('click', () => chooseToolsMode(true));
+dom.allowHelperEdits.addEventListener('click', () => {
+  if (dom.allowHelperEdits.disabled || !canAllowHelperEdits()) return;
+  state.allowHelperEditsNextTask = !state.allowHelperEditsNextTask;
+  updateToolsModeChip();
+});
 dom.toolsModeMenu.addEventListener('toggle', (event) => {
   dom.toolsMode.setAttribute('aria-expanded', String(event.newState === 'open'));
   if (event.newState === 'open') positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');

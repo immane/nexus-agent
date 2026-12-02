@@ -1,6 +1,7 @@
 //! Root-jailed file tools (`host_read` and `host_write` at the M0 revision).
 
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,8 @@ use nxa_core::{
     ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
-use crate::fs_access::BoundRoot;
+use crate::fs_access::{BoundRoot, EntryKey, FileStamp, open_patch_source};
+use crate::ownership::{Claim, EditAttempt, MutationOwnership};
 
 /// Tool name. Matches the policy auto-read set, so scoped reads stay
 /// automatic under the same authorization as the fake reader.
@@ -807,12 +809,37 @@ impl ToolPort for ScopedSearcher {
 pub const PATCH_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}"#;
 const PATCH_FILE_BYTES: u64 = 8 * 1_048_576;
 
+pub(crate) fn read_patch_text(source: &File, context: &ToolContext) -> Result<String, AgentError> {
+    let mut limited = source.take(PATCH_FILE_BYTES + 1);
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    loop {
+        context.check_active()?;
+        let read = limited
+            .read(&mut chunk)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() as u64 > PATCH_FILE_BYTES {
+            return Err(tool_error(
+                ErrorCategory::ResourceLimit,
+                "file exceeds patch limit",
+            ));
+        }
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| tool_error(ErrorCategory::InvalidInput, "file is not valid text"))
+}
+
 /// Approval-gated exact text patcher jailed to one canonical root.
 /// Requires exactly one occurrence of `old_text`; it never creates files.
 pub struct ScopedPatcher {
     root: PathBuf,
     access: BoundRoot,
     spec: ToolSpec,
+    ownership: Option<MutationOwnership>,
 }
 
 impl ScopedPatcher {
@@ -842,7 +869,25 @@ impl ScopedPatcher {
             PATCH_SCHEMA,
         )
         .map_err(|_| tool_error(ErrorCategory::Internal, "tool description is invalid"))?;
-        Ok(Self { root, access, spec })
+        Ok(Self {
+            root,
+            access,
+            spec,
+            ownership: None,
+        })
+    }
+
+    pub(crate) fn with_ownership(mut self, ownership: Option<MutationOwnership>) -> Self {
+        self.ownership = ownership;
+        self
+    }
+
+    pub(crate) fn edit_parent(&self, path: &Path) -> io::Result<(File, PathBuf)> {
+        self.access.edit_parent(path)
+    }
+
+    pub(crate) fn root_is_current(&self) -> bool {
+        self.access.is_current().unwrap_or(false)
     }
 
     /// Bind to the process working directory.
@@ -871,7 +916,7 @@ impl ScopedPatcher {
             ));
         }
         let target = resolve_path(&self.root, path)?;
-        self.apply_resolved(&target, old_text, new_text, context)
+        self.apply_resolved(&target, old_text, new_text, context, &mut None)
     }
 
     fn apply_resolved(
@@ -880,6 +925,59 @@ impl ScopedPatcher {
         old_text: &str,
         new_text: &str,
         context: &ToolContext,
+        claim: &mut Option<Claim>,
+    ) -> Result<usize, AgentError> {
+        let failed = || tool_error(ErrorCategory::ToolFailure, "file cannot be patched");
+        let parent = target.parent().ok_or_else(failed)?;
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(failed)?;
+        let parent_fd = self.access.open_directory(parent).map_err(|_| failed())?;
+        let source = open_patch_source(&parent_fd, name.as_ref()).map_err(|_| failed())?;
+        let stamp = FileStamp::read(&source).map_err(|_| failed())?;
+        *claim = self
+            .ownership
+            .as_ref()
+            .map(|ownership| {
+                let key = EntryKey::new(&parent_fd, name.as_ref(), Some(&source))
+                    .map_err(|_| failed())?;
+                ownership
+                    .claim_mutation(key)
+                    .map_err(|message| tool_error(ErrorCategory::PermissionDenied, message))
+            })
+            .transpose()?;
+        self.apply_to_source(
+            &parent_fd,
+            claim.as_ref().map_or(name, |claim| claim.name()),
+            &source,
+            stamp,
+            old_text,
+            new_text,
+            context,
+            None,
+            || {
+                let current_parent = self.access.open_directory(parent)?;
+                if !crate::fs_access::same_directory(&parent_fd, &current_parent)? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_to_source(
+        &self,
+        parent: &File,
+        name: &str,
+        source: &File,
+        stamp: FileStamp,
+        old_text: &str,
+        new_text: &str,
+        context: &ToolContext,
+        edit: Option<&EditAttempt<'_>>,
+        check_target: impl FnOnce() -> io::Result<()>,
     ) -> Result<usize, AgentError> {
         if old_text.is_empty() {
             return Err(tool_error(
@@ -887,95 +985,88 @@ impl ScopedPatcher {
                 "tool arguments are invalid",
             ));
         }
-        if !target.is_file() {
-            return Err(tool_error(
-                ErrorCategory::ToolFailure,
-                "file cannot be patched",
-            ));
-        }
-        let source = self
-            .access
-            .open_file(target)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-        let stamp = crate::fs_access::FileStamp::read(&source)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-        let mut limited = (&source).take(PATCH_FILE_BYTES + 1);
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; READ_CHUNK_BYTES];
-        loop {
-            context.check_active()?;
-            let read = limited
-                .read(&mut chunk)
-                .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-            if read == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&chunk[..read]);
-            if bytes.len() as u64 > PATCH_FILE_BYTES {
-                return Err(tool_error(
-                    ErrorCategory::ResourceLimit,
-                    "file exceeds patch limit",
-                ));
-            }
-        }
-        let text = String::from_utf8(bytes)
-            .map_err(|_| tool_error(ErrorCategory::InvalidInput, "file is not valid text"))?;
-        let mut matches = text.match_indices(old_text);
-        let Some((index, _)) = matches.next() else {
+        let text = read_patch_text(source, context)?;
+        let Some(index) = text.find(old_text) else {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
                 "patch did not match exactly once",
             ));
         };
-        if matches.next().is_some() {
+        // Start just past the first character, not the whole match: an
+        // overlapping occurrence makes the exact target ambiguous too.
+        let next = index
+            + text[index..]
+                .chars()
+                .next()
+                .expect("nonempty match")
+                .len_utf8();
+        if text[next..].contains(old_text) {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
                 "patch did not match exactly once",
             ));
         }
         context.check_active()?;
-        let mut replacement = String::with_capacity(text.len() - old_text.len() + new_text.len());
+        let len = text.len() - old_text.len() + new_text.len();
+        if edit.is_some() && (len as u64 > PATCH_FILE_BYTES || new_text.contains('\0')) {
+            return Err(tool_error(
+                ErrorCategory::InvalidInput,
+                "replacement must remain bounded UTF-8 text",
+            ));
+        }
+        let mut replacement = String::with_capacity(len);
         replacement.push_str(&text[..index]);
         replacement.push_str(new_text);
         replacement.push_str(&text[index + old_text.len()..]);
 
-        let canonical = std::fs::canonicalize(target)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-        if !canonical.starts_with(&self.root) {
-            return Err(tool_error(
-                ErrorCategory::PermissionDenied,
-                "path escapes the tool root",
-            ));
-        }
-        if !canonical.is_file() {
-            return Err(tool_error(
-                ErrorCategory::ToolFailure,
-                "file cannot be patched",
-            ));
-        }
-        let parent = canonical
-            .parent()
-            .ok_or_else(|| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-        let parent_fd = self
-            .access
-            .open_directory(parent)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-        let name = canonical
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| tool_error(ErrorCategory::ToolFailure, "file cannot be patched"))?;
-        crate::fs_access::replace_existing(
-            &parent_fd,
+        crate::fs_access::replace_with_commit(
+            parent,
             name,
-            &source,
+            source,
             stamp,
             replacement.as_bytes(),
             self.access.replacement_metadata(),
-            || context.check_active().is_err(),
+            |replacement| {
+                if let Some(edit) = edit {
+                    edit.record_staged(replacement)?;
+                }
+                check_target()
+            },
+            || {
+                if let Some(edit) = edit {
+                    edit.admit_commit(context)
+                } else if context.check_active().is_err() {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            |replacement| {
+                if let Some(edit) = edit {
+                    edit.applied(replacement);
+                }
+            },
         )
         .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                active_error(context)
+            if error.kind() == io::ErrorKind::Interrupted {
+                if context.check_active().is_err() {
+                    active_error(context)
+                } else {
+                    tool_error(
+                        ErrorCategory::Cancelled,
+                        "edit authority was revoked before replacement",
+                    )
+                }
+            } else if edit.is_some()
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::NotFound
+                )
+            {
+                tool_error(
+                    ErrorCategory::InvalidInput,
+                    "assigned file changed since its last confirmed version",
+                )
             } else {
                 tool_error(ErrorCategory::ToolFailure, "file cannot be patched")
             }
@@ -989,6 +1080,7 @@ impl ScopedPatcher {
         old_text: &str,
         new_text: &str,
         context: &ToolContext,
+        claim: &mut Option<Claim>,
     ) -> ToolOutcome {
         if context.check_active().is_err() {
             return ScopedWriter::failed(tool_error(
@@ -1000,7 +1092,7 @@ impl ScopedPatcher {
                 "filesystem call is no longer active",
             ));
         }
-        match self.apply_resolved(target, old_text, new_text, context) {
+        match self.apply_resolved(target, old_text, new_text, context, claim) {
             Ok(bytes) => ToolOutcome::from_bounded_content(
                 ExecutionStatus::Succeeded,
                 EffectState::KnownApplied,
@@ -1020,7 +1112,7 @@ impl ScopedPatcher {
                 .expect("static failure builds")
             }),
             Err(error) if error.category() == ErrorCategory::PermissionDenied => {
-                ScopedWriter::denied()
+                mutation_denied(error.message())
             }
             Err(error)
                 if error.category() == ErrorCategory::InvalidInput
@@ -1112,6 +1204,17 @@ impl ToolPort for ScopedPatcher {
 /// real wiring.
 pub const HOST_WRITE_TOOL: &str = "host_write";
 
+fn mutation_denied(message: &str) -> ToolOutcome {
+    ToolOutcome::new(
+        ExecutionStatus::Denied,
+        EffectState::NotStarted,
+        Evidence::HostObserved,
+        message,
+        false,
+    )
+    .expect("static filesystem denial")
+}
+
 /// Closed input schema: a `path` plus the full replacement `content`.
 /// Both keys are required so a path-only call (a read-shaped mistake the
 /// model otherwise makes) is rejected at admission with a clean denial
@@ -1127,6 +1230,7 @@ pub struct ScopedWriter {
     root: PathBuf,
     access: BoundRoot,
     spec: ToolSpec,
+    ownership: Option<MutationOwnership>,
 }
 
 impl ScopedWriter {
@@ -1164,7 +1268,17 @@ impl ScopedWriter {
             WRITE_SCHEMA,
         )
         .map_err(|_| tool_error(ErrorCategory::Internal, "tool description is invalid"))?;
-        Ok(Self { root, access, spec })
+        Ok(Self {
+            root,
+            access,
+            spec,
+            ownership: None,
+        })
+    }
+
+    pub(crate) fn with_ownership(mut self, ownership: Option<MutationOwnership>) -> Self {
+        self.ownership = ownership;
+        self
     }
 
     /// Returns the canonical jail root.
@@ -1266,15 +1380,38 @@ impl ScopedWriter {
         name: &str,
         content: &str,
         context: &ToolContext,
+        claim: &mut Option<Claim>,
     ) -> Result<usize, AgentError> {
         context.check_active()?;
         let parent_fd = self
             .access
             .open_directory(parent)
             .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be written"))?;
-        let target = parent.join(name);
-        match self.access.open_file(&target) {
-            Ok(source) => {
+        let source = match open_patch_source(&parent_fd, name.as_ref()) {
+            Ok(source) => Some(source),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => {
+                return Err(tool_error(
+                    ErrorCategory::ToolFailure,
+                    "file cannot be written",
+                ));
+            }
+        };
+        *claim =
+            self.ownership
+                .as_ref()
+                .map(|ownership| {
+                    let key = EntryKey::new(&parent_fd, name.as_ref(), source.as_ref()).map_err(
+                        |_| tool_error(ErrorCategory::ToolFailure, "file cannot be written"),
+                    )?;
+                    ownership
+                        .claim_mutation(key)
+                        .map_err(|message| tool_error(ErrorCategory::PermissionDenied, message))
+                })
+                .transpose()?;
+        let name = claim.as_ref().map_or(name, |claim| claim.name());
+        match source {
+            Some(source) => {
                 let stamp = crate::fs_access::FileStamp::read(&source).map_err(|_| {
                     tool_error(ErrorCategory::ToolFailure, "file cannot be written")
                 })?;
@@ -1295,7 +1432,7 @@ impl ScopedWriter {
                     }
                 })?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            None => {
                 crate::fs_access::create_new(&parent_fd, name, content.as_bytes(), || {
                     context.check_active().is_err()
                 })
@@ -1307,12 +1444,6 @@ impl ScopedWriter {
                     }
                 })?;
             }
-            Err(_) => {
-                return Err(tool_error(
-                    ErrorCategory::ToolFailure,
-                    "file cannot be written",
-                ));
-            }
         }
         Ok(content.len())
     }
@@ -1322,6 +1453,7 @@ impl ScopedWriter {
         target: &Path,
         content: &str,
         context: &ToolContext,
+        claim: &mut Option<Claim>,
     ) -> ToolOutcome {
         if context.check_active().is_err() {
             return Self::failed(tool_error(
@@ -1351,10 +1483,10 @@ impl ScopedWriter {
                 ));
             }
         };
-        let written = match self.write_scoped(parent, name, content, context) {
+        let written = match self.write_scoped(parent, name, content, context, claim) {
             Ok(written) => written,
             Err(error) if error.category() == ErrorCategory::PermissionDenied => {
-                return Self::denied();
+                return mutation_denied(error.message());
             }
             Err(error) => return Self::failed(error),
         };
@@ -1428,7 +1560,7 @@ impl ToolPort for ScopedWriter {
             }
             Err(error) => return Self::failed(error),
         };
-        let written = match self.write_scoped(&parent, &name, &content, context) {
+        let written = match self.write_scoped(&parent, &name, &content, context, &mut None) {
             Ok(written) => written,
             Err(error) if error.category() == ErrorCategory::PermissionDenied => {
                 return Self::denied();

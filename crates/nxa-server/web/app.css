@@ -2657,6 +2657,12 @@ button.mode-chip:not(:disabled):hover {
   background: var(--panel);
 }
 
+.helper-edit-list {
+  margin: 0.35rem 0 0.6rem;
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
 .helper-chip::before {
   content: "";
   width: 9px;

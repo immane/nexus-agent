@@ -1,4 +1,4 @@
-//! Run-owned, in-memory supervision of background read-only exploration.
+//! Run-owned, in-memory supervision of background Helpers.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,7 @@ use nxa_core::provider::{ChildCompletion, ChildStatus};
 use nxa_core::{
     CancelCommand, EventPayload, RequestId, RunId, RunOutcome, SessionId, SubmitCommand, Usage,
 };
+use nxa_permissions::{EditAuthority, EditEffect};
 use tokio::sync::watch;
 
 use crate::{EventStreams, Runtime};
@@ -16,58 +17,83 @@ pub(crate) const MAX_BRIEF_BYTES: usize = 4096;
 pub(crate) const MAX_RESULT_BYTES: usize = ChildCompletion::MAX_TEXT_BYTES;
 
 type WorkerId = (RunId, RequestId);
-type WorkerMap = HashMap<WorkerId, Arc<Job>>;
+#[derive(Default)]
+struct Workers {
+    jobs: HashMap<WorkerId, Arc<Job>>,
+    stopped: bool,
+}
 
 #[derive(Default)]
-pub(crate) struct ExplorationWorkers(Arc<Mutex<WorkerMap>>);
+pub(crate) struct ExplorationWorkers(Arc<Mutex<Workers>>);
 
 impl ExplorationWorkers {
-    pub(crate) fn track(&self, parent: RunId, id: RequestId, job: Arc<Job>) -> ExplorationWorker {
+    pub(crate) fn track(
+        &self,
+        parent: RunId,
+        id: RequestId,
+        job: Arc<Job>,
+        deadline: Instant,
+    ) -> Result<ExplorationWorker, &'static str> {
         let key = (parent, id);
-        self.0
-            .lock()
-            .expect("child workers lock")
-            .insert(key.clone(), job);
-        ExplorationWorker {
+        let mut workers = self.0.lock().expect("child workers lock");
+        if workers.stopped {
+            return Err("Helper workers are shutting down");
+        }
+        // This unique job, registered under its host run/call identity,
+        // owns the lease. No model-supplied name participates in ownership.
+        if let Some(authority) = &job.authority {
+            authority.activate(deadline)?;
+        }
+        workers.jobs.insert(key.clone(), job);
+        Ok(ExplorationWorker {
             workers: self.0.clone(),
             key,
-        }
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.0.lock().expect("child workers lock").len()
+        self.0.lock().expect("child workers lock").jobs.len()
     }
 
     pub(crate) fn get(&self, parent: &RunId, job: &RequestId) -> Option<Arc<Job>> {
         self.0
             .lock()
             .expect("child workers lock")
+            .jobs
             .get(&(parent.clone(), job.clone()))
             .cloned()
     }
 
     pub(crate) fn stop(&self) {
-        for job in self.0.lock().expect("child workers lock").values() {
+        let mut workers = self.0.lock().expect("child workers lock");
+        workers.stopped = true;
+        for job in workers.jobs.values() {
             job.stop();
         }
     }
 }
 
 pub(crate) struct ExplorationWorker {
-    workers: Arc<Mutex<WorkerMap>>,
+    workers: Arc<Mutex<Workers>>,
     key: WorkerId,
 }
 
 impl Drop for ExplorationWorker {
     fn drop(&mut self) {
-        self.workers
+        if let Some(job) = self
+            .workers
             .lock()
             .expect("child workers lock")
-            .remove(&self.key);
+            .jobs
+            .remove(&self.key)
+        {
+            job.revoke_edits();
+        }
     }
 }
 
-/// Terminal output of a read-only exploration. Non-completed jobs return no text.
+/// Terminal Helper output. Non-completed jobs return no reply text, but can
+/// still carry effects.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ExplorationResult {
     /// Runtime outcome; no tool effects are implied.
@@ -82,6 +108,8 @@ pub struct ExplorationResult {
     pub role: ExplorationRole,
     /// Child inference usage, kept separate from the parent's counters.
     pub usage: Option<Usage>,
+    /// Host-observed per-file receipts, never generated from child prose.
+    pub edits: Vec<EditEffect>,
 }
 
 /// Bounded display-only text. It does not take part in delivery or model context.
@@ -93,9 +121,11 @@ pub struct ExplorationPreview {
     pub text: String,
     /// The visible reply reached its byte limit.
     pub truncated: bool,
+    /// Live host-observed effects, even after collection or cancellation.
+    pub edits: Vec<EditEffect>,
 }
 
-/// Which read-only instructions to give the child.
+/// Which instructions to give the child. Edit also requires a host lease.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ExplorationRole {
     /// Return a short investigation result.
@@ -103,6 +133,8 @@ pub enum ExplorationRole {
     Explore,
     /// Return one suggested replacement, never a workspace mutation.
     Propose,
+    /// Patch only the files assigned by the host.
+    Edit,
 }
 
 impl ExplorationResult {
@@ -199,6 +231,8 @@ pub enum ExplorationWait {
     ParentStopped,
     /// The job isn't owned by the current parent.
     Unknown,
+    /// The wait expired without claiming a result.
+    TimedOut,
 }
 
 #[derive(Default)]
@@ -228,6 +262,12 @@ impl Explorations {
     pub(crate) fn parent_completed(&self) {
         for job in self.jobs.values() {
             job.parent_completed.send_replace(true);
+        }
+    }
+
+    pub(crate) fn cancel_edits(&self) {
+        for job in self.jobs.values().filter(|job| job.authority.is_some()) {
+            job.stop();
         }
     }
 
@@ -305,6 +345,7 @@ pub(crate) struct Job {
     completion: watch::Sender<Completion>,
     parent_completed: watch::Sender<bool>,
     preview: Mutex<ExplorationPreview>,
+    authority: Option<Arc<dyn EditAuthority>>,
 }
 
 /// A non-consuming notification and atomic claim for automatic queue delivery.
@@ -348,31 +389,55 @@ impl ExplorationHandoff {
 }
 
 impl Job {
+    #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
+        Self::with_authority(None)
+    }
+
+    pub(crate) fn with_authority(authority: Option<Arc<dyn EditAuthority>>) -> Arc<Self> {
         Arc::new(Self {
             cancel: watch::channel(false).0,
             completion: watch::channel(Completion::Pending).0,
             parent_completed: watch::channel(false).0,
             preview: Mutex::default(),
+            authority,
         })
     }
 
     fn stop(&self) {
+        self.revoke_edits();
         self.completion.send_modify(|state| {
-            *state = Completion::ParentStopped;
+            if !(self.authority.is_some() && matches!(state, Completion::Collected)) {
+                *state = Completion::ParentStopped;
+            }
             let mut preview = self.preview.lock().expect("child preview lock");
             if preview.status.is_none() {
-                *preview = ExplorationPreview {
-                    status: Some(ChildStatus::Cancelled),
-                    ..Default::default()
-                };
+                preview.status = Some(ChildStatus::Cancelled);
+                if self.authority.is_none() {
+                    preview.text.clear();
+                    preview.truncated = false;
+                }
             }
         });
         self.cancel.send_replace(true);
     }
 
     pub(crate) fn preview(&self) -> ExplorationPreview {
-        self.preview.lock().expect("child preview lock").clone()
+        let mut preview = self.preview.lock().expect("child preview lock").clone();
+        preview.edits = self.effects();
+        preview
+    }
+
+    fn revoke_edits(&self) {
+        if let Some(authority) = &self.authority {
+            authority.revoke();
+        }
+    }
+
+    fn effects(&self) -> Vec<EditEffect> {
+        self.authority
+            .as_ref()
+            .map_or_else(Vec::new, |authority| authority.effects())
     }
 
     fn append_preview(&self, text: &str, new_turn: bool) {
@@ -395,16 +460,17 @@ impl Job {
     pub(crate) fn finish(&self, result: ExplorationResult) {
         self.completion.send_if_modified(|state| {
             if matches!(state, Completion::Pending) {
-                let explore = result.role == ExplorationRole::Explore;
-                *self.preview.lock().expect("child preview lock") = ExplorationPreview {
-                    status: Some(result.status()),
-                    text: if explore {
-                        result.text.clone()
-                    } else {
-                        String::new()
-                    },
-                    truncated: explore && result.truncated,
-                };
+                let mut preview = self.preview.lock().expect("child preview lock");
+                preview.status = Some(result.status());
+                if result.role == ExplorationRole::Explore
+                    || (result.role == ExplorationRole::Edit && !result.text.is_empty())
+                {
+                    preview.text.clone_from(&result.text);
+                    preview.truncated = result.truncated;
+                } else if result.role == ExplorationRole::Propose {
+                    preview.text.clear();
+                    preview.truncated = false;
+                }
                 *state = Completion::Finished(result);
                 true
             } else {
@@ -420,61 +486,76 @@ impl Job {
         &self,
         accept: impl FnOnce(&ExplorationResult) -> bool,
     ) -> ExplorationClaim {
-        self.claim(|result| if accept(&result) { Ok(()) } else { Err(result) })
+        if self.authority.is_some() {
+            return ExplorationClaim::Deferred;
+        }
+        self.claim(accept).0
     }
 
     fn claim(
         &self,
-        accept: impl FnOnce(ExplorationResult) -> Result<(), ExplorationResult>,
-    ) -> ExplorationClaim {
+        accept: impl FnOnce(&ExplorationResult) -> bool,
+    ) -> (ExplorationClaim, Option<ExplorationResult>) {
         use ExplorationClaim as Claim;
 
         let mut claim = Claim::Pending;
+        let mut collected = None;
         self.completion.send_if_modified(|state| {
             claim = match state {
                 Completion::Pending => Claim::Pending,
                 Completion::Collected => Claim::Collected,
                 Completion::ParentStopped => Claim::ParentStopped,
-                Completion::Finished(_) => {
+                Completion::Finished(result) if accept(result) => {
                     let Completion::Finished(result) =
                         std::mem::replace(state, Completion::Collected)
                     else {
                         unreachable!("matched finished state");
                     };
-                    match accept(result) {
-                        Ok(()) => Claim::Accepted,
-                        Err(result) => {
-                            *state = Completion::Finished(result);
-                            Claim::Deferred
-                        }
-                    }
+                    collected = Some(result);
+                    Claim::Accepted
                 }
+                Completion::Finished(_) => Claim::Deferred,
             };
             claim == Claim::Accepted
         });
-        claim
+        (claim, collected)
     }
 
-    pub(crate) async fn take(&self) -> ExplorationWait {
+    #[cfg(test)]
+    async fn take(&self) -> ExplorationWait {
+        self.take_until(None).await
+    }
+
+    pub(crate) async fn take_until(&self, deadline: Option<Instant>) -> ExplorationWait {
         use ExplorationClaim as Claim;
 
         let mut receiver = self.completion.subscribe();
         loop {
-            let mut result = None;
-            match self.claim(|value| {
-                result = Some(value);
-                Ok(())
-            }) {
+            let active = || deadline.is_none_or(|deadline| Instant::now() < deadline);
+            if !active() {
+                return ExplorationWait::TimedOut;
+            }
+            let (claim, result) = self.claim(|_| active());
+            match claim {
                 Claim::Accepted => {
-                    return ExplorationWait::Finished(result.expect("claim accepted result"));
+                    let mut result = result.expect("claim accepted result");
+                    result.edits = self.effects();
+                    return ExplorationWait::Finished(result);
                 }
                 Claim::Collected => return ExplorationWait::Collected,
                 Claim::ParentStopped => return ExplorationWait::ParentStopped,
-                Claim::Deferred | Claim::Unknown => {
-                    unreachable!("explicit wait owns the job and accepts its result")
-                }
+                Claim::Deferred => return ExplorationWait::TimedOut,
+                Claim::Unknown => unreachable!("explicit wait owns the job"),
                 Claim::Pending => {
-                    let _ = receiver.changed().await;
+                    if let Some(deadline) = deadline {
+                        tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(deadline.into()) => return ExplorationWait::TimedOut,
+                            _ = receiver.changed() => {}
+                        }
+                    } else {
+                        let _ = receiver.changed().await;
+                    }
                 }
             }
         }
@@ -518,6 +599,7 @@ impl Job {
                     }
                     _ = tokio::time::sleep_until(deadline.into()), if stop.is_none() => {
                         stop = Some(true);
+                        self.revoke_edits();
                         let _ = runtime.cancel(CancelCommand {
                             request: RequestId::new("exploration-timeout").expect("valid request"),
                             run: run.clone(),
@@ -533,7 +615,7 @@ impl Job {
                         control_open = event.is_some();
                     }
                     event = data.recv(), if data_open => {
-                        if role == ExplorationRole::Explore
+                        if role != ExplorationRole::Propose
                             && let Some(event) = &event
                             && let EventPayload::AssistantTextDelta(fragment) = event.payload()
                         {
@@ -547,6 +629,11 @@ impl Job {
                     }
                 }
             };
+            while let Ok(event) = control.try_recv() {
+                if let EventPayload::UsageUpdated(observed) = event.payload() {
+                    usage = Some(*observed);
+                }
+            }
             let mut result = if let Some(timed_out) = stop {
                 stopped(RunOutcome::Cancelled, timed_out)
             } else if outcome == RunOutcome::Completed {
@@ -559,6 +646,7 @@ impl Job {
         } else {
             stopped(RunOutcome::Failed, false)
         };
+        self.revoke_edits();
         self.finish(ExplorationResult { role, ..result });
         runtime.wait_for_worker_exit().await;
     }
@@ -572,6 +660,7 @@ fn stopped(outcome: RunOutcome, timed_out: bool) -> ExplorationResult {
         truncated: false,
         role: ExplorationRole::Explore,
         usage: None,
+        edits: Vec::new(),
     }
 }
 
@@ -587,12 +676,122 @@ async fn completed(runtime: &Runtime, session: &SessionId) -> ExplorationResult 
         truncated,
         role: ExplorationRole::Explore,
         usage: None,
+        edits: Vec::new(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct EditProbe {
+        active: AtomicBool,
+        effects: Mutex<Vec<EditEffect>>,
+    }
+
+    impl EditAuthority for EditProbe {
+        fn project(&self) -> &std::path::Path {
+            std::path::Path::new("/project")
+        }
+
+        fn activate(&self, _: Instant) -> Result<(), &'static str> {
+            self.active.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        fn revoke(&self) {
+            self.active.store(false, Ordering::Release);
+        }
+
+        fn effects(&self) -> Vec<EditEffect> {
+            self.effects.lock().unwrap().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn helper_collect_timeout_does_not_consume_or_revoke_a_job() {
+        use nxa_permissions::EditOutcome;
+
+        let authority = Arc::new(EditProbe {
+            active: AtomicBool::new(false),
+            effects: Mutex::new(vec![EditEffect {
+                path: "file.txt".into(),
+                applied_patches: 1,
+                last_outcome: EditOutcome::Unconfirmed,
+            }]),
+        });
+        let workers = ExplorationWorkers::default();
+        let parent = RunId::new("parent").unwrap();
+        let id = RequestId::new("job").unwrap();
+        let job = Job::with_authority(Some(authority.clone()));
+        let worker = workers
+            .track(
+                parent.clone(),
+                id.clone(),
+                job.clone(),
+                Instant::now() + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(
+            job.take_until(Some(Instant::now())).await,
+            ExplorationWait::TimedOut
+        );
+        assert!(authority.active.load(Ordering::Acquire));
+        job.revoke_edits();
+        job.finish(ExplorationResult {
+            role: ExplorationRole::Edit,
+            ..stopped(RunOutcome::Failed, false)
+        });
+        assert_eq!(
+            job.try_deliver(|_| panic!("Edit cannot hand off")),
+            ExplorationClaim::Deferred
+        );
+        assert_eq!(
+            job.take_until(Some(Instant::now())).await,
+            ExplorationWait::TimedOut
+        );
+        let ExplorationWait::Finished(result) = job.take().await else {
+            panic!("result must remain claimable")
+        };
+        assert_eq!(result.edits, job.preview().edits);
+        assert_eq!(result.edits[0].last_outcome, EditOutcome::Unconfirmed);
+        assert_eq!(job.take().await, ExplorationWait::Collected);
+        // The running supervisor retains display evidence even after the
+        // claimable payload has been consumed.
+        authority.effects.lock().unwrap()[0].last_outcome = EditOutcome::Conflict;
+        assert_eq!(
+            workers.get(&parent, &id).unwrap().preview().edits[0].last_outcome,
+            EditOutcome::Conflict
+        );
+        drop(worker);
+        assert_eq!(workers.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn helper_shutdown_revokes_and_blocks_new_registrations_without_waiting() {
+        let workers = ExplorationWorkers::default();
+        let authority = Arc::new(EditProbe {
+            active: AtomicBool::new(false),
+            effects: Mutex::default(),
+        });
+        let parent = RunId::new("parent").unwrap();
+        let id = RequestId::new("job").unwrap();
+        let job = Job::with_authority(Some(authority.clone()));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let _pending = workers
+            .track(parent.clone(), id.clone(), job.clone(), deadline)
+            .unwrap();
+        job.append_preview("partial response", true);
+        workers.stop();
+        assert!(!authority.active.load(Ordering::Acquire));
+        assert!(workers.track(parent, id, job.clone(), deadline).is_err());
+        assert_eq!(workers.len(), 1);
+        assert_eq!(job.preview().status, Some(ChildStatus::Cancelled));
+        assert_eq!(job.preview().text, "partial response");
+        assert_eq!(job.take().await, ExplorationWait::ParentStopped);
+    }
 
     #[test]
     fn exploration_preview_bounds_utf8_resets_between_turns_and_hides_proposals() {

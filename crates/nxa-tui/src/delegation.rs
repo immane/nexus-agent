@@ -248,6 +248,7 @@ impl Control {
             ExplorationWait::Collected => json!({"job_id":id,"status":"collected"}),
             ExplorationWait::Unknown => return Err("delegation job does not belong to this run"),
             ExplorationWait::ParentStopped => return Err("parent run stopped"),
+            ExplorationWait::TimedOut => return Err("delegation wait timed out"),
         };
         bounded_json(value, context.output_budget_bytes())
     }

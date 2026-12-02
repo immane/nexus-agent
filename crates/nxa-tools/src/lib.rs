@@ -48,16 +48,18 @@
 mod development;
 mod exec;
 mod fs_access;
+mod ownership;
 mod project_image;
 pub mod skills;
 pub use development::{
     LOCAL_TOOL_COUNT, development_file_tools, development_file_tools_with_settings,
-    development_tools, development_tools_with_settings, project_read_tools, strict_tools,
-    strict_tools_with_settings,
+    development_tools, development_tools_with_ownership, development_tools_with_settings,
+    project_read_tools, strict_tools, strict_tools_with_settings,
 };
 pub mod fs;
 
 pub use exec::SandboxedExecutor;
 pub use fs::{ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter};
+pub use ownership::{EditProject, MutationOwnership};
 pub use project_image::ProjectImageReader;
 pub mod plugins;

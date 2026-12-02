@@ -46,11 +46,11 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local macOS arm64 build (0.4.0-beta.1) | **1.30 MiB** DMG · **4.41 MiB** installed app bundle |
+| Local macOS arm64 build (0.4.0-beta.2) | **1.14 MiB** DMG · **3.47 MiB** installed app bundle |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG and
-app bundle sizes were measured from a local beta build, not a published release.
+app bundle sizes were measured from the local beta build used for the download.
 [Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
 
 ## What you can do

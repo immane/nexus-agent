@@ -103,6 +103,7 @@
       <div class="popover-panel tools-mode-menu" id="tools-mode-menu" popover role="dialog" aria-label="Mode for next task">
         <button id="tools-mode-auto" type="button" aria-pressed="true">Auto in project</button>
         <button id="tools-mode-read-only" type="button" aria-pressed="false">Read only</button>
+        <button id="allow-helper-edits" type="button" aria-pressed="false" hidden>Allow Helpers to edit files</button>
       </div>
       <div class="popover-panel context-panel" id="context-panel" popover role="dialog" aria-label="Context usage">
         <div class="popover-head"><span><strong id="context-panel-percent">0%</strong> of model window used</span><span id="context-panel-total"></span></div>
@@ -162,6 +163,7 @@
     <div class="helper-response-modal-body">
       <p id="helper-response-task" class="muted"></p>
       <p id="helper-response-status" class="tool-note" role="status"></p>
+      <div id="helper-response-edits" hidden></div>
       <div id="helper-response-markdown" class="prose"></div>
     </div>
   </dialog>

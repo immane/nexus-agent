@@ -5,6 +5,50 @@
 
 use std::path::{Path, PathBuf};
 
+/// Maximum files and UTF-8 path bytes in a single writable Helper grant.
+pub const MAX_EDIT_FILES: usize = 8;
+pub const MAX_EDIT_PATH_BYTES: usize = 1024;
+pub const HELPER_PATCH_SCOPE: &str = "helper:patch";
+
+/// A host-observed result for a reserved file, independent of model output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditEffect {
+    pub path: String,
+    pub applied_patches: u32,
+    pub last_outcome: EditOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditOutcome {
+    Applied,
+    Conflict,
+    Failed,
+    NotRun,
+    Unconfirmed,
+}
+
+impl EditOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Conflict => "conflict",
+            Self::Failed => "failed",
+            Self::NotRun => "not-run",
+            Self::Unconfirmed => "unconfirmed",
+        }
+    }
+}
+
+/// Lifecycle interface of a host-issued edit lease. Revocation must not wait
+/// for a tool worker or filesystem I/O; an admitted commit can still finish.
+pub trait EditAuthority: Send + Sync {
+    fn project(&self) -> &Path;
+    /// Atomically register the whole prepared set. Must not perform file I/O.
+    fn activate(&self, deadline: std::time::Instant) -> Result<(), &'static str>;
+    fn revoke(&self);
+    fn effects(&self) -> Vec<EditEffect>;
+}
+
 /// Builds the existing opaque file scope from an already-resolved host path.
 /// The caller remains responsible for bounded approval-carrier validation.
 pub fn file_scope(path: &Path) -> Result<String, &'static str> {
@@ -179,6 +223,44 @@ impl DirectoryPolicy {
 
     pub fn is_protected(&self, path: &Path) -> bool {
         self.protected.iter().any(|denied| path.starts_with(denied))
+    }
+
+    /// Writable Helpers never receive external scopes or Git administration
+    /// paths. The caller must also check the descriptor-confirmed spelling.
+    pub fn helper_edit_path(&self, raw: &str) -> Result<PathBuf, &'static str> {
+        if raw.is_empty()
+            || raw.len() > MAX_EDIT_PATH_BYTES
+            || raw.chars().any(char::is_control)
+            || raw.contains('\\')
+            || raw.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err("edit files must be bounded project-relative paths");
+        }
+        let resolved = self.resolve(raw)?;
+        if !self.permits_helper_edit(&resolved) {
+            return Err("edit file is outside the project or protected");
+        }
+        Ok(self.root.join(raw))
+    }
+
+    pub fn permits_helper_edit(&self, path: &Path) -> bool {
+        path.starts_with(&self.root)
+            && !self.protected.iter().any(|denied| {
+                let mut parts = path.components();
+                denied.components().all(|part| {
+                    parts.next().is_some_and(|candidate| {
+                        candidate
+                            .as_os_str()
+                            .as_encoded_bytes()
+                            .eq_ignore_ascii_case(part.as_os_str().as_encoded_bytes())
+                    })
+                })
+            })
+            && !path.components().any(|part| {
+                part.as_os_str()
+                    .as_encoded_bytes()
+                    .eq_ignore_ascii_case(b".git")
+            })
     }
 
     pub fn is_automatic(&self, path: &Path) -> bool {

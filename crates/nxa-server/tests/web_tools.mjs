@@ -466,6 +466,31 @@ test('Collect inspects the final Markdown and ignores a late helper preview', as
   assert.equal(requests.length, 1, 'Collect does not start a live watcher');
 });
 
+test('Edit Inspect tracks unconfirmed effects and Collect shows known patches without a reply', async () => {
+  const { cards, dialog, requests, ticks, run } = fixture();
+  run(`startTool({ call: 'start', tool: 'delegate_start', args_preview: '{"role":"edit","task":"Update UI"}' });
+    finishTool({ call: 'start', outcome: { status: 'Succeeded', content: '{"job_id":"job-1","status":"accepted"}' } });`);
+  assert.match(cards[0].textContent, /Edit · Update UI/);
+  const inspect = run(`state.tools.get('start').resultSlot.children[0].children[0].children[1]`);
+  inspect.listeners.click();
+  const row = {path: '<b>ui</b>.rs', applied_patches: 1, last_outcome: 'unconfirmed'};
+  requests[0].resolve({status: 'cancelled', text: '', edits: [row]});
+  await new Promise(setImmediate);
+  assert.match(dialog.querySelector('#helper-response-edits').textContent, /<b>ui<\/b>.rs · 1 patch applied · unconfirmed/);
+  ticks.shift()();
+  await new Promise(setImmediate);
+  const settled = {...row, last_outcome: 'conflict'};
+  requests[1].resolve({status: 'cancelled', text: '', edits: [settled]});
+  await new Promise(setImmediate);
+  assert.match(dialog.querySelector('#helper-response-edits').textContent, /1 patch applied · conflict/);
+  run(`startTool({ call: 'wait', tool: 'delegate_await', args_preview: '{"job_id":"job-1"}' });
+    finishTool({ call: 'wait', outcome: {status: 'Succeeded', content: JSON.stringify(
+      ${JSON.stringify({ job_id: 'job-1', status: 'failed', text: '', edits: [settled] })}
+    )} });`);
+  assert.match(cards[1].textContent, /Host-observed file effects.*1 patch applied · conflict/);
+  assert.equal(run(`state.tools.get('wait').outputSection.hidden`), true);
+});
+
 test('failed or unfinished Helper starts keep the user’s disclosure choice', () => {
   const { cards, run } = fixture();
   run(`for (const call of ['closed', 'opened', 'unfinished']) startTool({ call, tool: 'delegate_start' });`);

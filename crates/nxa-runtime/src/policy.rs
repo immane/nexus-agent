@@ -105,6 +105,7 @@ pub struct Policy {
     development: Option<nxa_permissions::DirectoryPolicy>,
     container: bool,
     exploration: bool,
+    helper_patch: bool,
 }
 
 impl Policy {
@@ -136,6 +137,7 @@ impl Policy {
             development: None,
             container: false,
             exploration: false,
+            helper_patch: false,
         }
     }
 
@@ -152,6 +154,7 @@ impl Policy {
             development: None,
             container: true,
             exploration: false,
+            helper_patch: false,
         }
     }
 
@@ -168,6 +171,27 @@ impl Policy {
 
     pub fn is_development(&self) -> bool {
         self.development.is_some()
+    }
+
+    pub(crate) fn development_root(&self) -> Option<&std::path::Path> {
+        self.development
+            .as_ref()
+            .map(nxa_permissions::DirectoryPolicy::root)
+    }
+
+    /// Child-only dispatch to a host-bound file lease. No broker or inherited
+    /// directory grant participates in the child authorization.
+    pub(crate) fn helper_edit() -> Self {
+        let mut policy = Self::m0_test();
+        policy.helper_patch = true;
+        policy
+    }
+
+    fn authorizes_helper_patch(&self, access: ToolAccess, tool: &ToolId) -> bool {
+        self.helper_patch
+            && access == ToolAccess::Mutation
+            && tool.revision() == self.revision
+            && tool.name() == "host_patch"
     }
 
     pub fn is_container(&self) -> bool {
@@ -249,6 +273,10 @@ impl Policy {
         directories: &[std::path::PathBuf],
         access: ToolAccess,
     ) -> Result<ApprovedScope, AgentError> {
+        if self.authorizes_helper_patch(access, call.tool()) {
+            self.validate()?;
+            return bounded_scope(nxa_permissions::HELPER_PATCH_SCOPE);
+        }
         if self.authorizes_exploration(access, call.tool()) {
             self.validate()?;
             return bounded_scope("delegate:explore");
@@ -415,7 +443,9 @@ impl Policy {
     /// authorization boundary.
     #[must_use]
     pub fn requires_approval(&self, access: ToolAccess, tool: &ToolId) -> bool {
-        if self.authorizes_exploration(access, tool) && self.validate().is_ok() {
+        if (self.authorizes_exploration(access, tool) || self.authorizes_helper_patch(access, tool))
+            && self.validate().is_ok()
+        {
             return false;
         }
         access != ToolAccess::Read || !self.auto_tools.iter().any(|name| name == tool.name())
@@ -650,6 +680,7 @@ impl Policy {
         let role = match args.get("role").and_then(Value::as_str) {
             Some("explore") => "explore",
             Some("propose") => "propose",
+            Some("edit") => "edit",
             _ => "",
         };
         let task = args

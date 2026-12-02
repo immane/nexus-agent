@@ -135,6 +135,58 @@ test('the explicit Steer action targets the current run without adding a prematu
   assert.deepEqual(f.messages, []);
 });
 
+test('Helper edit opt-in is used for exactly one queued task, never Steer or Read only', async () => {
+  const f = fixture();
+  f.state.sessionWritableHelpers = true;
+  f.state.allowHelperEditsNextTask = true;
+  await f.run('sendMessage({ steer: true })');
+  assert.equal(f.submitted[0].allow_helper_edits, undefined);
+  assert.equal(f.state.allowHelperEditsNextTask, true);
+  f.dom.message.value = 'edit once';
+  await f.run('sendMessage()');
+  assert.equal(f.submitted[1].allow_helper_edits, true);
+  assert.equal(f.state.allowHelperEditsNextTask, false);
+  f.dom.message.value = 'ordinary';
+  await f.run('sendMessage()');
+  assert.equal(f.submitted[2].allow_helper_edits, undefined);
+  f.state.readOnlyNextTask = f.state.allowHelperEditsNextTask = true;
+  f.dom.message.value = 'read only';
+  await f.run('sendMessage()');
+  assert.equal(f.submitted[3].allow_helper_edits, undefined);
+  assert.equal(f.submitted[3].mode, 'read_only');
+});
+
+test('the draft edit control clears on Read only, disabled teamwork, or ineligible binding', () => {
+  const button = () => ({ replaceChildren() {}, append() {}, setAttribute() {} });
+  const dom = {
+    allowHelperEdits: button(), toolsMode: button(), toolsModeAuto: button(),
+    toolsModeReadOnly: button(),
+  };
+  const state = {
+    connected: true, teamwork: true, projects: { mode: 'development', enabled: true, writable_helpers: true },
+    session: 'example', sessionProjectId: 'project', sessionWritableHelpers: true,
+    selection: { provider: 'p', model: 'm' }, sessionProvider: 'p', sessionModel: 'm',
+  };
+  const context = vm.createContext({
+    dom, state, icon() {}, node() {}, ICONS: {}, hidePopoverIfOpen() {},
+    document: { createTextNode() {} },
+  });
+  vm.runInContext(source.slice(source.indexOf('function teamworkEligibility('), source.indexOf('function renderHelperStatus(')), context);
+  for (const blocker of [
+    {readOnlyNextTask: true}, {teamwork: false}, {sessionWritableHelpers: false}, {sessionModel: 'other'},
+  ]) {
+    state.allowHelperEditsNextTask = true;
+    vm.runInContext('updateToolsModeChip()', context);
+    assert.equal(dom.allowHelperEdits.hidden, false);
+    const original = Object.fromEntries(Object.keys(blocker).map(key => [key, state[key]]));
+    Object.assign(state, blocker);
+    vm.runInContext('updateToolsModeChip()', context);
+    assert.equal(dom.allowHelperEdits.hidden, true);
+    assert.equal(state.allowHelperEditsNextTask, false);
+    Object.assign(state, original);
+  }
+});
+
 test('child completion renders as a helper card through the safe Markdown path', () => {
   const functions = source.slice(source.indexOf('function renderChildCompletion('), source.indexOf('function renderHistory('))
     + source.slice(source.indexOf('const DELEGATE_ROLES'), source.indexOf('function finishDelegateTool('));
