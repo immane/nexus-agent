@@ -10,6 +10,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{from_mut, from_ref, null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -490,6 +491,7 @@ pub(super) struct RunOptions<'a> {
     pub deadline: Duration,
     pub ready: Option<&'a Path>,
     pub expected_profile: Option<&'a Profile>,
+    pub cancel: Option<&'a AtomicBool>,
 }
 
 impl RunOptions<'_> {
@@ -498,6 +500,7 @@ impl RunOptions<'_> {
             deadline,
             ready: None,
             expected_profile: None,
+            cancel: None,
         }
     }
 }
@@ -551,15 +554,8 @@ pub(super) fn run(
     // Drop the parent's copies of the child handles, including on launch
     // errors, so EOF is not held open by the probe itself.
     drop(child_stdio);
-    let outcome = process.and_then(|process| {
-        watch(
-            &job,
-            &process,
-            Instant::now() + options.deadline,
-            options.ready,
-            capture.as_deref_mut(),
-        )
-    });
+    let outcome =
+        process.and_then(|process| watch(&job, &process, &options, capture.as_deref_mut()));
     stop(&job)?;
     if let Some(capture) = capture
         && let Err(error) = capture.finish(Duration::from_secs(5))
@@ -678,10 +674,10 @@ fn launch(
 fn watch(
     job: &Handle,
     process: &Handle,
-    deadline: Instant,
-    ready: Option<&Path>,
+    options: &RunOptions<'_>,
     mut capture: Option<&mut Capture>,
 ) -> io::Result<Outcome> {
+    let deadline = Instant::now() + options.deadline;
     loop {
         if let Some(capture) = capture.as_deref_mut() {
             capture.drain()?;
@@ -700,7 +696,13 @@ fn watch(
             WAIT_TIMEOUT => {}
             _ => return Err(last_error("wait for AppContainer process")),
         }
-        if let Some(ready) = ready
+        if options
+            .cancel
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Ok(Outcome::Cancelled);
+        }
+        if let Some(ready) = options.ready
             && ready.try_exists()?
             && active_processes(job)? >= 2
         {

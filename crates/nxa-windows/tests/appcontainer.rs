@@ -2,6 +2,7 @@
 
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+mod acceptance;
 mod win32;
 
 use std::ffi::{OsStr, OsString};
@@ -496,12 +497,16 @@ fn grant_new_fixture_file(profile: &Profile, path: &Path, mask: &str) -> io::Res
 #[test]
 #[ignore = "requires hard links on local NTFS and a non-elevated Windows 11 x64 account"]
 fn appcontainer_hard_link_namespace_fixture() -> io::Result<()> {
-    let mut failures = Vec::new();
-    for action in [
+    check_namespace_actions(&[
         NamespaceAction::Delete,
         NamespaceAction::Rename,
         NamespaceAction::Replace,
-    ] {
+    ])
+}
+
+fn check_namespace_actions(actions: &[NamespaceAction]) -> io::Result<()> {
+    let mut failures = Vec::new();
+    for &action in actions {
         for (role, script) in [("parent", HARD_LINK_NAMESPACE), ("child", RUN_CHILD)] {
             if let Err(error) = check_hard_link_namespace(action, role, script) {
                 let failure = format!("{action:?}/{role}: {error}");
@@ -921,11 +926,22 @@ impl Probe {
         options: RunOptions<'_>,
         capture: Option<(&mut Capture, win32::ChildStdio)>,
     ) -> io::Result<Outcome> {
+        self.run_from(&self.project, script, extra_env, options, capture)
+    }
+
+    fn run_from(
+        &self,
+        project: &Path,
+        script: &str,
+        extra_env: &[(&str, &OsStr)],
+        options: RunOptions<'_>,
+        capture: Option<(&mut Capture, win32::ChildStdio)>,
+    ) -> io::Result<Outcome> {
         let mut env = vec![
             ("ComSpec", self.cmd.as_os_str()),
             ("LOCALAPPDATA", self.local_app_data.as_os_str()),
             ("NXA_PROBE_POWERSHELL", self.powershell.as_os_str()),
-            ("NXA_PROBE_PROJECT", self.project.as_os_str()),
+            ("NXA_PROBE_PROJECT", project.as_os_str()),
             ("PATH", self.system.as_os_str()),
             ("SystemRoot", self.windows.as_os_str()),
             ("TEMP", self.scratch.as_os_str()),
@@ -937,7 +953,7 @@ impl Probe {
         run(
             &self.profile,
             &self.powershell,
-            &self.project,
+            project,
             script,
             &env,
             options,

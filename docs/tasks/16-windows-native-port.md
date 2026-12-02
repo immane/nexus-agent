@@ -716,12 +716,105 @@ on real checkouts or select a production sandbox. Keep `host_exec`
 integration blocked; Windows write/patch tools should separately refuse
 replacement of multiply-linked files as the Unix tools do.
 
-Stage A remains incomplete: the hard-link read/write results, the namespace
-rename positive-control failure, the `ProcessIo` failure, and three blocked
-external cases must be resolved or explicitly recorded as gaps. The batch does not
-implement `host_exec`, prove cancellation on operator request (the lifecycle
-case uses a deadline), or establish general Internet UDP/IPv6, HTTPS, or all
-NTFS policy behavior. If a required policy cannot be enforced, record the gap
+**AppContainer-only `host_exec` acceptance batch.** From the repository root
+on non-elevated Windows 11 x64 with a local NTFS temporary directory, run:
+
+```powershell
+$matrix = '.\crates\nxa-windows\tests\fixtures\appcontainer-acceptance.ps1'
+& $matrix
+```
+
+The batch compiles the test executable once and runs the fixed tests
+individually, even if an earlier test fails. Alternatively, pass `-ProbeExe`
+with the path to a verified native artifact **from the same revision**;
+verify its published checksum as above before running the matrix. Git for
+Windows is discovered on `PATH`, or use `-GitExe` with its absolute path.
+Neither route installs tools or changes Windows security settings.
+
+| Batch group | Actual acceptance evidence |
+| --- | --- |
+| Checkout and tools | Host Git initializes, commits and checks out a synthetic tracked file with hooks/templates and user Git configuration excluded. AppContainer must read `.git\HEAD`, edit the tracked file in place (same file ID), deny `.env` reads and deny write opens of the outside sentinel for both roles. The **original ACL** checkout and its project-external sentinel both use normally inherited permissions. The separate pre-granted control grants the sandbox access only to disposable fixtures and cannot substitute for the original ACL result. The batch also reruns the host replacement/locked-file, PowerShell/`cmd.exe`, and in-box x64 MSBuild fixtures; it does not run sandboxed Git. |
+| Hard links and junctions | Rerun the three write-open variants and the earlier link/junction control. Delete and replace are independent of rename. The new rename check tries the direct name and alias in separate fixtures, for each role, with both host-only and explicitly readable (but not write/delete-granted) outside objects. `HIDDEN` records a missing-path response only in the host-only case; `DENIED` requires an explicit refusal; `ALIAS_ONLY` requires unchanged outside identity, bytes and security, and is not denial. A failed readable control or an unrecognized result fails that subcase. |
+| I/O, timeout, cancellation, failed admission | Rerun the byte/EOF and output-cap fixture and the wrong-SID rejection. The new active cancellation and timeout checks verify a live descendant holds an exclusive file handle, then require exact I/O, separate EOFs, job cleanup, release of the lock and absence of a late marker. The default active cancel is a separate **host** request, not a timeout or an automatic sandbox-side readiness exit. |
+| Networking | Loopback TCP and UDP listeners bind only to the local host. Online parent/child controls bracket offline attempts. The host observes actual loopback UDP deliveries and TCP connections. Do not add a loopback exemption to obtain a pass; lack of an online positive result is a failed comparison, even if the offline attempt was blocked. |
+
+Use `-ManualCancel` to exercise an **operator** request instead of the
+automatic host request. Keep a second PowerShell window open; when the
+active-cancel test prints the command to create its host-only request
+file, run it promptly (the attempt is bounded). No Control-C or process
+kill is needed; the request uses the same host cancellation flag. This
+does not test a future `host_exec` UI or runtime cancellation path.
+
+Optional networking arguments are `-PublicEndpoint` (controlled public
+IPv4 TCP `address:port`), `-LanEndpoint` (controlled RFC 1918 TCP listener
+on a second device using a trusted Private connection), `-PublicUdpEndpoint`
+(controlled public IPv4 UDP echo `address:port`), and `-DnsSuffix` plus
+`-DnsIPv4` (a controlled wildcard A record, suffix without `*.` and expected
+address). Supply only existing authorized endpoints reachable in the
+current profile; record the actual route/profile. Do not reclassify a
+network, create firewall exceptions, or use a third-party endpoint.
+All online trials in this batch use `internetClient`, including LAN;
+the earlier `privateNetworkClientServer` probe is not reused because
+that capability includes private inbound access. If the outgoing-only
+profile cannot reach LAN or host loopback, record the failed positive
+control instead of broadening the grant.
+Omitted prerequisites produce `BLOCKED`, not a skipped pass. DNS uses fresh
+names and checks the host answer after each sandbox trial; the result
+describes system resolution, not packet-level DNS denial.
+
+The public UDP receiver must echo only the fixture datagrams and log their
+ASCII payloads. For the printed `nxa-...` token, verify receipt of
+`host-before`, `before-parent`, `before-child`, `after-parent`, `after-child`
+and `host-after`, and verify no `offline-parent` or `offline-child` was
+received. The batch marks a successful echo comparison `REVIEW` until that
+receiver evidence is inspected; a missing reply does not establish that no
+outbound packet was sent.
+
+For a controlled host with an already-approved UDP port and Python 3, this
+receiver binds only the selected interface, accepts only the expected
+Windows-side source IPv4, echoes fixed-format probe messages without
+amplifying them, and stops after 15 minutes:
+
+```sh
+python3 - '<bind-ipv4>' '<udp-port>' '<windows-source-ipv4>' <<'PY'
+import ipaddress
+import re
+import socket
+import sys
+import time
+
+bind_ip, peer_ip = (str(ipaddress.IPv4Address(value)) for value in (sys.argv[1], sys.argv[3]))
+port = int(sys.argv[2])
+assert bind_ip != '0.0.0.0' and 1 <= port <= 65535
+pattern = re.compile(rb'nxa-[0-9a-f]+-[0-9a-f]+-(?:host-(?:before|after)|(?:before|offline|after)-(?:parent|child))')
+deadline = time.monotonic() + 900
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+    listener.bind((bind_ip, port))
+    while (remaining := deadline - time.monotonic()) > 0:
+        listener.settimeout(remaining)
+        try:
+            data, sender = listener.recvfrom(129)
+        except socket.timeout:
+            break
+        if sender[0] == peer_ip and len(data) <= 128 and pattern.fullmatch(data):
+            print(data.decode('ascii'), flush=True)
+            listener.sendto(data, sender)
+PY
+```
+
+Keep the full per-case diagnostics and summary; redact machine-specific
+paths before sharing. Exit `1` means at least one failure; `2` means blocked
+or pending receiver review with no failures; `0` means all requested rows
+passed. The matrix contains no MXC results. It is pending native execution
+and is still not the `host_exec` integration test.
+
+Stage A remains incomplete: the hard-link read/write results, the incomplete
+rename comparison, the MXC `ProcessIo` failure, and blocked external
+cases must be resolved or explicitly recorded as gaps for the candidate
+under review. The MXC timeout test does not prove cancellation on operator
+request; the AppContainer batch does not prove integration cancellation.
+Neither matrix establishes general Internet UDP/IPv6, HTTPS, or all NTFS
+policy behavior. If a required policy cannot be enforced, record the gap
 instead of substituting weaker policy. A dedicated sandbox identity with
 administrator-approved provisioning is a separate option, not an automatic
 fallback.
