@@ -853,8 +853,8 @@ second-device LAN listener, public UDP echo listener, or wildcard DNS record
 was supplied. No network profile or firewall setting was changed and no
 third-party service was substituted.
 
-**Focused follow-up (pending native execution).** Run the original-ACL
-and pre-granted checkout cases, byte/EOF baseline, active cancellation, and
+**Focused follow-up result (2026-12-03).** Run the original-ACL and
+pre-granted checkout cases, byte/EOF baseline, active cancellation, and
 timeout together, without rerunning network or namespace tests:
 
 ```powershell
@@ -879,6 +879,34 @@ counts, retained prefix cap and EOF requirements are unchanged; on a
 mismatch the fixed fixture prints up to 32 tail bytes in hex. Lock release
 and late-marker checks still run after a byte-count mismatch.
 
+A non-elevated Windows 11 25H2 build `26200.9711` host at commit `830c195`
+ran the follow-up with the same-revision artifact. Five cases: four passed
+and one failed; exit `1`.
+
+| Case | Result |
+| --- | --- |
+| `acceptance::appcontainer_acceptance_checkout_original_acl` | **Fail** |
+| `acceptance::appcontainer_acceptance_checkout_pregranted_control` | Pass |
+| `appcontainer_process_io_fixture` | Pass |
+| `acceptance::appcontainer_acceptance_active_cancel` | Pass |
+| `acceptance::appcontainer_acceptance_timeout` | Pass |
+
+The original-ACL case reported:
+
+```text
+checkout cwd / parent: exit 1034: approved Git HEAD read denied; approved tracked-file write denied
+checkout cwd / child: nested PowerShell launch/wait failed
+granted cwd / parent (diagnostic only): exit 1034: approved Git HEAD read denied; approved tracked-file write denied
+granted cwd / child (diagnostic only): exit 1034: approved Git HEAD read denied; approved tracked-file write denied
+```
+
+The pre-granted control passed with parent and child `Exited(0)`. The I/O,
+active-cancel, and timeout cases passed; the timeout run read 131,076 bytes
+on both pipes and the earlier 11-byte stderr excess did not recur. The
+original-ACL failure remains tied to the checkout working directory; the
+diagnostic pre-granted working-directory trials still could not read Git HEAD
+or write the tracked file.
+
 Loopback policy is unchanged. Another identical run would not provide an
 online positive control for a backend that cannot reach the host. Do not
 add firewall or loopback exceptions to this probe. If a candidate cannot
@@ -887,9 +915,9 @@ different design rather than promoting a successful diagnostic or
 pre-granted fixture to `host_exec` acceptance.
 
 Stage A remains incomplete: the MXC hard-link read/write and `ProcessIo`
-failures, the AppContainer checkout-original-ACL and timeout failures, the
-loopback positive-control failures, and three blocked external cases must be
-resolved or explicitly recorded as gaps for the candidate under review. The
+failures, the AppContainer checkout-original-ACL failure, the loopback
+positive-control failures, and three blocked external cases must be resolved
+or explicitly recorded as gaps for the candidate under review. The
 acceptance hard-link rename, delete, and replace cases passed; the earlier
 namespace-fixture direct-rename failure did not recur in this batch. The MXC
 timeout test does not prove cancellation on operator request; the
