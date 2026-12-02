@@ -2,7 +2,7 @@
 
 Status: The project owner agreed to a native Windows port with limited changes
 to existing crates, no new macOS development tools, and no increase in the
-macOS DMG size. All three AppContainer probes passed on one Windows 11 x64
+macOS DMG size. All eight AppContainer probes passed on one Windows 11 x64
 test host, as reported by the operator. Stage A is not complete, and no
 production Windows sandbox or release package has been accepted.
 
@@ -415,6 +415,59 @@ Do not proceed to a release implementation until this gate passes on a
 declared Windows configuration. If a sandbox cannot enforce a required
 policy, stop and review the platform baseline or design; do not fall back to
 unrestricted PowerShell, Git Bash, or silently to WSL.
+
+#### Production candidate review
+
+Keep AppContainer as a feasibility reference; do not wire the probe into
+`host_exec`. It demonstrated scoped access to a pre-granted workspace and
+host-mediated replacement on a separate NTFS fixture. It did not demonstrate
+commands working in place in an existing checkout with its original ACLs,
+while preserving protected reads and approved write scopes in both strict and
+development modes. Copying files into a sandbox is not equivalent to working
+in place. Do not recursively grant access to a user's existing repository
+or profile to make this variant work.
+
+The [accepted local network contract](../design/16-tool-network-access.md#4-effective-policy)
+also covers DNS, outgoing TCP/UDP, and host development services, subject to
+OS policy, with an explicit offline mode. The two passing AppContainer
+network probes exercised numeric IPv4 TCP destinations on separate profiles.
+They did not exercise DNS, UDP, IPv6, or host loopback in online mode.
+
+Evaluate Microsoft's public [MXC SDK](https://github.com/microsoft/mxc)
+with its native `processcontainer` backend next, without adding it to the
+workspace yet. This is the SDK used by [Codex's MXC adapter](https://github.com/openai/codex/tree/main/codex-rs/mxc-sandbox),
+not a dependency on Codex or a WSL backend. Microsoft's
+[OS support table](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md)
+lists `26200.9278` for Windows 11 25H2 process isolation; the recorded
+`26200` alone lacks the update revision. Read it in a normal PowerShell
+session without installing or changing anything:
+
+```powershell
+$version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+"$($version.DisplayVersion) build $($version.CurrentBuildNumber).$($version.UBR)"
+```
+
+Even on a listed build, probe whether the host supports the requested
+policy, not just whether it can start a container. Before adopting the SDK,
+review redistribution notices, the Windows build requirements, and the SDK's
+[diagnostic data behavior](https://github.com/microsoft/mxc/blob/main/docs/telemetry.md).
+Microsoft documents required diagnostic events on supported routed builds
+and a source-build option without routing. Verify the chosen build's
+behavior before any distribution; a runtime request flag is not an opt-out.
+
+If those checks permit an isolated experiment, use a disposable ordinary
+NTFS checkout with its ACLs unchanged. Require an in-place edit, independent
+read/write denials for synthetic protected and out-of-scope files, and the
+same checks in a child process. Include existing hard-link and junction
+fixtures; path-based deny behavior is not proof of file-object protection.
+The Codex adapter explicitly documents that MXC hard-link names can carry
+independent policy; do not assume denying a path protects every name of the
+same file.
+Verify online and offline settings separately against the intended local
+network behavior. If the host or backend cannot enforce either setting,
+record the blocker instead of substituting weaker policy. A dedicated
+sandbox identity with administrator-approved provisioning is a separate
+option to review, not an automatic fallback.
 
 ### B. Implement NTFS tools and shared path identity
 
