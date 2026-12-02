@@ -32,12 +32,14 @@ fetch, multi-language code navigation, and an MCP bridge live in
 ## See it in action
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="nxa terminal demo" width="800" /><br />
+  <img src="docs/images/demo.gif" alt="nxa terminal demo" width="45%" /> &nbsp; <img src="docs/images/tui.png" alt="nxa terminal demo" width="45%" />
+  <br />
   <strong>Terminal</strong> — A keyboard-first workspace for coding and reviewing changes.
 </p>
 
 <p align="center">
-  <img src="docs/images/web.jpg" alt="nxa embedded web client" width="800" /><br />
+  <img src="docs/images/web.png" alt="nxa embedded web client" width="45%" /> &nbsp; <img src="docs/images/appearance.png" alt="nxa embedded web client" width="45%" />
+  <br />
   <strong>Web &amp; macOS</strong> — A visual workspace for projects, conversations, and settings.
 </p>
 
