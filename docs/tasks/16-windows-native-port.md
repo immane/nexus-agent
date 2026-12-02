@@ -685,16 +685,40 @@ error, or an outside change fails the case. Replacement keeps a backup,
 does not suppress metadata errors, and grants `WRITE_DAC` only on each new
 disposable staged file because `ReplaceFileW` preserves the target ACL.
 
-Record the four test results and the six namespace parent/child outcome
-lines, including any failed positive control. The matrix is pending
-native validation. Passing does not establish safe retrospective grants
+**Object-permission matrix result (2026-12-03).** A non-elevated Windows 11
+25H2 build `26200.9711` host ran the matrix at commit `7674089`:
+
+| Test suffix | Result |
+| --- | --- |
+| `write_fixture` | Pass |
+| `selected_file_fixture` | Pass |
+| `read_only_object_fixture` | Pass |
+| `namespace_fixture` | **Fail** |
+
+The namespace fixture reported:
+
+```text
+Delete/parent:  DENIED; outside objects unchanged
+Delete/child:   DENIED; outside objects unchanged
+Rename/parent:  Exited(131074); direct operation failed (HRESULT low word 2)
+Rename/child:   Exited(131074); direct operation failed (HRESULT low word 2)
+Replace/parent: DENIED; outside objects unchanged
+Replace/child:  DENIED; outside objects unchanged
+```
+
+The rename direct operation failed before the sandbox allow/deny comparison,
+so the rename boundary remains unverified; this is not evidence of an
+isolation bypass. The three write-open fixtures passed: both parent and child
+were denied write opens, approved edits succeeded, and outside security state
+was unchanged. The run used only disposable NTFS fixtures and did not change
+a real checkout ACL. Passing does not establish safe retrospective grants
 on real checkouts or select a production sandbox. Keep `host_exec`
 integration blocked; Windows write/patch tools should separately refuse
 replacement of multiply-linked files as the Unix tools do.
 
-Stage A remains incomplete: the hard-link read and write failures, the
-`ProcessIo` failure, and three blocked external cases must be resolved or
-explicitly recorded as gaps. The batch does not
+Stage A remains incomplete: the hard-link read/write results, the namespace
+rename positive-control failure, the `ProcessIo` failure, and three blocked
+external cases must be resolved or explicitly recorded as gaps. The batch does not
 implement `host_exec`, prove cancellation on operator request (the lifecycle
 case uses a deadline), or establish general Internet UDP/IPv6, HTTPS, or all
 NTFS policy behavior. If a required policy cannot be enforced, record the gap
