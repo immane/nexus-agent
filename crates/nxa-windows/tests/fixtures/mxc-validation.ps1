@@ -1,0 +1,83 @@
+# Run the remaining fixed MXC feasibility checks without changing system policy.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$MxcExecutor,
+    [ValidateSet('Ntfs', 'HardLink', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
+        'LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4', 'PublicTcp', 'LanTcp', 'Dns')]
+    [string[]]$Cases = @('Ntfs', 'HardLink', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
+        'LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4', 'PublicTcp', 'LanTcp', 'Dns'),
+    [string]$PublicEndpoint,
+    [string]$LanEndpoint,
+    [string]$DnsSuffix,
+    [string]$DnsIPv4,
+    [switch]$Run
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
+. (Join-Path $PSScriptRoot 'mxc-lifecycle-test.ps1')
+. (Join-Path $PSScriptRoot 'mxc-network-test.ps1')
+$testHost = Get-MxcTestHost $MxcExecutor
+$ntfs = Join-Path $PSScriptRoot 'mxc-offline-ntfs.ps1'
+$version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+Write-Host "Windows $($version.DisplayVersion) build $($version.CurrentBuildNumber).$($version.UBR); MXC v1.1.0 x64"
+if ($Run) {
+    Write-Host 'Workload mode: the MXC release executable may send required host lifecycle diagnostics.'
+}
+
+function Invoke-MxcValidationCase {
+    param([string]$Case)
+
+    if ($Case -in @('Ntfs', 'HardLink', 'Junction')) {
+        $alias = if ($Case -eq 'Ntfs') { 'None' } else { $Case }
+        & $ntfs -MxcExecutor $testHost.Executor -AliasCase $alias -Run:$Run
+        return
+    }
+    $root = New-MxcTestRoot $testHost
+    $completed = $false
+    $runWorkloads = [bool]$Run
+    try {
+        switch ($Case) {
+            'FailedAdmission' { Invoke-MxcFailedAdmission $testHost $root $runWorkloads }
+            'ProcessIo' { Invoke-MxcProcessIo $testHost $root $runWorkloads }
+            'TimedOutTree' { Invoke-MxcTimedOutTree $testHost $root $runWorkloads }
+            default {
+                Invoke-MxcNetworkCase $testHost $root $Case $runWorkloads $PublicEndpoint $LanEndpoint $DnsSuffix $DnsIPv4
+            }
+        }
+        $completed = $true
+    } finally {
+        try {
+            [IO.Directory]::Delete($root, $true)
+        } catch {
+            if ($completed) { throw }
+            Write-Warning "MXC validation fixture cleanup failed: $_"
+        }
+    }
+}
+
+$results = foreach ($case in $Cases) {
+    Write-Host "`n=== $case ==="
+    $blocked = switch ($case) {
+        'PublicTcp' { if (-not $PublicEndpoint) { 'No controlled public TCP endpoint.' } }
+        'LanTcp' { if (-not $LanEndpoint) { 'No controlled second-device LAN TCP endpoint.' } }
+        'Dns' { if (-not $DnsSuffix -or -not $DnsIPv4) { 'No controlled wildcard DNS record.' } }
+        'LoopbackTcp6' { if (-not [Net.Sockets.Socket]::OSSupportsIPv6) { 'Host IPv6 is unavailable.' } }
+    }
+    if ($blocked) {
+        [pscustomobject]@{ Case = $case; Status = 'BLOCKED'; Detail = $blocked }
+        continue
+    }
+    try {
+        Invoke-MxcValidationCase $case
+        $status = if ($Run) { 'PASS' } else { 'PROBE ONLY' }
+        [pscustomobject]@{ Case = $case; Status = $status; Detail = '' }
+    } catch {
+        [pscustomobject]@{ Case = $case; Status = 'FAIL'; Detail = $_.Exception.Message }
+    }
+}
+$results | Format-Table -AutoSize -Wrap
+if ($results.Status -contains 'FAIL') { exit 1 }
+if ($results.Status -contains 'BLOCKED') { exit 2 }
+exit 0

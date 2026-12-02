@@ -513,20 +513,51 @@ An offline policy is requested, but this check does not attempt network
 connections or test hard-link and junction behavior. Record the probe JSON,
 the parent and child results, and the terminal `PASS` or failure message.
 
-Use separate hard-link and junction fixtures before selecting a backend.
-The Codex adapter documents independent path policy for MXC hard-link
-names; denying one path is not evidence that every name of the file is
-protected.
+**MXC Stage A validation batch.** The batch runs independent fixed cases
+and continues after a failure. From the repository root, use the same
+`$mxc` path as above:
 
-Verify online and offline settings separately against the intended local
-network behavior. Exercise each request with `--probe` before running
-its fixed workload. The [MXC network contract](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md)
-couples direct private-network access with private inbound permission; do
-not silently grant inbound access to make a LAN client test work. If the
-host or backend cannot enforce the intended policy, record the blocker
+```powershell
+$suite = '.\crates\nxa-windows\tests\fixtures\mxc-validation.ps1'
+& $suite -MxcExecutor $mxc
+```
+
+Without `-Run`, it only prepares disposable fixtures and probes each
+available request, without starting workloads, binding listeners, or making
+test connections. To run the workloads and the loopback listeners, opt in
+with `& $suite -MxcExecutor $mxc -Run`. Microsoft release-executor diagnostics
+may apply as described above. Use `-Cases Ntfs,HardLink` (or other exact
+names below) to rerun a subset. The final table distinguishes `PASS`, `FAIL`,
+`BLOCKED`, and `PROBE ONLY`; exit `1` means a failure, exit `2` means blocked
+with no failures, and exit `0` means all selected checks completed in the
+requested mode. `PROBE ONLY` never counts as enforcement evidence.
+
+| Cases | Boundary checked |
+| --- | --- |
+| `Ntfs` | In-place scoped edits and protected reads and writes with inherited ACLs. |
+| `HardLink`, `Junction` | Independent parent and child denial through aliases to synthetic protected fixtures. The Codex adapter documents independent path policy for MXC hard-link names; unexpected access is a failure, not an accepted exception. |
+| `FailedAdmission` | The known unsupported `leastPrivilege: true` request is rejected without creating a marker; the corresponding valid sandbox request can create it. |
+| `ProcessIo`, `TimedOutTree` | One byte and EOF on stdin, separate stdout/stderr and their EOFs; a separate native timeout case verifies the parent and child have exited and released the fixture lock. |
+| `LoopbackTcp4`, `LoopbackTcp6`, `LoopbackUdp4` | Temporary host listeners bound only to `127.0.0.1` or `::1`. Online parent/child controls bracket the offline case; the host checks UDP delivery rather than trusting `Send`. |
+| `PublicTcp`, `LanTcp` | Optional numeric TCP endpoint comparisons. Set `-PublicEndpoint` to an already reachable public IPv4 service you control and `-LanEndpoint` to a controlled RFC 1918 listener on a second device. |
+| `Dns` | Optional system-resolver comparison for fresh names under a controlled wildcard A record. Set `-DnsSuffix` to its suffix (without `*.`) and `-DnsIPv4` to its expected address. Host controls run after each sandbox case so they do not seed the cache beforehand. This checks resolution results, not packet-level DNS denial. |
+
+Omit options for unavailable external fixtures; those cases are `BLOCKED`.
+Do not substitute third-party services, change firewall/profile settings,
+or add exceptions. Record the actual Windows connection profile used for
+external checks. The [MXC network contract](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md)
+couples direct private-network access with private inbound permission. The
+batch keeps general inbound disabled; a missing LAN positive control under
+that policy does not count as an offline pass or authorize a broader grant.
+Loopback is separately enabled only in online loopback comparisons.
+
+This batch is pending native Windows validation. It does not implement
+`host_exec`, prove cancellation on operator request (the lifecycle case uses
+a deadline), or establish general Internet UDP/IPv6, HTTPS, or all NTFS
+policy behavior. If a required policy cannot be enforced, record the gap
 instead of substituting weaker policy. A dedicated sandbox identity with
-administrator-approved provisioning is a separate option to review, not
-an automatic fallback.
+administrator-approved provisioning is a separate option, not an automatic
+fallback.
 
 ### B. Implement NTFS tools and shared path identity
 

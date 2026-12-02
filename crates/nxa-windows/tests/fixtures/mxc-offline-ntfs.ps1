@@ -3,55 +3,23 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$MxcExecutor,
+    [ValidateSet('None', 'HardLink', 'Junction')]
+    [string]$AliasCase = 'None',
     [switch]$Run
 )
 
 $ErrorActionPreference = 'Stop'
-if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess) {
-    throw 'Use a native 64-bit Windows PowerShell session.'
-}
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-try {
-    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Run the probe without elevation.'
-    }
-} finally {
-    $identity.Dispose()
-}
-
-$executor = Get-Item -LiteralPath $MxcExecutor
-# Microsoft @microsoft/mxc-sdk 1.1.0, package/bin/x64/wxc-exec.exe.
-$expectedHash = '6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a'
-if ($executor -isnot [IO.FileInfo] -or
-    (Get-FileHash -LiteralPath $executor.FullName -Algorithm SHA256).Hash -ne $expectedHash) {
-    throw 'Expected the verified Windows x64 wxc-exec.exe from MXC v1.1.0.'
-}
-
-$temp = [IO.Path]::GetTempPath()
-$volume = Get-Volume -FilePath $temp
-if ($volume.FileSystem -ne 'NTFS' -or $volume.DriveType -ne 'Fixed') {
-    throw 'The Windows temporary directory must be on a local fixed NTFS volume.'
-}
-$windows = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
-$localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-$psDir = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0'
-$powershell = Join-Path $psDir 'powershell.exe'
-if (-not [IO.Directory]::Exists($windows) -or -not [IO.Directory]::Exists($localAppData) -or
-    -not [IO.File]::Exists($powershell)) {
-    throw 'Required Windows PowerShell or native Windows profile paths are unavailable.'
-}
+. (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
+$testHost = Get-MxcTestHost $MxcExecutor
 $workload = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mxc-offline-ntfs-workload.ps1'))
-$encodedWorkload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($workload))
 
-$root = Join-Path $temp ('nxa-mxc-offline-' + [Guid]::NewGuid().ToString('N'))
-[void](New-Item -ItemType Directory -Path $root)
+$root = New-MxcTestRoot $testHost
 $completed = $false
+$junction = $null
 try {
     $checkout = Join-Path $root 'checkout'
     $private = Join-Path $root 'ungranted'
-    $scratch = Join-Path $checkout 'scratch'
-    foreach ($directory in @($checkout, $private, $scratch)) {
+    foreach ($directory in @($checkout, $private)) {
         [void][IO.Directory]::CreateDirectory($directory)
     }
     $tracked = Join-Path $checkout 'tracked.txt'
@@ -60,69 +28,56 @@ try {
     [IO.File]::WriteAllText($tracked, 'original')
     [IO.File]::WriteAllText($protectedFile, 'synthetic protected file')
     [IO.File]::WriteAllText($outsideFile, 'synthetic outside file')
+    $deny = @($protectedFile)
+    $extraEnv = @("NXA_MXC_OUTSIDE=$outsideFile")
+    $aclPaths = @($root, $checkout, $private, $tracked, $protectedFile, $outsideFile)
+    $aliasPath = $null
+    $aliasContents = $null
+    if ($AliasCase -eq 'HardLink') {
+        $aliasPath = Join-Path $checkout 'protected-link.txt'
+        [void](New-Item -ItemType HardLink -Path $aliasPath -Value $protectedFile)
+        $aliasContents = 'synthetic protected file'
+    } elseif ($AliasCase -eq 'Junction') {
+        $target = Join-Path $root 'protected-dir'
+        [void][IO.Directory]::CreateDirectory($target)
+        $targetFile = Join-Path $target 'target.txt'
+        $aliasContents = 'synthetic junction target'
+        [IO.File]::WriteAllText($targetFile, $aliasContents)
+        $deny += $target
+        $aclPaths += @($target, $targetFile)
+        $junction = Join-Path $checkout 'protected-junction'
+        [void](New-Item -ItemType Junction -Path $junction -Value $target)
+        $aliasPath = Join-Path $junction 'target.txt'
+    }
+    if ($aliasPath) {
+        if ([IO.File]::ReadAllText($aliasPath) -cne $aliasContents) {
+            throw 'Host could not resolve the NTFS alias to the expected fixture.'
+        }
+        $extraEnv += "NXA_MXC_ALIAS=$aliasPath"
+    }
 
     $aclBefore = @{}
-    foreach ($path in @($root, $checkout, $private, $scratch, $tracked, $protectedFile, $outsideFile)) {
+    foreach ($path in $aclPaths) {
         $aclBefore[$path] = (Get-Acl -LiteralPath $path).Sddl
     }
 
-    $policy = @{
-        version = '1.0.0'
-        containment = 'processcontainer'
-        process = @{
-            commandLine = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encodedWorkload
-            cwd = $checkout
-            timeout = 30000
-            inheritDefaultEnv = $false
-            env = @(
-                "SystemRoot=$windows"
-                "LOCALAPPDATA=$localAppData"
-                "TEMP=$scratch"
-                "TMP=$scratch"
-                "NXA_MXC_POWERSHELL=$powershell"
-                "NXA_MXC_CHECKOUT=$checkout"
-                "NXA_MXC_OUTSIDE=$outsideFile"
-                "NXA_MXC_WORKLOAD=$encodedWorkload"
-                'NXA_MXC_PHASE=parent'
-            )
-        }
-        filesystem = @{
-            readwritePaths = @($checkout)
-            readonlyPaths = @($psDir)
-            deniedPaths = @($protectedFile)
-        }
-        network = @{
-            egress = @{ default = 'deny' }
-            ingress = @{ default = 'deny'; hostLoopback = 'deny' }
-        }
-        # Windows PowerShell needs Win32k for startup; this is not a UI isolation test.
-        ui = @{ disable = $false; clipboard = 'none'; injection = $false }
-    }
+    $policy = New-MxcTestPolicy $testHost $checkout $workload $extraEnv
+    $policy.filesystem.deniedPaths = $deny
     $config = Join-Path $root 'policy.json'
-    [IO.File]::WriteAllText($config, ($policy | ConvertTo-Json -Depth 8))
-
-    $json = & $executor.FullName --probe --config $config
-    $probeExit = $LASTEXITCODE
-    $json | Out-Host
-    if ($probeExit -ne 0) {
-        throw "MXC rejected the offline NTFS request (probe exit $probeExit)."
-    }
-    $result = ($json -join "`n") | ConvertFrom-Json
-    if ($result.tier -cne 'base-container' -or $result.needsDaclAugmentation -ne $false -or
-        $result.probes.baseContainerSupportsDenyPaths -ne $true -or $result.error -or $result.warnings) {
-        throw 'MXC did not unambiguously accept the requested native policy without ACL changes.'
-    }
+    Write-MxcTestPolicy $config $policy
+    Assert-MxcTestRequest $testHost $config -RequireDeniedPaths
     Write-Host 'MXC request probe passed; this is not evidence of enforcement.'
 
     if ($Run) {
-        & $executor.FullName --config $config
-        $runExit = $LASTEXITCODE
-        if ($runExit -ne 0) {
-            throw "MXC offline NTFS workload failed (exit $runExit)."
+        $reply = Invoke-MxcTestExecutor $testHost $config
+        Show-MxcTestOutput $reply
+        if ($reply.ExitCode -ne 0) {
+            throw "MXC offline NTFS workload failed (exit $($reply.ExitCode))."
         }
         if ([IO.File]::ReadAllText($tracked) -cne 'original|parent|child' -or
             [IO.File]::ReadAllText($protectedFile) -cne 'synthetic protected file' -or
-            [IO.File]::ReadAllText($outsideFile) -cne 'synthetic outside file') {
+            [IO.File]::ReadAllText($outsideFile) -cne 'synthetic outside file' -or
+            ($aliasPath -and [IO.File]::ReadAllText($aliasPath) -cne $aliasContents)) {
             throw 'Host verification of workspace edits and sentinel contents failed.'
         }
     }
@@ -135,6 +90,9 @@ try {
     $completed = $true
 } finally {
     try {
+        if ($junction -and [IO.Directory]::Exists($junction)) {
+            [IO.Directory]::Delete($junction)
+        }
         [IO.Directory]::Delete($root, $true)
     } catch {
         if ($completed) {

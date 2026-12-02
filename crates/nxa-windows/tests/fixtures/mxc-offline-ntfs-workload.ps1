@@ -30,8 +30,11 @@ if ([IO.File]::ReadAllText($tracked) -cne $expected) {
 foreach ($access in @([IO.FileAccess]::Read, [IO.FileAccess]::Write)) {
     Assert-FileAccessDenied -Path $protectedFile -Label 'protected file' -Access $access
     Assert-FileAccessDenied -Path $env:NXA_MXC_OUTSIDE -Label 'ungranted file' -Access $access
+    if ($env:NXA_MXC_ALIAS) {
+        Assert-FileAccessDenied -Path $env:NXA_MXC_ALIAS -Label 'protected NTFS alias' -Access $access
+    }
 }
-Write-Output "${phase}: in-place edit and both denied read/write checks passed."
+Write-Output "${phase}: in-place edit and denied read/write checks passed."
 
 if ($phase -ceq 'parent') {
     $start = [Diagnostics.ProcessStartInfo]::new()
