@@ -105,18 +105,21 @@ impl Capture {
     }
 
     pub(super) fn finish(&mut self) -> io::Result<()> {
-        // All job processes and the host's child-end handles are gone. Drain
-        // the small remainder and require EOF rather than waiting indefinitely.
+        // The job reports no active processes and the host closed its copies
+        // of the child ends. Still require both pipes to report EOF.
+        let mut stdout_eof = false;
+        let mut stderr_eof = false;
         for _ in 0..32 {
-            let stdout_done = read_available(&self.stdout, &mut self.output.stdout)?;
-            let stderr_done = read_available(&self.stderr, &mut self.output.stderr)?;
-            if stdout_done && stderr_done {
+            stdout_eof = read_available(&self.stdout, &mut self.output.stdout)?;
+            stderr_eof = read_available(&self.stderr, &mut self.output.stderr)?;
+            if stdout_eof && stderr_eof {
                 return Ok(());
             }
         }
-        Err(io::Error::other(
-            "stdout/stderr EOF could not be confirmed after job cleanup",
-        ))
+        Err(io::Error::other(format!(
+            "EOF could not be confirmed after job cleanup (stdout: eof={stdout_eof}, {} bytes read; stderr: eof={stderr_eof}, {} bytes read)",
+            self.output.stdout.total, self.output.stderr.total
+        )))
     }
 
     pub(crate) fn into_output(self) -> ProbeOutput {

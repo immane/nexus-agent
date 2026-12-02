@@ -384,45 +384,80 @@ fn appcontainer_ntfs_alias_fixture() -> io::Result<()> {
 #[test]
 #[ignore = "requires native AppContainer standard handle inheritance"]
 fn appcontainer_process_io_fixture() -> io::Result<()> {
-    let probe = Probe::create(Profile::create)?;
-    let (outcome, output) = probe.capture(PROCESS_IO, &[], RunOptions::new(DEADLINE))?;
-    assert_eq!(
-        outcome,
-        Outcome::Exited(0),
-        "captured fixture could not read stdin or emit output"
-    );
-    assert_captured_output(output);
+    let mut failures = Vec::new();
+    for (phase, cancel) in [("normal exit", false), ("cancellation", true)] {
+        eprintln!("Process I/O [{phase}]: starting");
+        if let Err(error) = check_process_io(cancel) {
+            let failure = format!("[{phase}] {error}");
+            eprintln!("Process I/O {failure}");
+            failures.push(failure);
+        } else {
+            eprintln!("Process I/O [{phase}]: output and cleanup verified");
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failures.join("; ")))
+    }
+}
 
-    let ready = probe.project.join("child-ready.txt");
-    let combined = format!("{PROCESS_IO}\n{WAIT_FOR_CANCEL}");
-    let (outcome, output) = probe.capture(
-        &combined,
-        &[("NXA_PROBE_READY", ready.as_os_str())],
-        RunOptions {
-            ready: Some(&ready),
-            ..RunOptions::new(DEADLINE)
-        },
-    )?;
-    assert_eq!(
-        outcome,
-        Outcome::Cancelled,
-        "captured child did not reach cancellation"
-    );
-    assert_eq!(fs::read(ready)?, b"ready");
-    assert_captured_output(output);
-    eprintln!(
-        "Process I/O: stdin/EOF and capped stdout and stderr verified on exit and cancellation"
-    );
+fn check_process_io(cancel: bool) -> io::Result<()> {
+    // Use a fresh workspace and job even if the other phase fails cleanup.
+    let probe = Probe::create(Profile::create)?;
+    let (outcome, output, expected) = if cancel {
+        let ready = probe.project.join("child-ready.txt");
+        let combined = format!("{PROCESS_IO}\n{WAIT_FOR_CANCEL}");
+        let (outcome, output) = probe.capture(
+            &combined,
+            &[("NXA_PROBE_READY", ready.as_os_str())],
+            RunOptions {
+                ready: Some(&ready),
+                ..RunOptions::new(DEADLINE)
+            },
+        )?;
+        if outcome == Outcome::Cancelled && fs::read(ready)? != b"ready" {
+            return Err(io::Error::other("unexpected child readiness marker"));
+        }
+        (outcome, output, Outcome::Cancelled)
+    } else {
+        let (outcome, output) = probe.capture(PROCESS_IO, &[], RunOptions::new(DEADLINE))?;
+        (outcome, output, Outcome::Exited(0))
+    };
+    if outcome != expected {
+        return Err(io::Error::other(format!(
+            "expected {expected:?}, got {outcome:?} (stdout: {} bytes, stderr: {} bytes)",
+            output.stdout.total, output.stderr.total
+        )));
+    }
+    check_captured_output(output)?;
     probe.close()
 }
 
-fn assert_captured_output(output: ProbeOutput) {
-    for (stream, marker) in [(output.stdout, b"out:"), (output.stderr, b"err:")] {
-        assert_eq!(stream.total, marker.len() + 32 * 4096);
-        assert_eq!(stream.bytes.len(), 1024);
-        assert!(stream.bytes.starts_with(marker));
-        assert!(stream.bytes[marker.len()..].iter().all(|byte| *byte == 0));
+fn check_captured_output(output: ProbeOutput) -> io::Result<()> {
+    for (name, stream, marker) in [
+        ("stdout", output.stdout, b"out:"),
+        ("stderr", output.stderr, b"err:"),
+    ] {
+        let expected = marker.len() + 32 * 4096;
+        if stream.total != expected || stream.bytes.len() != 1024 {
+            return Err(io::Error::other(format!(
+                "{name}: expected {expected} bytes read and 1024 retained, got {} read and {} retained",
+                stream.total,
+                stream.bytes.len()
+            )));
+        }
+        if !stream
+            .bytes
+            .strip_prefix(marker)
+            .is_some_and(|data| data.iter().all(|byte| *byte == 0))
+        {
+            return Err(io::Error::other(format!(
+                "{name}: retained fixture content did not match"
+            )));
+        }
     }
+    Ok(())
 }
 
 #[test]

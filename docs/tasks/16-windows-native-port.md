@@ -316,6 +316,17 @@ input does not establish arbitrary-size stdin streaming or backpressure
 behavior for a production executor. On the validation host recorded below,
 this probe failed at the post-cleanup EOF check.
 
+To diagnose an I/O failure from source, run just this probe:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_process_io_fixture -- --exact --ignored --nocapture
+```
+
+It tries normal exit and cancellation in separate disposable workspaces.
+If EOF cannot be confirmed, record the phase, run outcome, Job active
+process count, and the EOF status and bytes read for each pipe. Both phases
+must still pass.
+
 **Failed admission.** `appcontainer_failed_admission_fixture` gives a
 suspended child a valid AppContainer token but requires a different test
 profile during admission. The child must not resume or create the marker;
