@@ -235,8 +235,31 @@ A missing Framework toolchain or a nonzero result leaves this check
 unverified. This is evidence for a compiler workload, not SDK-style projects,
 arbitrary checkouts, or all Visual Studio/MSBuild versions.
 
+**Checkout and replacement check.** This test creates a host-owned checkout
+fixture that inherits its parent directory's ACL rather than receiving an
+AppContainer grant. A sandboxed PowerShell must be denied direct read and
+write access to that file but allowed to edit a copy in its granted
+workspace. After sandbox cleanup, the host tests
+[`ReplaceFileW`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
+on the disposable checkout: a held file handle that excludes delete sharing
+must block replacement and leave the original in place. An unlocked
+same-directory replacement must produce the approved bytes, retain a named
+NTFS stream, and create a backup containing the original bytes.
+
+```powershell
+.\nxa-windows-appcontainer-probe.exe --exact appcontainer_checkout_replace_fixture --ignored --nocapture
+$LASTEXITCODE
+```
+
+The fixture never changes ACLs on a real checkout and does not take an
+arbitrary project path. The host replaces a fixed, test-owned file, not a
+path selected by the sandbox. A pass is not a decision to use staging in the
+product, and does not prove DACL preservation, handle-bound path validation,
+concurrent modification safety, or rollback for other `ReplaceFileW` errors.
+This additional probe is pending native Windows validation.
+
 With a native Rust toolchain already available, the equivalent source command
-from the repository root is below. Substitute either additional test name
+from the repository root is below. Substitute any additional test name
 for `appcontainer_fixed_fixture` to run it from source.
 
 ```powershell

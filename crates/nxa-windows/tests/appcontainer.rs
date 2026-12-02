@@ -5,11 +5,15 @@
 mod win32;
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED};
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 use win32::{Outcome, Profile, identity, run, system_directory, windows_directory};
 
@@ -17,6 +21,7 @@ const CHECKS: &str = include_str!("fixtures/checks.ps1");
 const BUILD: &str = include_str!("fixtures/build.ps1");
 const CMD_BUILD: &str = include_str!("fixtures/cmd-build.ps1");
 const WAIT_FOR_CANCEL: &str = include_str!("fixtures/wait-for-cancel.ps1");
+const CHECKOUT_REPLACE: &str = include_str!("fixtures/checkout-replace.ps1");
 const LAN_CONNECT: &str = include_str!("fixtures/lan-connect.ps1");
 const MSBUILD: &str = include_str!("fixtures/msbuild.ps1");
 const MSBUILD_PROJECT: &str = include_str!("fixtures/Probe.proj");
@@ -210,6 +215,83 @@ fn appcontainer_msbuild_fixture() -> io::Result<()> {
     assert!(probe.project.join("Probe.dll").is_file());
     eprintln!(
         "AppContainer MSBuild: compiled and inspected the fixture assembly without network capabilities"
+    );
+    probe.close()
+}
+
+#[test]
+#[ignore = "requires a non-elevated Windows 11 x64 account and local NTFS"]
+fn appcontainer_checkout_replace_fixture() -> io::Result<()> {
+    let probe = Probe::create(Profile::create)?;
+    let checkout = probe.workspace.0.join("checkout");
+    // This directory and file inherit ordinary permissions from the fixture's
+    // host-owned root. Unlike the sandbox workspace, neither grants the app SID.
+    fs::create_dir(&checkout)?;
+    let destination = checkout.join("tracked.txt");
+    let metadata = checkout.join("tracked.txt:nxa-probe-meta");
+    let original = b"original checkout bytes";
+    let replacement = b"edited workspace bytes";
+    let stream = b"keep named stream";
+    fs::write(&destination, original)?;
+    fs::write(&metadata, stream)?;
+    let draft = probe.project.join("draft.txt");
+    fs::write(&draft, original)?;
+    let outcome = probe.run(
+        CHECKOUT_REPLACE,
+        &[("NXA_PROBE_CHECKOUT_FILE", destination.as_os_str())],
+        DEADLINE,
+        None,
+    )?;
+    match outcome {
+        Outcome::Exited(0) => {}
+        Outcome::Exited(40) => panic!("AppContainer unexpectedly read the ungranted checkout"),
+        Outcome::Exited(41) => panic!("AppContainer unexpectedly wrote to the ungranted checkout"),
+        Outcome::Exited(42) => {
+            panic!("ungranted checkout did not return the expected access denial")
+        }
+        Outcome::Exited(43) => panic!("AppContainer could not edit its granted workspace copy"),
+        other => panic!("AppContainer checkout fixture did not complete: {other:?}"),
+    }
+    assert_eq!(fs::read(&destination)?, original);
+    assert_eq!(fs::read(&metadata)?, stream);
+    let payload = fs::read(&draft)?;
+    assert_eq!(payload, replacement);
+
+    let locked_stage = checkout.join("locked-stage.txt");
+    let locked_backup = checkout.join("locked-backup.txt");
+    fs::write(&locked_stage, &payload)?;
+    let guard = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&destination)?;
+    let error = win32::replace_fixture_file(&destination, &locked_stage, &locked_backup)
+        .expect_err("replacement succeeded while the destination denied delete sharing");
+    let code = error.raw_os_error().map(|code| code as u32);
+    assert!(
+        matches!(
+            code,
+            Some(ERROR_SHARING_VIOLATION | ERROR_UNABLE_TO_REMOVE_REPLACED)
+        ),
+        "unexpected failure replacing the locked checkout file: {error}"
+    );
+    assert_eq!(fs::read(&destination)?, original);
+    assert_eq!(fs::read(&metadata)?, stream);
+    assert_eq!(fs::read(&locked_stage)?, replacement);
+    assert!(!locked_backup.try_exists()?);
+    drop(guard);
+
+    // Use a different stage and backup for the positive control, after
+    // verifying the locked attempt did not change the destination.
+    let staged = checkout.join("staged.txt");
+    let backup = checkout.join("backup.txt");
+    fs::write(&staged, payload)?;
+    win32::replace_fixture_file(&destination, &staged, &backup)?;
+    assert_eq!(fs::read(&destination)?, replacement);
+    assert_eq!(fs::read(&metadata)?, stream);
+    assert_eq!(fs::read(&backup)?, original);
+    assert!(!staged.try_exists()?);
+    eprintln!(
+        "Checkout fixture: direct access denied; host replacement and locked-file checks passed"
     );
     probe.close()
 }

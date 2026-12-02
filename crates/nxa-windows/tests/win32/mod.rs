@@ -24,7 +24,7 @@ use windows_sys::Win32::Security::{
     WinCapabilityPrivateNetworkClientServerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+    CreateDirectoryW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW, ReplaceFileW,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -219,6 +219,32 @@ pub(super) fn create_directory(path: &Path, sddl: &str) -> io::Result<()> {
     // SAFETY: ConvertStringSecurityDescriptorToSecurityDescriptorW used LocalAlloc.
     unsafe { LocalFree(descriptor.cast()) };
     result
+}
+
+pub(super) fn replace_fixture_file(
+    destination: &Path,
+    staged: &Path,
+    backup: &Path,
+) -> io::Result<()> {
+    let destination = wide_z(destination.as_os_str());
+    let staged = wide_z(staged.as_os_str());
+    let backup = wide_z(backup.as_os_str());
+    // SAFETY: all pointers refer to live terminated paths; reserved arguments
+    // are null. Always request a backup and do not suppress metadata errors.
+    if unsafe {
+        ReplaceFileW(
+            destination.as_ptr(),
+            staged.as_ptr(),
+            backup.as_ptr(),
+            0,
+            null(),
+            null(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(super) fn identity() -> io::Result<String> {
