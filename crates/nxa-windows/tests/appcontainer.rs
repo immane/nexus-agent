@@ -405,6 +405,20 @@ fn appcontainer_process_io_fixture() -> io::Result<()> {
 fn check_process_io(cancel: bool) -> io::Result<()> {
     // Use a fresh workspace and job even if the other phase fails cleanup.
     let probe = Probe::create(Profile::create)?;
+    let result = check_process_io_capture(&probe, cancel);
+    let Probe {
+        workspace, profile, ..
+    } = probe;
+    let cleanup = workspace.close();
+    match &cleanup {
+        Ok(()) => eprintln!("Process I/O: workspace cleanup verified"),
+        Err(error) => eprintln!("Process I/O: workspace cleanup failed: {error}"),
+    }
+    let cleanup = cleanup.and_then(|()| profile.close());
+    result.and(cleanup)
+}
+
+fn check_process_io_capture(probe: &Probe, cancel: bool) -> io::Result<()> {
     let (outcome, output, expected) = if cancel {
         let ready = probe.project.join("child-ready.txt");
         let combined = format!("{PROCESS_IO}\n{WAIT_FOR_CANCEL}");
@@ -430,8 +444,7 @@ fn check_process_io(cancel: bool) -> io::Result<()> {
             output.stdout.total, output.stderr.total
         )));
     }
-    check_captured_output(output)?;
-    probe.close()
+    check_captured_output(output)
 }
 
 fn check_captured_output(output: ProbeOutput) -> io::Result<()> {

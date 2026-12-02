@@ -323,9 +323,12 @@ cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcon
 ```
 
 It tries normal exit and cancellation in separate disposable workspaces.
-If EOF cannot be confirmed, record the phase, run outcome, Job active
-process count, and the EOF status and bytes read for each pipe. Both phases
-must still pass.
+After the Job reports no active processes, the probe polls both output pipes
+for up to five seconds. It reports the bytes read and when each EOF was first
+observed relative to the start of that wait. `EOF=None` means EOF was not
+observed by the deadline. Workspace cleanup is checked separately even if
+EOF fails. Both phases must still pass with complete output, EOF on both
+pipes, and successful cleanup.
 
 **Failed admission.** `appcontainer_failed_admission_fixture` gives a
 suspended child a valid AppContainer token but requires a different test
@@ -357,8 +360,15 @@ Error: Custom { kind: Other, error:
 "stdout/stderr EOF could not be confirmed after job cleanup" }
 ````
 
-The failure is reproducible and leaves the standard-I/O and cleanup
-requirements unverified. The other five local probes passed. The LAN and
+The follow-up at `afa63bb` passed normal exit but failed cancellation: both
+pipes delivered all 131,076 bytes without reporting EOF during the immediate
+checks, the Job reported zero active processes, and workspace cleanup hit
+the same sharing violation. This does not identify a handle owner or prove
+that the pipe and workspace symptoms have the same cause. The bounded EOF
+wait is pending native retesting.
+
+The failure leaves the standard-I/O and cleanup requirements unverified.
+The other five local probes passed. The LAN and
 internet probes were **blocked** because no controlled endpoints were
 provided (`NXA_PROBE_LAN_ENDPOINT` and `NXA_PROBE_INTERNET_ENDPOINT` were
 unset); this record did not change network or firewall settings. Record

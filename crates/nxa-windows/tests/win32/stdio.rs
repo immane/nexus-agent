@@ -1,6 +1,8 @@
 use std::io;
 use std::mem::{size_of, size_of_val};
 use std::ptr::null_mut;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
@@ -13,6 +15,7 @@ use super::{Handle, check};
 
 const PIPE_BYTES: usize = 4096;
 const RETAINED_BYTES: usize = 1024;
+const EOF_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub(crate) struct ChildStdio {
     stdin: Handle,
@@ -104,22 +107,37 @@ impl Capture {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self) -> io::Result<()> {
-        // The job reports no active processes and the host closed its copies
-        // of the child ends. Still require both pipes to report EOF.
-        let mut stdout_eof = false;
-        let mut stderr_eof = false;
-        for _ in 0..32 {
-            stdout_eof = read_available(&self.stdout, &mut self.output.stdout)?;
-            stderr_eof = read_available(&self.stderr, &mut self.output.stderr)?;
-            if stdout_eof && stderr_eof {
-                return Ok(());
+    pub(super) fn finish(&mut self, timeout: Duration) -> io::Result<()> {
+        // Job accounting can reach zero before the pipes report EOF.
+        let started = Instant::now();
+        let mut stdout_eof = None;
+        let mut stderr_eof = None;
+        loop {
+            if stdout_eof.is_none() && read_available(&self.stdout, &mut self.output.stdout)? {
+                stdout_eof = Some(started.elapsed());
             }
+            if stderr_eof.is_none() && read_available(&self.stderr, &mut self.output.stderr)? {
+                stderr_eof = Some(started.elapsed());
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if (stdout_eof.is_some() && stderr_eof.is_some()) || remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(EOF_POLL_INTERVAL));
         }
-        Err(io::Error::other(format!(
-            "EOF could not be confirmed after job cleanup (stdout: eof={stdout_eof}, {} bytes read; stderr: eof={stderr_eof}, {} bytes read)",
+        let status = format!(
+            "stdout: EOF={stdout_eof:?}, {} bytes read; stderr: EOF={stderr_eof:?}, {} bytes read",
             self.output.stdout.total, self.output.stderr.total
-        )))
+        );
+        if stdout_eof.is_some() && stderr_eof.is_some() {
+            eprintln!("Process I/O after Job cleanup: {status}");
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("EOF not confirmed within {timeout:?} after Job cleanup ({status})"),
+            ))
+        }
     }
 
     pub(crate) fn into_output(self) -> ProbeOutput {
@@ -192,4 +210,24 @@ fn pipe_error(operation: &str) -> io::Result<bool> {
     } else {
         Err(io::Error::other(format!("{operation}: {error}")))
     }
+}
+
+#[test]
+fn pipe_eof_requires_both_writers_closed() -> io::Result<()> {
+    let (mut capture, child) = Capture::new()?;
+    let ChildStdio { stdout, stderr, .. } = child;
+    drop(stderr);
+
+    let started = Instant::now();
+    let error = capture
+        .finish(EOF_POLL_INTERVAL)
+        .expect_err("stdout writer is still open");
+    assert!(started.elapsed() >= EOF_POLL_INTERVAL);
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let message = error.to_string();
+    assert!(message.contains("stdout: EOF=None"), "{message}");
+    assert!(message.contains("stderr: EOF=Some("), "{message}");
+
+    drop(stdout);
+    capture.finish(Duration::ZERO)
 }

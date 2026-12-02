@@ -460,15 +460,16 @@ pub(super) fn run(
     });
     stop(&job)?;
     if let Some(capture) = capture
-        && let Err(error) = capture.finish()
+        && let Err(error) = capture.finish(Duration::from_secs(5))
     {
         let active = match active_processes(&job) {
             Ok(count) => count.to_string(),
             Err(query_error) => format!("unavailable ({query_error})"),
         };
-        return Err(io::Error::other(format!(
-            "{error}; run outcome: {outcome:?}; Job active processes: {active}"
-        )));
+        return Err(io::Error::new(
+            error.kind(),
+            format!("{error}; run outcome: {outcome:?}; Job active processes: {active}"),
+        ));
     }
     outcome
 }
