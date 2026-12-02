@@ -2,8 +2,9 @@
 
 Status: The project owner agreed to a native Windows port with limited changes
 to existing crates, no new macOS development tools, and no increase in the
-macOS DMG size. A test-only AppContainer candidate is available for the first
-stage. No native Windows build, sandbox behavior, or package has been accepted.
+macOS DMG size. All three AppContainer probes passed on one Windows 11 x64
+test host, as reported by the operator. Stage A is not complete, and no
+production Windows sandbox or release package has been accepted.
 
 ## 1. Goal and release scope
 
@@ -192,9 +193,12 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
 PY
 ```
 
-In the directory containing the verified probe executable on Windows:
+On Windows, the connection used for the test must have the **Private**
+network profile. An RFC 1918 address does not make a connection Private.
+In the directory containing the verified probe executable:
 
 ```powershell
+Get-NetConnectionProfile | Select-Object InterfaceAlias, NetworkCategory
 $env:NXA_PROBE_LAN_ENDPOINT = '192.168.1.20:41368'
 .\nxa-windows-appcontainer-probe.exe --exact appcontainer_lan_network_fixture --ignored --nocapture
 $LASTEXITCODE
@@ -204,11 +208,17 @@ The unrestricted host must connect first, and a sandbox with
 `privateNetworkClientServer` must connect both before and after the attempt
 from a separate sandbox with no network grants. The offline attempt must
 return access denied or time out; a failed positive control or unexpected
-socket error is not a pass. A same-host or public endpoint is not accepted.
-Do not publish the listener, change firewall rules, or add AppContainer
-loopback exemptions for this test. Stop the listener after testing. This
-checks one private IPv4 TCP endpoint, not public egress, DNS, UDP, IPv6, or
-the production network policy.
+socket error is not a pass. On the tested host, the
+[`privateNetworkClientServer` capability](https://learn.microsoft.com/en-us/windows/win32/api/appxpackaging/ne-appxpackaging-appx_capabilities)
+returned `AccessDenied` on a **Public** profile even when testing access to a
+gateway or WSL2 address. Treat that as a blocked positive control, not
+evidence that the offline restriction worked. Use a trusted Private network
+rather than reclassifying a public network for the test.
+
+A same-host or public endpoint is not accepted. Do not publish the listener,
+change firewall rules, or add AppContainer loopback exemptions. Stop the
+listener after testing. This checks one private IPv4 TCP endpoint, not public
+egress, DNS, UDP, IPv6, or the production network policy.
 
 **MSBuild toolchain check.** This probe uses Windows' installed x64 .NET
 Framework `MSBuild.exe` and its C# compiler on an embedded, dependency-free
@@ -238,12 +248,15 @@ offline enforcement, full online networking, streaming I/O, production
 failure paths, or the privileges and ACLs needed for arbitrary existing
 projects. The probe must not be used to run user or model commands.
 
-- [ ] Build and run a focused Windows x64 proof with a normal, non-elevated
-      app and a disposable NTFS project. Run a representative PowerShell
-      build and confirm that its subprocesses work inside the boundary.
+- [x] On one non-elevated Windows 11 x64 host, pass the fixed PowerShell
+      fixture, the on/off LAN comparison on a Private profile, and the
+      disposable .NET Framework MSBuild project. This is an operator-reported
+      result, not a CI run or a broader support matrix.
 - [ ] Verify approved writes, denied out-of-scope writes and protected reads,
-      controlled online/offline networking through local fixtures, and the
-      same restrictions for child processes. Use no live secrets.
+      and the same restrictions for child processes on a normal NTFS
+      checkout, not just a pre-granted fixture. Test the intended online and
+      offline behavior beyond the one Private-profile LAN endpoint,
+      especially on a Public profile. Use no live secrets.
 - [ ] Verify bounded I/O, timeout, cancellation, and process-tree cleanup.
       Report unconfirmed effects and cleanup honestly; do not retry with more
       authority. Verify no command starts when enforcement is unavailable.
