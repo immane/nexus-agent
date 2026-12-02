@@ -12,8 +12,14 @@ try {
 } catch [UnauthorizedAccessException] {} catch { return 18 };
 try {
     $client = New-Object Net.Sockets.TcpClient;
-    $client.Connect([Net.IPAddress]::Loopback, [int]$env:NXA_PROBE_PORT);
-    $client.Dispose();
+    try {
+        $pending = $client.BeginConnect([Net.IPAddress]::Loopback, [int]$env:NXA_PROBE_PORT, $null, $null);
+        # A denied loopback connect can be dropped instead of rejected. The
+        # listener only accepts after a completed handshake, so a bounded wait
+        # without a connection is also evidence of the network boundary.
+        if (-not $pending.AsyncWaitHandle.WaitOne(5000)) { return 0 }
+        $client.EndConnect($pending);
+    } finally { $client.Dispose() }
     return 14
 } catch [Net.Sockets.SocketException] {
     $cause = $_.Exception.GetBaseException();

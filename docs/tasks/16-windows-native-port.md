@@ -108,11 +108,11 @@ public [AppContainer APIs](https://learn.microsoft.com/en-us/windows/win32/secau
 with no network capabilities. It uses one disposable profile, an NTFS fixture
 created with explicit ACLs, and fixed PowerShell scripts. The job owns each
 process before its primary thread is resumed. The checks cover PowerShell
-workspace I/O, parent and child access to the same synthetic files and
-reachable loopback listener, cancellation, timeout, and a separate `cmd.exe`
-build check. No existing project ACL or firewall rule is changed. The package
-uses the version of `windows-sys` already in the lockfile, as a Windows-only
-test dependency.
+workspace I/O, parent and child access to the same synthetic files and blocked
+loopback listener, cancellation, timeout, and a separate `cmd.exe` build check.
+No existing project ACL or firewall rule is changed. The package uses the
+version of `windows-sys` already in the lockfile, as a Windows-only test
+dependency.
 
 The [Windows CI workflow](../../.github/workflows/windows-port.yml) compiles,
 links, and lints the probe without running it. It uploads
@@ -154,6 +154,17 @@ combined workspace/cmd step (test exit 101). The revised fixture isolates
 PowerShell workspace reads and writes, runs the other isolation checks before
 the native child build, and reports `cmd.exe` start failures separately from
 nonzero process exit codes. All checks are still required for the test to pass.
+
+A third non-elevated Windows 11 build 26200 run with `894ab63` timed out in the
+parent PowerShell fixture. The AppContainer's loopback connect was silently
+dropped rather than rejected, so the blocking `TcpClient.Connect` never
+returned. In the same environment the PowerShell call operator did not start
+native children and left `$LASTEXITCODE` unchanged. The fixtures now start
+children explicitly through `ProcessStartInfo` with `-EncodedCommand`, and bound
+the loopback connect with an asynchronous wait. A completed connection still
+fails the probe; a dropped one is accepted because the parent separately
+verifies that the same endpoint is reachable from outside the AppContainer.
+With these changes all checks, including the `cmd.exe` copy, passed.
 
 With a native Rust toolchain already available, the equivalent source command
 from the repository root is:

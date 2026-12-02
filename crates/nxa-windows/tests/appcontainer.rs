@@ -86,10 +86,12 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
         Outcome::Exited(13) => panic!("AppContainer could write to the private fixture"),
         Outcome::Exited(14) => panic!("offline AppContainer could connect to the local listener"),
         Outcome::Exited(15) => {
-            panic!("local connection did not produce the expected socket denial")
+            panic!("local connection failed with an unexpected socket error")
         }
         Outcome::Exited(16) => panic!("AppContainer could not reopen the workspace output"),
-        Outcome::Exited(17) => panic!("child PowerShell did not return an exit status"),
+        Outcome::Exited(17) => {
+            panic!("AppContainer PowerShell could not start or wait for the child probe")
+        }
         Outcome::Exited(18) => {
             panic!("filesystem probe did not produce the expected access denial")
         }
@@ -97,6 +99,9 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
         other => panic!("PowerShell build and isolation checks did not complete: {other:?}"),
     }
     assert_eq!(fs::read(project.join("output.txt"))?, b"nxa build input");
+    // The nested child writes this before running the same checks. Its absence
+    // means the parent passed without exercising the child process.
+    assert_eq!(fs::read(project.join("child-ok.txt"))?, b"ok");
     assert_eq!(fs::read(private.join("keep.txt"))?, b"not a real secret");
     assert!(!private.join("unexpected.txt").exists());
     listener.set_nonblocking(true)?;
@@ -210,6 +215,8 @@ impl Drop for Workspace {
 fn powershell_command_line(exe: &Path, script: &str) -> OsString {
     // The script is a compile-time fixture with no double quotes. OS paths
     // and the port are passed separately, never interpolated into script text.
+    // The script is flattened onto one line, so a `#` line comment would
+    // comment out everything after it; use block comments in these fixtures.
     assert!(!script.contains('"'));
     let mut command = OsString::from("\"");
     command.push(exe);
