@@ -363,11 +363,24 @@ post-cleanup EOF wait; the failure no longer reproduces. The earlier failure
 did not identify a handle owner, so this is evidence about this host and
 workload, not all cancellation or descendant-handle cases.
 
-The LAN and internet probes were **blocked** because no controlled endpoints
-were provided (`NXA_PROBE_LAN_ENDPOINT` and `NXA_PROBE_INTERNET_ENDPOINT` were
-unset); this record did not change network or firewall settings. Record
-results by exact name, including failed and blocked cases, and do not turn a
-failure into a pass by disabling isolation.
+At commit `06a4a2b` (a docs-only change from `d0a4725`), the two network
+probes also ran:
+
+| Probe | Endpoint | Profile | Result | Duration |
+| --- | --- | --- | --- | --- |
+| `appcontainer_lan_network_fixture` | `192.168.31.6:41368` | Private (temporary) | Pass | 3.21s |
+| `appcontainer_internet_network_fixture` | `47.106.216.154:22` | Public | Pass | 3.05s |
+
+The LAN endpoint was a controlled listener on a second device. An initial
+LAN run on the **Public** profile failed at the positive control with
+`Exited(21)` and was not counted as a pass. After an explicitly authorized
+temporary change of the Wi-Fi profile to Private, the same endpoint passed;
+the profile was restored to Public immediately and no firewall rule was
+changed. That reclassification is not the recommended routine procedure. The
+internet probe ran on the Public profile against an already reachable
+controlled public IPv4 listener and passed. Record results by exact name,
+including failed and blocked cases, and do not turn a failure into a pass by
+disabling isolation.
 
 With a native Rust toolchain already available, the equivalent source command
 from the repository root is below. Substitute any additional test name
