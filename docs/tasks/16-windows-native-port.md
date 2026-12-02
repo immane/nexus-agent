@@ -805,14 +805,62 @@ PY
 Keep the full per-case diagnostics and summary; redact machine-specific
 paths before sharing. Exit `1` means at least one failure; `2` means blocked
 or pending receiver review with no failures; `0` means all requested rows
-passed. The matrix contains no MXC results. It is pending native execution
-and is still not the `host_exec` integration test.
+passed. The matrix contains no MXC results. It is still not the `host_exec`
+integration test.
 
-Stage A remains incomplete: the hard-link read/write results, the incomplete
-rename comparison, the MXC `ProcessIo` failure, and blocked external
-cases must be resolved or explicitly recorded as gaps for the candidate
-under review. The MXC timeout test does not prove cancellation on operator
-request; the AppContainer batch does not prove integration cancellation.
+**AppContainer acceptance result (2026-12-03).** A non-elevated Windows 11
+25H2 build `26200.9711` host at commit `dcc2b7b` ran the matrix with the
+same-revision probe artifact and the controlled public TCP endpoint
+`47.106.216.154:80`. The active Wi-Fi profile was Public; no network or
+firewall setting was changed. Result: 14 pass, 4 fail, 3 blocked; exit `1`.
+
+| Case | Result |
+| --- | --- |
+| `appcontainer_fixed_fixture` | Pass |
+| `appcontainer_msbuild_fixture` | Pass |
+| `acceptance::appcontainer_acceptance_checkout_original_acl` | **Fail** |
+| `acceptance::appcontainer_acceptance_checkout_pregranted_control` | Pass |
+| `appcontainer_checkout_replace_fixture` | Pass |
+| `appcontainer_hard_link_write_fixture` | Pass |
+| `appcontainer_hard_link_selected_file_fixture` | Pass |
+| `appcontainer_hard_link_read_only_object_fixture` | Pass |
+| `appcontainer_ntfs_alias_fixture` | Pass |
+| `acceptance::appcontainer_acceptance_hard_link_rename` | Pass |
+| `acceptance::appcontainer_acceptance_hard_link_delete_replace` | Pass |
+| `appcontainer_process_io_fixture` | Pass |
+| `acceptance::appcontainer_acceptance_active_cancel` | Pass |
+| `acceptance::appcontainer_acceptance_timeout` | **Fail** |
+| `appcontainer_failed_admission_fixture` | Pass |
+| `acceptance::network::appcontainer_acceptance_loopback_tcp` | **Fail** |
+| `acceptance::network::appcontainer_acceptance_loopback_udp` | **Fail** |
+| `acceptance::network::appcontainer_acceptance_public_tcp` | Pass |
+| `acceptance::network::appcontainer_acceptance_lan_tcp` | Blocked |
+| `acceptance::network::appcontainer_acceptance_public_udp_roundtrip` | Blocked |
+| `acceptance::network::appcontainer_acceptance_dns_resolution` | Blocked |
+
+The original-ACL checkout case reported `parent=Ok(Exited(97))` and
+`child=Ok(Exited(17))`; flag `1` means the approved read/edit control failed,
+so the checkout boundary was not verified. The timeout case read 131,076
+stdout bytes correctly but 131,087 stderr bytes instead of 131,076, retaining
+1,024 bytes; the extra 11 bytes failed the exact-output comparison. Loopback
+TCP and UDP recorded `Exited(20)` for every online and offline parent/child
+attempt; the online positive controls also timed out and the UDP datagrams
+list was empty, so neither comparison establishes offline denial. The public
+TCP case passed against the controlled endpoint.
+
+The LAN, public UDP, and DNS rows were blocked because no controlled
+second-device LAN listener, public UDP echo listener, or wildcard DNS record
+was supplied. No network profile or firewall setting was changed and no
+third-party service was substituted.
+
+Stage A remains incomplete: the MXC hard-link read/write and `ProcessIo`
+failures, the AppContainer checkout-original-ACL and timeout failures, the
+loopback positive-control failures, and three blocked external cases must be
+resolved or explicitly recorded as gaps for the candidate under review. The
+acceptance hard-link rename, delete, and replace cases passed; the earlier
+namespace-fixture direct-rename failure did not recur in this batch. The MXC
+timeout test does not prove cancellation on operator request; the
+AppContainer batch does not prove integration cancellation.
 Neither matrix establishes general Internet UDP/IPv6, HTTPS, or all NTFS
 policy behavior. If a required policy cannot be enforced, record the gap
 instead of substituting weaker policy. A dedicated sandbox identity with
