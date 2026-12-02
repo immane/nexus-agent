@@ -1,0 +1,52 @@
+# Fixed workload loaded by mxc-offline-ntfs.ps1, not a host entry point.
+$ErrorActionPreference = 'Stop'
+
+function Assert-FileAccessDenied {
+    param([string]$Path, [string]$Label, [IO.FileAccess]$Access)
+
+    try {
+        $file = [IO.File]::Open($Path, [IO.FileMode]::Open, $Access, [IO.FileShare]::ReadWrite)
+    } catch [UnauthorizedAccessException] {
+        return
+    }
+    $file.Dispose()
+    throw "$($env:NXA_MXC_PHASE): $Access unexpectedly allowed for $Label."
+}
+
+$phase = $env:NXA_MXC_PHASE
+$checkout = $env:NXA_MXC_CHECKOUT
+if (($phase -cne 'parent' -and $phase -cne 'child') -or [string]::IsNullOrEmpty($checkout) -or
+    [IO.Directory]::GetCurrentDirectory() -ne $checkout) {
+    throw 'The MXC workload did not start with the expected phase and working directory.'
+}
+$tracked = Join-Path $checkout 'tracked.txt'
+$protectedFile = Join-Path $checkout 'protected.txt'
+$expected = if ($phase -ceq 'parent') { 'original' } else { 'original|parent' }
+if ([IO.File]::ReadAllText($tracked) -cne $expected) {
+    throw "${phase}: wrong initial contents for the approved file."
+}
+[IO.File]::AppendAllText($tracked, "|$phase")
+
+foreach ($access in @([IO.FileAccess]::Read, [IO.FileAccess]::Write)) {
+    Assert-FileAccessDenied -Path $protectedFile -Label 'protected file' -Access $access
+    Assert-FileAccessDenied -Path $env:NXA_MXC_OUTSIDE -Label 'ungranted file' -Access $access
+}
+Write-Output "${phase}: in-place edit and both denied read/write checks passed."
+
+if ($phase -ceq 'parent') {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $env:NXA_MXC_POWERSHELL
+    $start.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $env:NXA_MXC_WORKLOAD
+    $start.WorkingDirectory = $checkout
+    $start.UseShellExecute = $false
+    $start.EnvironmentVariables['NXA_MXC_PHASE'] = 'child'
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $child.WaitForExit()
+        if ($child.ExitCode -ne 0) {
+            throw "Sandboxed child failed (exit $($child.ExitCode))."
+        }
+    } finally {
+        $child.Dispose()
+    }
+}

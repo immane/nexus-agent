@@ -438,9 +438,8 @@ with its native `processcontainer` backend next, without adding it to the
 workspace yet. This is the SDK used by [Codex's MXC adapter](https://github.com/openai/codex/tree/main/codex-rs/mxc-sandbox),
 not a dependency on Codex or a WSL backend. Microsoft's
 [OS support table](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md)
-lists `26200.9278` for Windows 11 25H2 process isolation; the recorded
-`26200` alone lacks the update revision. Read it in a normal PowerShell
-session without installing or changing anything:
+lists `26200.9278` for Windows 11 25H2 process isolation. Read the full build
+(including the update revision) in a normal PowerShell session:
 
 ```powershell
 $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -455,19 +454,79 @@ Microsoft documents required diagnostic events on supported routed builds
 and a source-build option without routing. Verify the chosen build's
 behavior before any distribution; a runtime request flag is not an opt-out.
 
-If those checks permit an isolated experiment, use a disposable ordinary
-NTFS checkout with its ACLs unchanged. Require an in-place edit, independent
-read/write denials for synthetic protected and out-of-scope files, and the
-same checks in a child process. Include existing hard-link and junction
-fixtures; path-based deny behavior is not proof of file-object protection.
-The Codex adapter explicitly documents that MXC hard-link names can carry
-independent policy; do not assume denying a path protects every name of the
-same file.
+If a trusted Microsoft MXC executor is already available on the Windows
+test host, run its [detection-only probe](https://github.com/microsoft/mxc/blob/main/src/tools/wxc/src/main.rs)
+from a non-elevated PowerShell session. Use its verified absolute path; do
+not install or download an executor as part of this check:
+
+```powershell
+$mxc = 'C:\path\to\verified\wxc-exec.exe'
+& $mxc --probe
+"MXC probe exit code: $LASTEXITCODE"
+```
+
+Record the full Windows build, executor version or SHA-256, and the probe's
+`tier`, warnings, and any `error`. Check `probes.baseContainerApiPresent` and
+`probes.baseContainerSupportsDenyPaths`; both are needed to proceed with the
+protected-read experiment. Also record
+`probes.baseContainerSupportsIngressHostLoopbackAllow` as a host capability,
+not proof that a particular loopback connection works. A zero exit code
+alone is not a pass: the no-request probe can return zero while reporting
+an unavailable backend in JSON. If there is no trusted executor yet, record
+the build only and mark capability detection blocked. A positive probe
+authorizes no product change and does not execute a workload.
+
+**MXC host detection result.** The operator reported Windows 11 25H2 build
+`26200.9711` and exit `0` for the no-request probe. It returned
+`tier: "base-container"`, `needsDaclAugmentation: false`, no warnings or
+error, and `true` for `baseContainerApiPresent`, `baseContainerSupportsDenyPaths`,
+`baseContainerSupportsEnumeratePaths`, and
+`baseContainerSupportsIngressHostLoopbackAllow`. These are capability
+advertisements, not evidence that an nxa policy was accepted or enforced.
+
+**MXC offline NTFS check.** From the repository root in non-elevated 64-bit
+Windows PowerShell, point the test at the standalone Windows x64
+`wxc-exec.exe` from Microsoft's [MXC SDK v1.1.0 npm package](https://www.npmjs.com/package/@microsoft/mxc-sdk/v/1.1.0).
+The script checks the binary's pinned SHA-256. It first creates a disposable
+project on local NTFS and asks MXC to probe the exact request. The following
+does not start a sandbox command:
+
+```powershell
+$test = '.\crates\nxa-windows\tests\fixtures\mxc-offline-ntfs.ps1'
+$mxc = 'C:\path\to\verified\wxc-exec.exe'
+& $test -MxcExecutor $mxc
+```
+
+After `PROBE ONLY`, run `& $test -MxcExecutor $mxc -Run` to opt into the
+fixed workload. Microsoft's release executable may send required lifecycle
+diagnostics from the host during execution, even though the workload is
+configured offline. Run it only if that is acceptable on the test host.
+If local execution policy blocks the script, report the block without
+weakening policy.
+
+The runtime check passes only if the parent and child both edit the same file
+in place, both fail to open the explicitly denied file inside the project and
+the ungranted file outside it for read and write, and the host verifies
+expected contents, unchanged ACLs, and successful cleanup. The project is
+synthetic, uses ordinary inherited ACLs, and contains no real checkout data.
+An offline policy is requested, but this check does not attempt network
+connections or test hard-link and junction behavior. Record the probe JSON,
+the parent and child results, and the terminal `PASS` or failure message.
+
+Use separate hard-link and junction fixtures before selecting a backend.
+The Codex adapter documents independent path policy for MXC hard-link
+names; denying one path is not evidence that every name of the file is
+protected.
+
 Verify online and offline settings separately against the intended local
-network behavior. If the host or backend cannot enforce either setting,
-record the blocker instead of substituting weaker policy. A dedicated
-sandbox identity with administrator-approved provisioning is a separate
-option to review, not an automatic fallback.
+network behavior. Exercise each request with `--probe` before running
+its fixed workload. The [MXC network contract](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md)
+couples direct private-network access with private inbound permission; do
+not silently grant inbound access to make a LAN client test work. If the
+host or backend cannot enforce the intended policy, record the blocker
+instead of substituting weaker policy. A dedicated sandbox identity with
+administrator-approved provisioning is a separate option to review, not
+an automatic fallback.
 
 ### B. Implement NTFS tools and shared path identity
 
