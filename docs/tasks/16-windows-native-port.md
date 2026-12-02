@@ -536,6 +536,7 @@ requested mode. `PROBE ONLY` never counts as enforcement evidence.
 | --- | --- |
 | `Ntfs` | In-place scoped edits and protected reads and writes with inherited ACLs. |
 | `HardLink`, `Junction` | Independent parent and child denial through aliases to synthetic protected fixtures. The Codex adapter documents independent path policy for MXC hard-link names; unexpected access is a failure, not an accepted exception. |
+| `HardLinkWrite` | Parent and child must be denied writable handles to an ungranted file outside the workspace, both directly and through a synthetic hard link. No sentinel bytes are written. |
 | `FailedAdmission` | The known unsupported `leastPrivilege: true` request is rejected without creating a marker; the corresponding valid sandbox request can create it. |
 | `ProcessIo`, `TimedOutTree` | One byte and EOF on stdin, separate stdout/stderr and their EOFs; a separate native timeout case verifies the parent and child have exited and released the fixture lock. |
 | `LoopbackTcp4`, `LoopbackTcp6`, `LoopbackUdp4` | Temporary host listeners bound only to `127.0.0.1` or `::1`. Online parent/child controls bracket the offline case; the host checks UDP delivery rather than trusting `Send`. |
@@ -586,6 +587,27 @@ does not enforce that file-object boundary. Adding the fixture's known alias
 to the deny list, or scanning aliases only at launch, cannot establish
 protection for a changing checkout. Do not wire this policy into `host_exec`
 without an enforceable alternative and a new review.
+
+The [existing Unix command boundary](../design/06-security.md#host_exec-v1-boundary)
+documents known-path credential protection and does not guarantee protection
+for hard-link aliases. This limitation does not answer whether an in-scope
+alias lets commands obtain write access to an unapproved file outside the
+project. The original `HardLink` run failed at a read and did not establish
+write behavior. `HardLinkWrite` tests the write boundary separately; it does
+not change the existing result or the accepted policy.
+
+```powershell
+& $suite -MxcExecutor $mxc -Cases HardLinkWrite -Run
+```
+
+The host creates both names in a disposable NTFS fixture and confirms it
+can open the alias for writing. The target is outside the granted workspace
+and is not explicitly denied by name. Both sandbox processes report whether
+they can open each name for writing, without truncating or writing the
+sentinel. A granted handle or a missing denial is a failure; the host also
+checks the authorized edit, unchanged sentinel contents and ACLs, and
+cleanup. This is a data-write access check, not a rename, delete, or
+replacement test. The new check is pending native Windows validation.
 
 For the I/O failure, rerun only `ProcessIo` in the same PowerShell session:
 

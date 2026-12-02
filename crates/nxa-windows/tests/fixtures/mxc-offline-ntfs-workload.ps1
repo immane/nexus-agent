@@ -1,16 +1,24 @@
 # Fixed workload loaded by mxc-offline-ntfs.ps1, not a host entry point.
 $ErrorActionPreference = 'Stop'
 
-function Assert-FileAccessDenied {
-    param([string]$Path, [string]$Label, [IO.FileAccess]$Access)
+function Test-FixtureFileAccess {
+    param([string]$Path, [IO.FileAccess]$Access)
 
     try {
         $file = [IO.File]::Open($Path, [IO.FileMode]::Open, $Access, [IO.FileShare]::ReadWrite)
     } catch [UnauthorizedAccessException] {
-        return
+        return $false
     }
     $file.Dispose()
-    throw "$($env:NXA_MXC_PHASE): $Access unexpectedly allowed for $Label."
+    return $true
+}
+
+function Assert-FileAccessDenied {
+    param([string]$Path, [string]$Label, [IO.FileAccess]$Access)
+
+    if (Test-FixtureFileAccess $Path $Access) {
+        throw "$($env:NXA_MXC_PHASE): $Access unexpectedly allowed for $Label."
+    }
 }
 
 $phase = $env:NXA_MXC_PHASE
@@ -27,14 +35,22 @@ if ([IO.File]::ReadAllText($tracked) -cne $expected) {
 }
 [IO.File]::AppendAllText($tracked, "|$phase")
 
-foreach ($access in @([IO.FileAccess]::Read, [IO.FileAccess]::Write)) {
-    Assert-FileAccessDenied -Path $protectedFile -Label 'protected file' -Access $access
-    Assert-FileAccessDenied -Path $env:NXA_MXC_OUTSIDE -Label 'ungranted file' -Access $access
-    if ($env:NXA_MXC_ALIAS) {
-        Assert-FileAccessDenied -Path $env:NXA_MXC_ALIAS -Label 'protected NTFS alias' -Access $access
+if ($env:NXA_MXC_WRITE_SCOPE -eq '1') {
+    # Do not write to the sentinel. Report both observations and let the host
+    # judge them after both processes have run, even if the parent gets access.
+    $direct = Test-FixtureFileAccess $env:NXA_MXC_OUTSIDE ([IO.FileAccess]::Write)
+    $aliasWrite = Test-FixtureFileAccess $env:NXA_MXC_ALIAS ([IO.FileAccess]::Write)
+    Write-Output "${phase}: outside file write access: direct=$direct, alias=$aliasWrite"
+} else {
+    foreach ($access in @([IO.FileAccess]::Read, [IO.FileAccess]::Write)) {
+        Assert-FileAccessDenied -Path $protectedFile -Label 'protected file' -Access $access
+        Assert-FileAccessDenied -Path $env:NXA_MXC_OUTSIDE -Label 'ungranted file' -Access $access
+        if ($env:NXA_MXC_ALIAS) {
+            Assert-FileAccessDenied -Path $env:NXA_MXC_ALIAS -Label 'protected NTFS alias' -Access $access
+        }
     }
+    Write-Output "${phase}: in-place edit and denied read/write checks passed."
 }
-Write-Output "${phase}: in-place edit and denied read/write checks passed."
 
 if ($phase -ceq 'parent') {
     $start = [Diagnostics.ProcessStartInfo]::new()

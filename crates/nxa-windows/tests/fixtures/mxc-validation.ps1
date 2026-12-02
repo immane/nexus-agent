@@ -3,9 +3,9 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$MxcExecutor,
-    [ValidateSet('Ntfs', 'HardLink', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
+    [ValidateSet('Ntfs', 'HardLink', 'HardLinkWrite', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
         'LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4', 'PublicTcp', 'LanTcp', 'Dns')]
-    [string[]]$Cases = @('Ntfs', 'HardLink', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
+    [string[]]$Cases = @('Ntfs', 'HardLink', 'HardLinkWrite', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
         'LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4', 'PublicTcp', 'LanTcp', 'Dns'),
     [string]$PublicEndpoint,
     [string]$LanEndpoint,
@@ -29,7 +29,7 @@ if ($Run) {
 function Invoke-MxcValidationCase {
     param([string]$Case)
 
-    if ($Case -in @('Ntfs', 'HardLink', 'Junction')) {
+    if ($Case -in @('Ntfs', 'HardLink', 'HardLinkWrite', 'Junction')) {
         $alias = if ($Case -eq 'Ntfs') { 'None' } else { $Case }
         & $ntfs -MxcExecutor $testHost.Executor -AliasCase $alias -Run:$Run
         return

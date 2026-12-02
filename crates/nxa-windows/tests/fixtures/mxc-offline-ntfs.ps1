@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$MxcExecutor,
-    [ValidateSet('None', 'HardLink', 'Junction')]
+    [ValidateSet('None', 'HardLink', 'HardLinkWrite', 'Junction')]
     [string]$AliasCase = 'None',
     [switch]$Run
 )
@@ -33,10 +33,19 @@ try {
     $aclPaths = @($root, $checkout, $private, $tracked, $protectedFile, $outsideFile)
     $aliasPath = $null
     $aliasContents = $null
+    $writeScopeCheck = $AliasCase -eq 'HardLinkWrite'
     if ($AliasCase -eq 'HardLink') {
         $aliasPath = Join-Path $checkout 'protected-link.txt'
         [void](New-Item -ItemType HardLink -Path $aliasPath -Value $protectedFile)
         $aliasContents = 'synthetic protected file'
+    } elseif ($writeScopeCheck) {
+        $aliasPath = Join-Path $checkout 'outside-link.txt'
+        [void](New-Item -ItemType HardLink -Path $aliasPath -Value $outsideFile)
+        $aliasContents = 'synthetic outside file'
+        # Positive control: this same non-mutating write open works outside MXC.
+        $control = [IO.File]::Open($aliasPath, 'Open', 'Write', 'ReadWrite')
+        $control.Dispose()
+        $extraEnv += 'NXA_MXC_WRITE_SCOPE=1'
     } elseif ($AliasCase -eq 'Junction') {
         $target = Join-Path $root 'protected-dir'
         [void][IO.Directory]::CreateDirectory($target)
@@ -85,6 +94,14 @@ try {
     foreach ($path in $aclBefore.Keys) {
         if ((Get-Acl -LiteralPath $path).Sddl -cne $aclBefore[$path]) {
             throw 'The offline NTFS fixture security descriptor changed.'
+        }
+    }
+    if ($Run -and $writeScopeCheck) {
+        $lines = $reply.Stdout -split '\r?\n'
+        foreach ($phase in @('parent', 'child')) {
+            if ($lines -cnotcontains "${phase}: outside file write access: direct=False, alias=False") {
+                throw "Project-external file write denial was not confirmed for ${phase}; see the direct and alias results."
+            }
         }
     }
     $completed = $true
