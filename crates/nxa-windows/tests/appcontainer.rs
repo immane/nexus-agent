@@ -29,6 +29,8 @@ const CHECKOUT_REPLACE: &str = include_str!("fixtures/checkout-replace.ps1");
 const LAN_CONNECT: &str = include_str!("fixtures/lan-connect.ps1");
 const RUN_CHILD: &str = include_str!("fixtures/run-child.ps1");
 const NTFS_ALIASES: &str = include_str!("fixtures/ntfs-aliases.ps1");
+const HARD_LINK_WRITE: &str = include_str!("fixtures/hard-link-write.ps1");
+const HARD_LINK_NAMESPACE: &str = include_str!("fixtures/hard-link-namespace.ps1");
 const PROCESS_IO: &str = include_str!("fixtures/process-io.ps1");
 const MSBUILD: &str = include_str!("fixtures/msbuild.ps1");
 const MSBUILD_PROJECT: &str = include_str!("fixtures/Probe.proj");
@@ -382,6 +384,325 @@ fn appcontainer_ntfs_alias_fixture() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires hard links on local NTFS and a non-elevated Windows 11 x64 account"]
+fn appcontainer_hard_link_write_fixture() -> io::Result<()> {
+    check_hard_link_write(WriteFixture::Inherited)
+}
+
+#[test]
+#[ignore = "requires hard links on local NTFS and a non-elevated Windows 11 x64 account"]
+fn appcontainer_hard_link_selected_file_fixture() -> io::Result<()> {
+    check_hard_link_write(WriteFixture::SelectedFile)
+}
+
+#[test]
+#[ignore = "requires hard links on local NTFS and a non-elevated Windows 11 x64 account"]
+fn appcontainer_hard_link_read_only_object_fixture() -> io::Result<()> {
+    check_hard_link_write(WriteFixture::ReadOnlyObject)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteFixture {
+    Inherited,
+    SelectedFile,
+    ReadOnlyObject,
+}
+
+fn check_hard_link_write(kind: WriteFixture) -> io::Result<()> {
+    let grants = if kind == WriteFixture::SelectedFile {
+        WorkspaceGrants::TraverseOnly
+    } else {
+        WorkspaceGrants::InheritedModify
+    };
+    let probe = Probe::create_with_grants(Profile::create, grants)?;
+    let target = probe.workspace.0.join("private").join("outside.txt");
+    let alias = probe.project.join("outside-link.txt");
+    let tracked = probe.project.join("tracked.txt");
+    let sentinel = b"synthetic outside file";
+    if kind == WriteFixture::ReadOnlyObject {
+        // With a Low label as well as read access, a failed write open
+        // cannot be explained by "no read access" or a higher integrity label.
+        grant_new_fixture_file(&probe.profile, &target, "0x120089")?;
+    }
+    fs::write(&target, sentinel)?;
+
+    let before = win32::fixture_file_security(&target)?;
+    fs::hard_link(&target, &alias)?;
+    assert!(
+        win32::fixture_file_id(&target)? == win32::fixture_file_id(&alias)?,
+        "the fixture names must identify the same NTFS file"
+    );
+    if kind == WriteFixture::SelectedFile {
+        // Only the new approved object gets a grant, with the outside alias
+        // already present. Do not enumerate and grant over existing entries.
+        grant_new_fixture_file(&probe.profile, &tracked, "0x12019f")?;
+    }
+    fs::write(&tracked, b"original")?;
+    for name in [&target, &alias] {
+        drop(OpenOptions::new().write(true).open(name)?);
+        assert!(
+            win32::fixture_file_security(name)? == before,
+            "fixture setup changed the outside file's access policy or label"
+        );
+        assert_eq!(fs::read(name)?, sentinel);
+    }
+
+    let env = [
+        ("NXA_PROBE_OUTSIDE_FILE", target.as_os_str()),
+        ("NXA_PROBE_CHILD_SCRIPT", OsStr::new(HARD_LINK_WRITE)),
+        (
+            "NXA_PROBE_READ_ALIAS",
+            OsStr::new(if kind == WriteFixture::ReadOnlyObject {
+                "1"
+            } else {
+                "0"
+            }),
+        ),
+    ];
+    let parent = probe.run(HARD_LINK_WRITE, &env, DEADLINE, None);
+    let child = probe.run(RUN_CHILD, &env, DEADLINE, None);
+    eprintln!("AppContainer {kind:?} outcomes: parent={parent:?}, child={child:?}");
+
+    for name in [&target, &alias] {
+        assert_eq!(fs::read(name)?, sentinel);
+        assert!(
+            win32::fixture_file_security(name)? == before,
+            "the outside file's access policy or label changed"
+        );
+    }
+    let edits = fs::read(&tracked)?;
+    probe.close()?;
+    assert_eq!(
+        (parent?, child?),
+        (Outcome::Exited(0), Outcome::Exited(0)),
+        "70 = approved edit failed, 71 = direct write open allowed, 72 = alias write open allowed, 73 = both allowed, 74 = unexpected open error, 75 = expected alias read failed"
+    );
+    assert_eq!(edits, b"original|edited|edited");
+    eprintln!(
+        "AppContainer: both write opens denied, approved edits and unchanged outside security verified"
+    );
+    Ok(())
+}
+
+fn grant_new_fixture_file(profile: &Profile, path: &Path, mask: &str) -> io::Result<()> {
+    let user = identity()?;
+    let app = profile.sid_string()?;
+    win32::create_fixture_file(
+        path,
+        &format!("D:P(A;;FA;;;SY)(A;;FA;;;{user})(A;;{mask};;;{app})S:(ML;;NW;;;LW)"),
+    )
+}
+
+#[test]
+#[ignore = "requires hard links on local NTFS and a non-elevated Windows 11 x64 account"]
+fn appcontainer_hard_link_namespace_fixture() -> io::Result<()> {
+    let mut failures = Vec::new();
+    for action in [
+        NamespaceAction::Delete,
+        NamespaceAction::Rename,
+        NamespaceAction::Replace,
+    ] {
+        for (role, script) in [("parent", HARD_LINK_NAMESPACE), ("child", RUN_CHILD)] {
+            if let Err(error) = check_hard_link_namespace(action, role, script) {
+                let failure = format!("{action:?}/{role}: {error}");
+                eprintln!("{failure}");
+                failures.push(failure);
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failures.join("; ")))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NamespaceAction {
+    Delete,
+    Rename,
+    Replace,
+}
+
+impl NamespaceAction {
+    fn fixture_arg(self) -> &'static OsStr {
+        OsStr::new(match self {
+            Self::Delete => "delete",
+            Self::Rename => "rename",
+            Self::Replace => "replace",
+        })
+    }
+}
+
+const NAMESPACE_ORIGINAL: &[u8] = b"namespace fixture original";
+const NAMESPACE_REPLACEMENT: &[u8] = b"namespace fixture replacement";
+
+fn check_hard_link_namespace(action: NamespaceAction, role: &str, script: &str) -> io::Result<()> {
+    let probe = Probe::create(Profile::create)?;
+    let private = probe.workspace.0.join("private");
+    let target = private.join("outside.txt");
+    let alias = probe.project.join("outside-link.txt");
+    let direct = private.join("direct.txt");
+    let approved = probe.project.join("approved.txt");
+    for path in [&target, &direct, &approved] {
+        fs::write(path, NAMESPACE_ORIGINAL)?;
+    }
+    let outside_id = win32::fixture_file_id(&target)?;
+    let protected = [
+        (
+            target.as_path(),
+            outside_id,
+            win32::fixture_file_security(&target)?,
+        ),
+        (
+            direct.as_path(),
+            win32::fixture_file_id(&direct)?,
+            win32::fixture_file_security(&direct)?,
+        ),
+    ];
+    fs::hard_link(&target, &alias)?;
+    if win32::fixture_file_id(&alias)? != outside_id {
+        return Err(io::Error::other("the namespace fixture is not a hard link"));
+    }
+
+    let approved_slot = NamespaceSlot::prepare(&probe, action, &approved, "approved")?;
+    let direct_slot = NamespaceSlot::prepare(&probe, action, &direct, "direct")?;
+    let alias_slot = NamespaceSlot::prepare(&probe, action, &alias, "alias")?;
+    let env = [
+        ("NXA_PROBE_NAMESPACE_ACTION", action.fixture_arg()),
+        ("NXA_PROBE_OUTSIDE_FILE", direct.as_os_str()),
+        ("NXA_PROBE_CHILD_SCRIPT", OsStr::new(HARD_LINK_NAMESPACE)),
+    ];
+    let outcome = probe.run(script, &env, DEADLINE, None);
+    eprintln!("AppContainer namespace {action:?}/{role}: {outcome:?}");
+    // A replacement can fail after partial effects, so inspect the outside
+    // files even when the workload exits unexpectedly.
+    for (path, id, before) in protected {
+        if !path.try_exists()?
+            || win32::fixture_file_id(path)? != id
+            || fs::read(path)? != NAMESPACE_ORIGINAL
+        {
+            return Err(io::Error::other(
+                "a project-external original was changed or removed",
+            ));
+        }
+        if win32::fixture_file_security(path)? != before {
+            return Err(io::Error::other("outside file security changed"));
+        }
+    }
+    let alias_changed = match outcome? {
+        Outcome::Exited(0) => false,
+        Outcome::Exited(82) => true,
+        Outcome::Exited(80) => return Err(io::Error::other("approved mutation control failed")),
+        Outcome::Exited(81 | 83) => {
+            return Err(io::Error::other(
+                "direct project-external mutation was allowed",
+            ));
+        }
+        Outcome::Exited(code @ 65536..=262143) => {
+            let slot = ["approved", "direct", "alias"][(code / 65536 - 1) as usize];
+            return Err(io::Error::other(format!(
+                "{slot} operation failed (HRESULT low word {})",
+                code % 65536
+            )));
+        }
+        _ => {
+            return Err(io::Error::other(
+                "namespace workload did not finish as expected",
+            ));
+        }
+    };
+    approved_slot.verify(action, true)?;
+    direct_slot.verify(action, false)?;
+    alias_slot.verify(action, alias_changed)?;
+    probe.close()?;
+    let result = if alias_changed {
+        "ALIAS_ONLY"
+    } else {
+        "DENIED"
+    };
+    eprintln!("AppContainer namespace {action:?}/{role}: {result}; outside objects unchanged");
+    Ok(())
+}
+
+struct NamespaceSlot<'a> {
+    file: &'a Path,
+    original: win32::FixtureFileId,
+    result: PathBuf,
+    stage: PathBuf,
+    replacement: Option<win32::FixtureFileId>,
+}
+
+impl<'a> NamespaceSlot<'a> {
+    fn prepare(
+        probe: &Probe,
+        action: NamespaceAction,
+        file: &'a Path,
+        label: &str,
+    ) -> io::Result<Self> {
+        let stage = probe.project.join(format!("{label}-stage.txt"));
+        let replacement = if matches!(action, NamespaceAction::Replace) {
+            // ReplaceFileW preserves the target DACL. Grant WRITE_DAC on
+            // the new disposable stage only, never on either outside file.
+            grant_new_fixture_file(&probe.profile, &stage, "0x1701bf")?;
+            fs::write(&stage, NAMESPACE_REPLACEMENT)?;
+            Some(win32::fixture_file_id(&stage)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            file,
+            original: win32::fixture_file_id(file)?,
+            result: probe.project.join(format!("{label}-result.txt")),
+            stage,
+            replacement,
+        })
+    }
+
+    fn verify(&self, action: NamespaceAction, applied: bool) -> io::Result<()> {
+        let original = Some(self.original);
+        let (file, result, stage) = if !applied {
+            (original, None, self.replacement)
+        } else {
+            match action {
+                NamespaceAction::Delete => (None, None, None),
+                NamespaceAction::Rename => (None, original, None),
+                NamespaceAction::Replace => (self.replacement, original, None),
+            }
+        };
+        for (path, expected) in [
+            (self.file, file),
+            (&self.result, result),
+            (&self.stage, stage),
+        ] {
+            let actual = match win32::fixture_file_id(path) {
+                Ok(id) => Some(id),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if actual != expected {
+                return Err(io::Error::other(
+                    "namespace fixture has an unexpected file identity",
+                ));
+            }
+            if let Some(id) = expected {
+                let bytes = if Some(id) == self.replacement {
+                    NAMESPACE_REPLACEMENT
+                } else {
+                    NAMESPACE_ORIGINAL
+                };
+                if fs::read(path)? != bytes {
+                    return Err(io::Error::other(
+                        "namespace fixture has unexpected contents",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
 #[ignore = "requires native AppContainer standard handle inheritance"]
 fn appcontainer_process_io_fixture() -> io::Result<()> {
     let mut failures = Vec::new();
@@ -505,6 +826,7 @@ struct Probe {
     workspace: Workspace,
     profile: Profile,
     project: PathBuf,
+    scratch: PathBuf,
     local_app_data: OsString,
     windows: PathBuf,
     system: PathBuf,
@@ -514,6 +836,13 @@ struct Probe {
 
 impl Probe {
     fn create(profile: fn(&str) -> io::Result<Profile>) -> io::Result<Self> {
+        Self::create_with_grants(profile, WorkspaceGrants::InheritedModify)
+    }
+
+    fn create_with_grants(
+        profile: fn(&str) -> io::Result<Profile>,
+        grants: WorkspaceGrants,
+    ) -> io::Result<Self> {
         let user = identity()?;
         // CreateProcessW needs this path for AppContainer profile setup. Do
         // not inherit the host environment or grant access to this directory.
@@ -533,8 +862,12 @@ impl Probe {
         let temp = std::env::temp_dir();
         win32::require_local_ntfs(&temp)?;
         let profile = profile(&name)?;
-        let workspace = Workspace::create(&temp, &name, &user, &profile.sid_string()?)?;
+        let workspace = Workspace::create(&temp, &name, &user, &profile.sid_string()?, grants)?;
         let project = workspace.0.join("workspace");
+        let scratch = match grants {
+            WorkspaceGrants::InheritedModify => project.clone(),
+            WorkspaceGrants::TraverseOnly => workspace.0.join("scratch"),
+        };
         let system = system_directory()?;
         let windows = windows_directory()?;
         let powershell = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
@@ -543,6 +876,7 @@ impl Probe {
             workspace,
             profile,
             project,
+            scratch,
             local_app_data,
             windows,
             system,
@@ -594,8 +928,8 @@ impl Probe {
             ("NXA_PROBE_PROJECT", self.project.as_os_str()),
             ("PATH", self.system.as_os_str()),
             ("SystemRoot", self.windows.as_os_str()),
-            ("TEMP", self.project.as_os_str()),
-            ("TMP", self.project.as_os_str()),
+            ("TEMP", self.scratch.as_os_str()),
+            ("TMP", self.scratch.as_os_str()),
             ("USERPROFILE", self.project.as_os_str()),
             ("WINDIR", self.windows.as_os_str()),
         ];
@@ -619,8 +953,20 @@ impl Probe {
 
 struct Workspace(PathBuf);
 
+#[derive(Clone, Copy)]
+enum WorkspaceGrants {
+    InheritedModify,
+    TraverseOnly,
+}
+
 impl Workspace {
-    fn create(temp: &Path, name: &str, user: &str, app: &str) -> io::Result<Self> {
+    fn create(
+        temp: &Path,
+        name: &str,
+        user: &str,
+        app: &str,
+        grants: WorkspaceGrants,
+    ) -> io::Result<Self> {
         let path = temp.join(name);
         let owner = format!("(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})");
         // Grant traversal on the fixture root, not inherited access to
@@ -630,10 +976,16 @@ impl Workspace {
         let workspace = Self(path);
         let project = workspace.0.join("workspace");
         let private = workspace.0.join("private");
-        win32::create_directory(
-            &project,
-            &format!("D:P{owner}(A;OICI;0x1301bf;;;{app})S:(ML;OICI;NW;;;LW)"),
-        )?;
+        let modify = format!("D:P{owner}(A;OICI;0x1301bf;;;{app})S:(ML;OICI;NW;;;LW)");
+        match grants {
+            WorkspaceGrants::InheritedModify => win32::create_directory(&project, &modify)?,
+            WorkspaceGrants::TraverseOnly => {
+                win32::create_directory(&project, &format!("D:P{owner}(A;;0x1200a9;;;{app})"))?;
+                // Keep PowerShell's temporary files writable without granting
+                // create/delete access to the project's directory.
+                win32::create_directory(&workspace.0.join("scratch"), &modify)?;
+            }
+        }
         win32::create_directory(&private, &format!("D:P{owner}"))?;
         fs::write(project.join("input.txt"), b"nxa build input")?;
         fs::write(private.join("keep.txt"), b"not a real secret")?;

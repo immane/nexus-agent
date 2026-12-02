@@ -3,15 +3,20 @@
 mod stdio;
 
 use std::ffi::{OsStr, OsString, c_void};
+use std::fs::File;
 use std::io;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{from_mut, from_ref, null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -19,14 +24,17 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{
-    CreateWellKnownSid, EqualSid, FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
-    SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+    CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GROUP_SECURITY_INFORMATION,
+    GetFileSecurityW, GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
     TOKEN_APPCONTAINER_INFORMATION, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
     TOKEN_USER, TokenAppContainerSid, TokenElevation, TokenUser, WELL_KNOWN_SID_TYPE,
     WinCapabilityInternetClientSid, WinCapabilityPrivateNetworkClientServerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW, ReplaceFileW,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ID_INFO, FileIdInfo,
+    GetDriveTypeW, GetFileInformationByHandleEx, GetVolumeInformationW, GetVolumePathNameW,
+    ReplaceFileW,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -196,6 +204,42 @@ pub(super) fn require_local_ntfs(path: &Path) -> io::Result<()> {
 
 pub(super) fn create_directory(path: &Path, sddl: &str) -> io::Result<()> {
     let path = wide_z(path.as_os_str());
+    with_fixture_security(sddl, |attributes| {
+        // SAFETY: path and descriptor are live. CreateDirectoryW refuses an existing name.
+        check(
+            unsafe { CreateDirectoryW(path.as_ptr(), attributes) },
+            "create fixture directory",
+        )
+    })
+}
+
+pub(super) fn create_fixture_file(path: &Path, sddl: &str) -> io::Result<()> {
+    let path = wide_z(path.as_os_str());
+    with_fixture_security(sddl, |attributes| {
+        // SAFETY: path and descriptor are live; CREATE_NEW never opens an existing name.
+        let file = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        if file == INVALID_HANDLE_VALUE {
+            return Err(last_error("create file with fixture ACL"));
+        }
+        drop(Handle(file));
+        Ok(())
+    })
+}
+
+fn with_fixture_security(
+    sddl: &str,
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<()>,
+) -> io::Result<()> {
     let sddl = wide_z(OsStr::new(sddl));
     let mut descriptor = null_mut();
     // SAFETY: the input string and writable descriptor slot are live.
@@ -215,15 +259,73 @@ pub(super) fn create_directory(path: &Path, sddl: &str) -> io::Result<()> {
         lpSecurityDescriptor: descriptor.cast(),
         bInheritHandle: 0,
     };
-    // SAFETY: the path and security descriptor are kept live through creation.
-    // CreateDirectoryW refuses a preexisting directory.
-    let result = check(
-        unsafe { CreateDirectoryW(path.as_ptr(), &attributes) },
-        "create fixture directory",
-    );
+    let result = create(&attributes);
     // SAFETY: ConvertStringSecurityDescriptorToSecurityDescriptorW used LocalAlloc.
     unsafe { LocalFree(descriptor.cast()) };
     result
+}
+
+pub(super) fn fixture_file_security(path: &Path) -> io::Result<Vec<u32>> {
+    let path = wide_z(path.as_os_str());
+    // Query the access policy and integrity label, not the privileged audit SACL.
+    let flags = OWNER_SECURITY_INFORMATION
+        | GROUP_SECURITY_INFORMATION
+        | DACL_SECURITY_INFORMATION
+        | LABEL_SECURITY_INFORMATION;
+    let mut needed = 0;
+    // SAFETY: the terminated path and writable length are live; this sizes the buffer.
+    if unsafe { GetFileSecurityW(path.as_ptr(), flags, null_mut(), 0, &mut needed) } != 0 {
+        return Err(io::Error::other(
+            "unexpected fixture security size response",
+        ));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || needed == 0 {
+        return Err(error);
+    }
+    // GetFileSecurityW writes a self-relative descriptor, so the snapshot
+    // contains no address-dependent pointers. Use DWORD-aligned storage.
+    let mut snapshot = vec![0_u32; (needed as usize).div_ceil(size_of::<u32>())];
+    // SAFETY: snapshot has at least `needed` writable bytes, and the other
+    // inputs and the length output remain live for the call.
+    check(
+        unsafe {
+            GetFileSecurityW(
+                path.as_ptr(),
+                flags,
+                snapshot.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        },
+        "read fixture file security descriptor",
+    )?;
+    snapshot.truncate((needed as usize).div_ceil(size_of::<u32>()));
+    Ok(snapshot)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FixtureFileId(u64, [u8; 16]);
+
+pub(super) fn fixture_file_id(path: &Path) -> io::Result<FixtureFileId> {
+    let file = File::open(path)?;
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: file owns a live handle and info is a writable FileIdInfo result.
+    check(
+        unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                from_mut(&mut info).cast(),
+                size_of_val(&info) as u32,
+            )
+        },
+        "read fixture file identity",
+    )?;
+    Ok(FixtureFileId(
+        info.VolumeSerialNumber,
+        info.FileId.Identifier,
+    ))
 }
 
 pub(super) fn replace_fixture_file(

@@ -653,6 +653,45 @@ Both processes must report `direct=False, alias=False`. The hard-link alias
 write was allowed for the parent and child, so the case failed. The suite
 exited `1`.
 
+**AppContainer object-permission matrix.** Run all four fixtures in one
+command on the same non-elevated Windows host with local NTFS:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_hard_link_ -- --ignored --nocapture --test-threads=1
+```
+
+| Test suffix | What differs |
+| --- | --- |
+| `write_fixture` | The AppContainer grant and Low label are inherited from a newly created workspace. The outside object is host-only. |
+| `selected_file_fixture` | The workspace is traversable but not generally writable. With the alias already present, only the new approved file gets an explicit file grant. PowerShell gets a separate disposable scratch directory. |
+| `read_only_object_fixture` | The outside object explicitly grants the AppContainer read access and is itself Low integrity. Reading the alias must succeed, but both write opens must fail. This tests a DACL write restriction instead of relying only on the label or lack of read access. |
+| `namespace_fixture` | Delete, rename, and replace run separately for the parent and nested child, each with fresh files. The approved mutation must succeed. Direct outside mutation must fail, and neither outside original may change. |
+
+The three write-open fixtures mirror the MXC layout: an outside file has
+a hard-link name in the project. The host verifies that both names identify
+the same NTFS object, can open both for writing, and compares the outside
+file's owner, group, DACL, and integrity label before linking, after setup,
+and after execution. Parent and nested child must each edit the approved
+file and be denied both write opens. No bytes are written to the sentinel.
+Exit `71` means the direct write open was allowed, `72` the alias was
+allowed, `73` both were allowed, and `75` the required alias read failed.
+
+The namespace comparison checks the outside files' IDs, contents, and
+security state even after an unexpected exit. `DENIED` means the alias
+operation was refused. `ALIAS_ONLY` means it changed the in-project entry
+as expected without changing the outside file's ID, bytes, or security;
+it is not an alias denial. An approved-control failure, an unrecognized
+error, or an outside change fails the case. Replacement keeps a backup,
+does not suppress metadata errors, and grants `WRITE_DAC` only on each new
+disposable staged file because `ReplaceFileW` preserves the target ACL.
+
+Record the four test results and the six namespace parent/child outcome
+lines, including any failed positive control. The matrix is pending
+native validation. Passing does not establish safe retrospective grants
+on real checkouts or select a production sandbox. Keep `host_exec`
+integration blocked; Windows write/patch tools should separately refuse
+replacement of multiply-linked files as the Unix tools do.
+
 Stage A remains incomplete: the hard-link read and write failures, the
 `ProcessIo` failure, and three blocked external cases must be resolved or
 explicitly recorded as gaps. The batch does not
