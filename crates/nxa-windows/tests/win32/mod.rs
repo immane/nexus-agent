@@ -1,5 +1,7 @@
 //! Win32 bindings for a disposable test fixture only.
 
+mod stdio;
+
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::mem::{size_of, size_of_val};
@@ -20,8 +22,8 @@ use windows_sys::Win32::Security::{
     CreateWellKnownSid, EqualSid, FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
     SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
     TOKEN_APPCONTAINER_INFORMATION, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
-    TOKEN_USER, TokenAppContainerSid, TokenElevation, TokenUser,
-    WinCapabilityPrivateNetworkClientServerSid,
+    TOKEN_USER, TokenAppContainerSid, TokenElevation, TokenUser, WELL_KNOWN_SID_TYPE,
+    WinCapabilityInternetClientSid, WinCapabilityPrivateNetworkClientServerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW, ReplaceFileW,
@@ -38,16 +40,18 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    OpenProcessToken, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, ResumeThread, STARTUPINFOEXW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+pub(super) use stdio::{Capture, ChildStdio, ProbeOutput};
 
 pub(super) struct Profile {
     name: Vec<u16>,
     sid: PSID,
-    private_network: Option<CapabilitySid>,
+    network: Option<CapabilitySid>,
 }
 
 impl Profile {
@@ -56,13 +60,25 @@ impl Profile {
     }
 
     pub(super) fn with_private_network(name: &str) -> io::Result<Self> {
-        Self::create_with(name, Some(CapabilitySid::private_network()?))
+        Self::create_with(
+            name,
+            Some(CapabilitySid::new(
+                WinCapabilityPrivateNetworkClientServerSid,
+            )?),
+        )
     }
 
-    fn create_with(name: &str, private_network: Option<CapabilitySid>) -> io::Result<Self> {
+    pub(super) fn with_internet_client(name: &str) -> io::Result<Self> {
+        Self::create_with(
+            name,
+            Some(CapabilitySid::new(WinCapabilityInternetClientSid)?),
+        )
+    }
+
+    fn create_with(name: &str, network: Option<CapabilitySid>) -> io::Result<Self> {
         let name = wide_z(OsStr::new(name));
         let mut sid = null_mut();
-        let capability = private_network.as_ref().map(CapabilitySid::attributes);
+        let capability = network.as_ref().map(CapabilitySid::attributes);
         // SAFETY: Strings, the output slot, and the optional capability
         // entry and its SID are live for the call.
         let status = unsafe {
@@ -76,11 +92,7 @@ impl Profile {
             )
         };
         hresult(status, "create AppContainer profile")?;
-        let profile = Self {
-            name,
-            sid,
-            private_network,
-        };
+        let profile = Self { name, sid, network };
         if profile.sid.is_null() {
             return Err(io::Error::other(
                 "AppContainer profile did not return a SID",
@@ -114,20 +126,13 @@ const SID_WORDS: usize = (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32
 struct CapabilitySid([u32; SID_WORDS]);
 
 impl CapabilitySid {
-    fn private_network() -> io::Result<Self> {
+    fn new(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
         let mut sid = Self([0; SID_WORDS]);
         let mut bytes = size_of_val(&sid.0) as u32;
         // SAFETY: the array provides aligned writable storage for a SID.
         check(
-            unsafe {
-                CreateWellKnownSid(
-                    WinCapabilityPrivateNetworkClientServerSid,
-                    null_mut(),
-                    sid.0.as_mut_ptr().cast(),
-                    &mut bytes,
-                )
-            },
-            "create private network capability SID",
+            unsafe { CreateWellKnownSid(kind, null_mut(), sid.0.as_mut_ptr().cast(), &mut bytes) },
+            "create network capability SID",
         )?;
         Ok(sid)
     }
@@ -324,10 +329,10 @@ struct AttributeList {
 }
 
 impl AttributeList {
-    fn new() -> io::Result<Self> {
+    fn new(count: u32) -> io::Result<Self> {
         let mut bytes = 0;
         // SAFETY: the null list is the documented size query.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         if bytes == 0 {
             return Err(last_error("size process attribute list"));
         }
@@ -335,7 +340,7 @@ impl AttributeList {
         let ptr = storage.as_mut_ptr().cast();
         // SAFETY: opaque storage is aligned and sized per the API's query.
         check(
-            unsafe { InitializeProcThreadAttributeList(ptr, 2, 0, &mut bytes) },
+            unsafe { InitializeProcThreadAttributeList(ptr, count, 0, &mut bytes) },
             "initialize process attribute list",
         )?;
         Ok(Self {
@@ -379,14 +384,30 @@ pub(super) enum Outcome {
     TimedOut,
 }
 
+pub(super) struct RunOptions<'a> {
+    pub deadline: Duration,
+    pub ready: Option<&'a Path>,
+    pub expected_profile: Option<&'a Profile>,
+}
+
+impl RunOptions<'_> {
+    pub fn new(deadline: Duration) -> Self {
+        Self {
+            deadline,
+            ready: None,
+            expected_profile: None,
+        }
+    }
+}
+
 pub(super) fn run(
     profile: &Profile,
     path: &Path,
     cwd: &Path,
     script: &str,
     env: &[(&str, &OsStr)],
-    deadline: Duration,
-    ready: Option<&Path>,
+    options: RunOptions<'_>,
+    capture: Option<(&mut Capture, ChildStdio)>,
 ) -> io::Result<Outcome> {
     // SAFETY: null attributes and name create a private, unnamed job.
     let job = unsafe { CreateJobObjectW(null(), null()) };
@@ -409,10 +430,44 @@ pub(super) fn run(
         },
         "set sandbox job limits",
     )?;
-    let outcome = launch(profile, &job, path, cwd, script, env)
-        .and_then(|process| watch(&job, &process, Instant::now() + deadline, ready));
+    let (mut capture, child_stdio) = match capture {
+        Some((capture, child)) => (Some(capture), Some(child)),
+        None => (None, None),
+    };
+    let process = launch(
+        profile,
+        &job,
+        path,
+        cwd,
+        script,
+        env,
+        Admission {
+            child_stdio: child_stdio.as_ref(),
+            expected: options.expected_profile.unwrap_or(profile),
+        },
+    );
+    // Drop the parent's copies of the child handles, including on launch
+    // errors, so EOF is not held open by the probe itself.
+    drop(child_stdio);
+    let outcome = process.and_then(|process| {
+        watch(
+            &job,
+            &process,
+            Instant::now() + options.deadline,
+            options.ready,
+            capture.as_deref_mut(),
+        )
+    });
     stop(&job)?;
+    if let Some(capture) = capture {
+        capture.finish()?;
+    }
     outcome
+}
+
+struct Admission<'a> {
+    child_stdio: Option<&'a ChildStdio>,
+    expected: &'a Profile,
 }
 
 fn launch(
@@ -422,11 +477,9 @@ fn launch(
     cwd: &Path,
     script: &str,
     env: &[(&str, &OsStr)],
+    admission: Admission<'_>,
 ) -> io::Result<Handle> {
-    let mut capability = profile
-        .private_network
-        .as_ref()
-        .map(CapabilitySid::attributes);
+    let mut capability = profile.network.as_ref().map(CapabilitySid::attributes);
     let capability_count = u32::from(capability.is_some());
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid,
@@ -435,16 +488,26 @@ fn launch(
         ..SECURITY_CAPABILITIES::default()
     };
     let jobs = [job.0];
-    let mut attributes = AttributeList::new()?;
+    let stdio = admission.child_stdio.map(ChildStdio::handles);
+    let mut attributes = AttributeList::new(2 + u32::from(stdio.is_some()))?;
     // SAFETY: the values and their referenced SIDs outlive the attribute list.
     // Win32 only reads the capability SID. Both attributes apply at creation.
     unsafe {
         attributes.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
         attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        if let Some(handles) = &stdio {
+            attributes.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)?;
+        }
     }
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attributes.ptr;
+    if let Some([stdin, stdout, stderr]) = stdio {
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = stdin;
+        startup.StartupInfo.hStdOutput = stdout;
+        startup.StartupInfo.hStdError = stderr;
+    }
     let mut process = PROCESS_INFORMATION::default();
     let mut command = wide_z(&super::powershell_command_line(path, script));
     let exe = wide_z(path.as_os_str());
@@ -452,7 +515,8 @@ fn launch(
     let environment = environment(env);
     // SAFETY: paths are terminated; the command buffer is writable; the
     // environment is a double-NUL-terminated UTF-16 block. STARTUPINFOW is
-    // the first field of the live STARTUPINFOEXW. No handles are inherited.
+    // the first field of the live STARTUPINFOEXW. Only the explicit list of
+    // standard handles, if supplied, is inherited.
     check(
         unsafe {
             CreateProcessW(
@@ -460,7 +524,7 @@ fn launch(
                 command.as_mut_ptr(),
                 null(),
                 null(),
-                0,
+                i32::from(stdio.is_some()),
                 EXTENDED_STARTUPINFO_PRESENT
                     | CREATE_SUSPENDED
                     | CREATE_UNICODE_ENVIRONMENT
@@ -481,8 +545,9 @@ fn launch(
     // process without an AppContainer token, in which case it is not resumed.
     let sid =
         unsafe { (*actual.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
-    if sid.is_null() || unsafe { EqualSid(sid, profile.sid) } == 0 {
-        return Err(io::Error::other(
+    if sid.is_null() || unsafe { EqualSid(sid, admission.expected.sid) } == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
             "child token does not match the AppContainer profile",
         ));
     }
@@ -504,8 +569,12 @@ fn watch(
     process: &Handle,
     deadline: Instant,
     ready: Option<&Path>,
+    mut capture: Option<&mut Capture>,
 ) -> io::Result<Outcome> {
     loop {
+        if let Some(capture) = capture.as_deref_mut() {
+            capture.drain()?;
+        }
         // SAFETY: `process` is a live handle with wait access.
         match unsafe { WaitForSingleObject(process.0, 25) } {
             WAIT_OBJECT_0 => {

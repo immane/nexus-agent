@@ -171,7 +171,27 @@ the `cmd.exe` copy, passed.
 #### Additional Windows experiments
 
 Run these as independent tests from the same non-elevated Windows 11 x64
-account. Run each explicitly rather than using `--ignored` alone.
+account. The following runs the local checks in one pass and preserves
+each individual result. It does not run the network experiments:
+
+```powershell
+$cases = @(
+    'appcontainer_fixed_fixture',
+    'appcontainer_msbuild_fixture',
+    'appcontainer_checkout_replace_fixture',
+    'appcontainer_ntfs_alias_fixture',
+    'appcontainer_process_io_fixture',
+    'appcontainer_failed_admission_fixture'
+)
+$results = foreach ($case in $cases) {
+    .\nxa-windows-appcontainer-probe.exe --exact $case --ignored --nocapture | Out-Host
+    [pscustomobject]@{ Test = $case; ExitCode = $LASTEXITCODE }
+}
+$results | Format-Table -AutoSize
+```
+
+Each case must report **one test passed** and exit `0`. Run network
+experiments explicitly, not via `--ignored` alone.
 
 **LAN on/off comparison.** On a second device on a private LAN you control,
 start a TCP listener on one explicitly chosen RFC 1918 IPv4 address and
@@ -204,10 +224,10 @@ $env:NXA_PROBE_LAN_ENDPOINT = '192.168.1.20:41368'
 $LASTEXITCODE
 ```
 
-The unrestricted host must connect first, and a sandbox with
-`privateNetworkClientServer` must connect both before and after the attempt
-from a separate sandbox with no network grants. The offline attempt must
-return access denied or time out; a failed positive control or unexpected
+The unrestricted host must connect first. With `privateNetworkClientServer`,
+the sandboxed parent and child PowerShell must connect; with no grant,
+both must return access denied or time out. The positive parent and child
+controls bracket the denial checks. A failed positive control or unexpected
 socket error is not a pass. On the tested host, the
 [`privateNetworkClientServer` capability](https://learn.microsoft.com/en-us/windows/win32/api/appxpackaging/ne-appxpackaging-appx_capabilities)
 returned `AccessDenied` on a **Public** profile even when testing access to a
@@ -219,6 +239,25 @@ A same-host or public endpoint is not accepted. Do not publish the listener,
 change firewall rules, or add AppContainer loopback exemptions. Stop the
 listener after testing. This checks one private IPv4 TCP endpoint, not public
 egress, DNS, UDP, IPv6, or the production network policy.
+
+**Internet-client comparison.** With the Windows connection on a **Public**
+profile, use an already reachable public IPv4 listener you control. It should
+only accept and close TCP connections. A hostname, loopback, or private
+address is not accepted. Replace the placeholder with your endpoint:
+
+```powershell
+Get-NetConnectionProfile | Select-Object InterfaceAlias, NetworkCategory
+$env:NXA_PROBE_INTERNET_ENDPOINT = '<your-public-IPv4>:<port>'
+.\nxa-windows-appcontainer-probe.exe --exact appcontainer_internet_network_fixture --ignored --nocapture
+$LASTEXITCODE
+```
+
+The test uses `internetClient`, not an Internet server or LAN grant. It
+applies the same host/parent/child controls and tests one outbound TCP
+endpoint; it does not infer the connection's Windows profile from the
+endpoint. Record the actual profile. If there is no authorized reachable
+listener, report the check as blocked rather than substituting a third-party
+service or changing firewall rules.
 
 **MSBuild toolchain check.** This probe uses Windows' installed x64 .NET
 Framework `MSBuild.exe` and its C# compiler on an embedded, dependency-free
@@ -237,8 +276,8 @@ arbitrary checkouts, or all Visual Studio/MSBuild versions.
 
 **Checkout and replacement check.** This test creates a host-owned checkout
 fixture that inherits its parent directory's ACL rather than receiving an
-AppContainer grant. A sandboxed PowerShell must be denied direct read and
-write access to that file but allowed to edit a copy in its granted
+AppContainer grant. Both parent and child PowerShell must be denied direct
+read and write access to that file but allowed to edit a copy in the granted
 workspace. After sandbox cleanup, the host tests
 [`ReplaceFileW`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 on the disposable checkout: a held file handle that excludes delete sharing
@@ -258,12 +297,40 @@ product, and does not prove DACL preservation, handle-bound path validation,
 concurrent modification safety, or rollback for other `ReplaceFileW` errors.
 This additional probe is pending native Windows validation.
 
+**Junction and hard-link check.** `appcontainer_ntfs_alias_fixture` creates a
+junction and a hard link in the disposable workspace, pointing to a protected
+fixture. The host first confirms both aliases resolve to the fixture. Parent
+and child AppContainer processes must read an ordinary workspace file and
+receive access denied when reading or writing through either alias. This is a
+check of the tested OS's AppContainer and NTFS behavior, not a test of the
+future native file tools' path-validation implementation.
+
+**Standard I/O and cancellation.** `appcontainer_process_io_fixture` passes
+only the three explicit standard pipe handles to the child. It expects a
+single byte and EOF on stdin, drains 128 KiB plus a marker on each output
+pipe, and retains only 1 KiB per pipe. It repeats this while cancelling an
+active child and requires both job cleanup and output EOF. The fixed small
+input does not establish arbitrary-size stdin streaming or backpressure
+behavior for a production executor.
+
+**Failed admission.** `appcontainer_failed_admission_fixture` gives a
+suspended child a valid AppContainer token but requires a different test
+profile during admission. The child must not resume or create the marker;
+a subsequent launch with the correct profile must create it. This tests a
+real pre-resume identity mismatch without weakening or bypassing the sandbox.
+It does not inject every setup failure.
+
+Apart from the previously reported three probes, these experiments and the
+expanded nested network checks are pending validation on Windows. Record
+the results by exact name, including failed and blocked cases, and do not
+turn a failure into a pass by disabling isolation.
+
 With a native Rust toolchain already available, the equivalent source command
 from the repository root is below. Substitute any additional test name
 for `appcontainer_fixed_fixture` to run it from source.
 
 ```powershell
-cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_fixed_fixture -- --ignored --nocapture
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_fixed_fixture -- --exact --ignored --nocapture
 ```
 
 The results are only feasibility evidence. Passing does not cover general

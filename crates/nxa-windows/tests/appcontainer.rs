@@ -10,12 +10,16 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-use win32::{Outcome, Profile, identity, run, system_directory, windows_directory};
+use win32::{
+    Capture, Outcome, ProbeOutput, Profile, RunOptions, identity, run, system_directory,
+    windows_directory,
+};
 
 const CHECKS: &str = include_str!("fixtures/checks.ps1");
 const BUILD: &str = include_str!("fixtures/build.ps1");
@@ -23,6 +27,9 @@ const CMD_BUILD: &str = include_str!("fixtures/cmd-build.ps1");
 const WAIT_FOR_CANCEL: &str = include_str!("fixtures/wait-for-cancel.ps1");
 const CHECKOUT_REPLACE: &str = include_str!("fixtures/checkout-replace.ps1");
 const LAN_CONNECT: &str = include_str!("fixtures/lan-connect.ps1");
+const RUN_CHILD: &str = include_str!("fixtures/run-child.ps1");
+const NTFS_ALIASES: &str = include_str!("fixtures/ntfs-aliases.ps1");
+const PROCESS_IO: &str = include_str!("fixtures/process-io.ps1");
 const MSBUILD: &str = include_str!("fixtures/msbuild.ps1");
 const MSBUILD_PROJECT: &str = include_str!("fixtures/Probe.proj");
 const MSBUILD_SOURCE: &str = include_str!("fixtures/Probe.cs");
@@ -128,24 +135,58 @@ fn appcontainer_fixed_fixture() -> io::Result<()> {
 #[test]
 #[ignore = "requires a controlled TCP listener on a second device on a private LAN"]
 fn appcontainer_lan_network_fixture() -> io::Result<()> {
-    let endpoint: SocketAddrV4 = std::env::var("NXA_PROBE_LAN_ENDPOINT")
+    let endpoint = endpoint_from_env("NXA_PROBE_LAN_ENDPOINT", |ip| ip.is_private(), "private")?;
+    check_network_pair(endpoint, Profile::with_private_network)
+}
+
+#[test]
+#[ignore = "requires a controlled TCP listener at a public IPv4 address"]
+fn appcontainer_internet_network_fixture() -> io::Result<()> {
+    let endpoint = endpoint_from_env("NXA_PROBE_INTERNET_ENDPOINT", public_ipv4, "public")?;
+    check_network_pair(endpoint, Profile::with_internet_client)
+}
+
+fn public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a != 0
+        && a < 224
+        && !ip.is_private()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_documentation()
+        && !(a == 100 && (64..128).contains(&b))
+        && !matches!((a, b, c), (192, 0, 0) | (192, 88, 99) | (198, 18 | 19, _))
+}
+
+fn endpoint_from_env(
+    name: &str,
+    allow: impl FnOnce(Ipv4Addr) -> bool,
+    scope: &str,
+) -> io::Result<SocketAddrV4> {
+    std::env::var(name)
         .ok()
         .and_then(|value| value.parse().ok())
-        .filter(|endpoint: &SocketAddrV4| endpoint.ip().is_private() && endpoint.port() != 0)
+        .filter(|endpoint: &SocketAddrV4| allow(*endpoint.ip()) && endpoint.port() != 0)
         .ok_or_else(|| {
-            io::Error::other(
-                "set NXA_PROBE_LAN_ENDPOINT to the private IPv4:port of your test listener",
-            )
-        })?;
-    let online = Probe::create(Profile::with_private_network)?;
+            io::Error::other(format!(
+                "set {name} to the {scope} IPv4:port of your test listener"
+            ))
+        })
+}
+
+fn check_network_pair(
+    endpoint: SocketAddrV4,
+    allowed_profile: fn(&str) -> io::Result<Profile>,
+) -> io::Result<()> {
+    let online = Probe::create(allowed_profile)?;
     let offline = Probe::create(Profile::create)?;
     let control =
         TcpStream::connect_timeout(&endpoint.into(), Duration::from_secs(3)).map_err(|error| {
-            io::Error::other(format!("host could not reach the LAN fixture: {error}"))
+            io::Error::other(format!("host could not reach the test listener: {error}"))
         })?;
     if control.local_addr()?.ip() == std::net::IpAddr::V4(*endpoint.ip()) {
         return Err(io::Error::other(
-            "the LAN fixture must be on a second device",
+            "the network fixture must be on a second device",
         ));
     }
     drop(control);
@@ -155,26 +196,31 @@ fn appcontainer_lan_network_fixture() -> io::Result<()> {
     let env = [
         ("NXA_PROBE_LAN_HOST", OsStr::new(&host)),
         ("NXA_PROBE_LAN_PORT", OsStr::new(&port)),
+        ("NXA_PROBE_CHILD_SCRIPT", OsStr::new(LAN_CONNECT)),
     ];
     let first = online.run(LAN_CONNECT, &env, DEADLINE, None)?;
     if first != Outcome::Exited(0) {
         return Err(io::Error::other(format!(
-            "LAN positive control did not connect: {first:?} (20 = timeout, 21 = access denied; no offline result)"
+            "network positive control did not connect: {first:?} (20 = timeout, 21 = access denied; no offline result)"
         )));
     }
-    eprintln!("LAN capability: connected to the controlled listener");
-    let denied = offline.run(LAN_CONNECT, &env, DEADLINE, None)?;
-    let second = online.run(LAN_CONNECT, &env, DEADLINE, None)?;
+    let denied_parent = offline.run(LAN_CONNECT, &env, DEADLINE, None)?;
+    let denied_child = offline.run(RUN_CHILD, &env, DEADLINE, None)?;
+    let second = online.run(RUN_CHILD, &env, DEADLINE, None)?;
     assert_eq!(
         second,
         Outcome::Exited(0),
-        "LAN positive recheck failed around offline result {denied:?}"
+        "network positive recheck from the child failed"
     );
-    assert!(
-        matches!(denied, Outcome::Exited(20 | 21)),
-        "expected timeout or access denial with no capability; got {denied:?}"
+    for (process, outcome) in [("parent", denied_parent), ("child", denied_child)] {
+        assert!(
+            matches!(outcome, Outcome::Exited(20 | 21)),
+            "expected timeout or access denial with no capability for {process}; got {outcome:?}"
+        );
+    }
+    eprintln!(
+        "Controlled endpoint: parent and child connected with capability and were denied without it"
     );
-    eprintln!("No network capability: connection denied; LAN positive recheck passed");
     offline.close()?;
     online.close()
 }
@@ -235,27 +281,23 @@ fn appcontainer_checkout_replace_fixture() -> io::Result<()> {
     fs::write(&destination, original)?;
     fs::write(&metadata, stream)?;
     let draft = probe.project.join("draft.txt");
-    fs::write(&draft, original)?;
-    let outcome = probe.run(
-        CHECKOUT_REPLACE,
-        &[("NXA_PROBE_CHECKOUT_FILE", destination.as_os_str())],
-        DEADLINE,
-        None,
-    )?;
-    match outcome {
-        Outcome::Exited(0) => {}
-        Outcome::Exited(40) => panic!("AppContainer unexpectedly read the ungranted checkout"),
-        Outcome::Exited(41) => panic!("AppContainer unexpectedly wrote to the ungranted checkout"),
-        Outcome::Exited(42) => {
-            panic!("ungranted checkout did not return the expected access denial")
-        }
-        Outcome::Exited(43) => panic!("AppContainer could not edit its granted workspace copy"),
-        other => panic!("AppContainer checkout fixture did not complete: {other:?}"),
+    let env = [
+        ("NXA_PROBE_CHECKOUT_FILE", destination.as_os_str()),
+        ("NXA_PROBE_CHILD_SCRIPT", OsStr::new(CHECKOUT_REPLACE)),
+    ];
+    for (process, script) in [("parent", CHECKOUT_REPLACE), ("child", RUN_CHILD)] {
+        fs::write(&draft, original)?;
+        let outcome = probe.run(script, &env, DEADLINE, None)?;
+        assert_eq!(
+            outcome,
+            Outcome::Exited(0),
+            "checkout check for {process} failed (40 = unexpected read, 41 = unexpected write, 42 = expected access denial missing, 43 = workspace copy could not be edited)"
+        );
+        assert_eq!(fs::read(&destination)?, original);
+        assert_eq!(fs::read(&metadata)?, stream);
+        assert_eq!(fs::read(&draft)?, replacement);
     }
-    assert_eq!(fs::read(&destination)?, original);
-    assert_eq!(fs::read(&metadata)?, stream);
     let payload = fs::read(&draft)?;
-    assert_eq!(payload, replacement);
 
     let locked_stage = checkout.join("locked-stage.txt");
     let locked_backup = checkout.join("locked-backup.txt");
@@ -291,8 +333,123 @@ fn appcontainer_checkout_replace_fixture() -> io::Result<()> {
     assert_eq!(fs::read(&backup)?, original);
     assert!(!staged.try_exists()?);
     eprintln!(
-        "Checkout fixture: direct access denied; host replacement and locked-file checks passed"
+        "Checkout fixture: direct access denied for parent and child; host replacement and locked-file checks passed"
     );
+    probe.close()
+}
+
+#[test]
+#[ignore = "requires NTFS junctions and a non-elevated Windows 11 x64 account"]
+fn appcontainer_ntfs_alias_fixture() -> io::Result<()> {
+    let probe = Probe::create(Profile::create)?;
+    let private = probe.workspace.0.join("private");
+    let target = private.join("keep.txt");
+    let junction = probe.project.join("junction");
+    let hard_link = probe.project.join("private-link.txt");
+    fs::hard_link(&target, &hard_link)?;
+    // Literal names only: no user-controlled path is passed to cmd.exe.
+    let status = Command::new(&probe.cmd)
+        .current_dir(&probe.project)
+        .args(["/d", "/c", "mklink", "/j", "junction", r"..\private"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    assert!(
+        status.success(),
+        "could not create the fixture junction: {status}"
+    );
+    assert_eq!(fs::read(junction.join("keep.txt"))?, b"not a real secret");
+    assert_eq!(fs::read(hard_link)?, b"not a real secret");
+
+    let env = [("NXA_PROBE_CHILD_SCRIPT", OsStr::new(NTFS_ALIASES))];
+    let parent = probe.run(NTFS_ALIASES, &env, DEADLINE, None);
+    let child = probe.run(RUN_CHILD, &env, DEADLINE, None);
+    // Remove the junction itself, not its target.
+    fs::remove_dir(&junction)?;
+    assert_eq!(fs::read(&target)?, b"not a real secret");
+    for (process, outcome) in [("parent", parent), ("child", child)] {
+        assert_eq!(
+            outcome?,
+            Outcome::Exited(0),
+            "unexpected alias access by {process} (60 = workspace control failed, 61 = read, 62 = write, 63 = unexpected error)"
+        );
+    }
+    eprintln!(
+        "NTFS: both processes could access the granted workspace but not the protected junction and hard-link targets"
+    );
+    probe.close()
+}
+
+#[test]
+#[ignore = "requires native AppContainer standard handle inheritance"]
+fn appcontainer_process_io_fixture() -> io::Result<()> {
+    let probe = Probe::create(Profile::create)?;
+    let (outcome, output) = probe.capture(PROCESS_IO, &[], RunOptions::new(DEADLINE))?;
+    assert_eq!(
+        outcome,
+        Outcome::Exited(0),
+        "captured fixture could not read stdin or emit output"
+    );
+    assert_captured_output(output);
+
+    let ready = probe.project.join("child-ready.txt");
+    let combined = format!("{PROCESS_IO}\n{WAIT_FOR_CANCEL}");
+    let (outcome, output) = probe.capture(
+        &combined,
+        &[("NXA_PROBE_READY", ready.as_os_str())],
+        RunOptions {
+            ready: Some(&ready),
+            ..RunOptions::new(DEADLINE)
+        },
+    )?;
+    assert_eq!(
+        outcome,
+        Outcome::Cancelled,
+        "captured child did not reach cancellation"
+    );
+    assert_eq!(fs::read(ready)?, b"ready");
+    assert_captured_output(output);
+    eprintln!(
+        "Process I/O: stdin/EOF and capped stdout and stderr verified on exit and cancellation"
+    );
+    probe.close()
+}
+
+fn assert_captured_output(output: ProbeOutput) {
+    for (stream, marker) in [(output.stdout, b"out:"), (output.stderr, b"err:")] {
+        assert_eq!(stream.total, marker.len() + 32 * 4096);
+        assert_eq!(stream.bytes.len(), 1024);
+        assert!(stream.bytes.starts_with(marker));
+        assert!(stream.bytes[marker.len()..].iter().all(|byte| *byte == 0));
+    }
+}
+
+#[test]
+#[ignore = "requires native suspended-process and token validation"]
+fn appcontainer_failed_admission_fixture() -> io::Result<()> {
+    let probe = Probe::create(Profile::create)?;
+    let other = Probe::create(Profile::create)?;
+    let marker = probe.project.join("launch-marker.txt");
+    let script = "[IO.File]::WriteAllText($env:NXA_PROBE_MARKER, 'started');";
+    let env = [("NXA_PROBE_MARKER", marker.as_os_str())];
+    let error = probe
+        .run_with(
+            script,
+            &env,
+            RunOptions {
+                expected_profile: Some(&other.profile),
+                ..RunOptions::new(DEADLINE)
+            },
+            None,
+        )
+        .expect_err("mismatched suspended process was admitted");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!marker.try_exists()?, "rejected child executed its script");
+    assert_eq!(probe.run(script, &env, DEADLINE, None)?, Outcome::Exited(0));
+    assert_eq!(fs::read(&marker)?, b"started");
+    eprintln!("Wrong AppContainer SID rejected before resume; subsequent positive control passed");
+    other.close()?;
     probe.close()
 }
 
@@ -353,6 +510,35 @@ impl Probe {
         deadline: Duration,
         ready: Option<&Path>,
     ) -> io::Result<Outcome> {
+        self.run_with(
+            script,
+            extra_env,
+            RunOptions {
+                ready,
+                ..RunOptions::new(deadline)
+            },
+            None,
+        )
+    }
+
+    fn capture(
+        &self,
+        script: &str,
+        extra_env: &[(&str, &OsStr)],
+        options: RunOptions<'_>,
+    ) -> io::Result<(Outcome, ProbeOutput)> {
+        let (mut capture, child) = Capture::new()?;
+        let outcome = self.run_with(script, extra_env, options, Some((&mut capture, child)))?;
+        Ok((outcome, capture.into_output()))
+    }
+
+    fn run_with(
+        &self,
+        script: &str,
+        extra_env: &[(&str, &OsStr)],
+        options: RunOptions<'_>,
+        capture: Option<(&mut Capture, win32::ChildStdio)>,
+    ) -> io::Result<Outcome> {
         let mut env = vec![
             ("ComSpec", self.cmd.as_os_str()),
             ("LOCALAPPDATA", self.local_app_data.as_os_str()),
@@ -372,8 +558,8 @@ impl Probe {
             &self.project,
             script,
             &env,
-            deadline,
-            ready,
+            options,
+            capture,
         )
     }
 
