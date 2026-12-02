@@ -369,7 +369,7 @@ probes also ran:
 | Probe | Endpoint | Profile | Result | Duration |
 | --- | --- | --- | --- | --- |
 | `appcontainer_lan_network_fixture` | `192.168.31.6:41368` | Private (temporary) | Pass | 3.21s |
-| `appcontainer_internet_network_fixture` | `47.106.216.154:22` | Public | Pass | 3.05s |
+| `appcontainer_internet_network_fixture` | `47.106.216.154:80` | Public | Pass | 3.67s |
 
 The LAN endpoint was a controlled listener on a second device. An initial
 LAN run on the **Public** profile failed at the positive control with
