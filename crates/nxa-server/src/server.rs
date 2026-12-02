@@ -275,14 +275,14 @@ struct PendingPrompt {
 
 #[derive(Clone)]
 enum InboxInput {
-    User(SubmitCommand, Option<nxa_tools::skills::SkillId>),
+    User(SubmitCommand, Option<nxa_tools::skills::SkillId>, bool),
     Child(nxa_core::provider::ChildCompletion),
 }
 
 impl InboxInput {
     fn text_bytes(&self) -> usize {
         match self {
-            Self::User(command, _) => command.input.len(),
+            Self::User(command, ..) => command.input.len(),
             Self::Child(result) => {
                 result.text().len() + result.job().as_str().len() + result.parent().as_str().len()
             }
@@ -291,7 +291,7 @@ impl InboxInput {
 
     fn image_bytes(&self) -> usize {
         match self {
-            Self::User(command, _) => command
+            Self::User(command, ..) => command
                 .images
                 .iter()
                 .map(|image| image.base64().len())
@@ -302,10 +302,13 @@ impl InboxInput {
 
     fn json(&self, id: &RequestId) -> Value {
         match self {
-            Self::User(command, skill) => {
+            Self::User(command, skill, allow_helper_edits) => {
                 let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
                 if command.read_only {
                     value["mode"] = serde_json::json!("read_only");
+                }
+                if *allow_helper_edits {
+                    value["allow_helper_edits"] = Value::Bool(true);
                 }
                 if let Some(skill) = skill {
                     value["skill_id"] = serde_json::json!(skill.to_string());
@@ -384,6 +387,7 @@ impl PromptInbox {
         command: &SubmitCommand,
         skill: Option<&nxa_tools::skills::SkillId>,
         target: Option<&RunId>,
+        allow_helper_edits: bool,
     ) -> Option<Response> {
         let same_input = |previous: &SubmitCommand| {
             previous.input == command.input
@@ -393,7 +397,7 @@ impl PromptInbox {
         };
         if let Some(entry) = self.waiting.iter().find(|entry| &entry.id == id) {
             return Some(
-                if matches!(&entry.input, InboxInput::User(previous, prior_skill) if same_input(previous) && prior_skill.as_ref() == skill)
+                if matches!(&entry.input, InboxInput::User(previous, prior_skill, previous_edits) if same_input(previous) && prior_skill.as_ref() == skill && *previous_edits == allow_helper_edits)
                     && entry.steer_run.as_ref() == target
                 {
                     if entry.steering.is_some() {
@@ -411,13 +415,14 @@ impl PromptInbox {
             .find(|entry| &entry.id == id)
             .map(|entry| match &entry.state {
                 PromptReceiptState::Started {
-                    input: InboxInput::User(previous, prior_skill),
+                    input: InboxInput::User(previous, prior_skill, previous_edits),
                     run,
                     steer_run,
                     ..
                 } if same_input(previous)
                     && steer_run.as_ref() == target
-                    && prior_skill.as_ref() == skill =>
+                    && prior_skill.as_ref() == skill
+                    && *previous_edits == allow_helper_edits =>
                 {
                     json_response(
                         201,
@@ -427,7 +432,11 @@ impl PromptInbox {
                 PromptReceiptState::Steered {
                     command: previous,
                     target: run,
-                } if skill.is_none() && same_input(previous) && Some(run) == target => {
+                } if skill.is_none()
+                    && !allow_helper_edits
+                    && same_input(previous)
+                    && Some(run) == target =>
+                {
                     Self::steering(id)
                 }
                 PromptReceiptState::Removed => json_response(
@@ -521,7 +530,7 @@ impl PromptInbox {
                 PromptReceiptState::Started { input, run, .. } => {
                     let mut item = input.json(&entry.id);
                     item["run"] = serde_json::json!(run.as_str());
-                    if let InboxInput::User(command, _) = input
+                    if let InboxInput::User(command, ..) = input
                         && !command.images.is_empty()
                     {
                         item["image_prompt"] = serde_json::json!(command.input);
@@ -593,7 +602,7 @@ impl PromptInbox {
                     entry.id,
                     PromptReceiptState::Steered {
                         command: match entry.input {
-                            InboxInput::User(command, _) => command,
+                            InboxInput::User(command, ..) => command,
                             InboxInput::Child(_) => unreachable!(
                                 "child queue entries do not use user steering receipts"
                             ),
@@ -826,6 +835,7 @@ pub struct Server {
     /// Tool wiring for sessions created after the call. Startup-only: set
     /// before serving, alongside [`Server::set_config`].
     tools_mode: ToolsMode,
+    mutation_ownership: nxa_tools::MutationOwnership,
     default_image_root: Option<PathBuf>,
     /// Web-selectable project roots. Empty by default; the startup tool root
     /// is exposed separately as the reserved `default` project.
@@ -835,6 +845,18 @@ pub struct Server {
     auth_token: Option<AuthToken>,
     desktop_launcher: bool,
     desktop_login: Mutex<Vec<DesktopLogin>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Ok(sessions) = self.sessions.get_mut() {
+            for session in sessions.values() {
+                if let Ok(runtime) = session.runtime.lock() {
+                    runtime.stop_explorations();
+                }
+            }
+        }
+    }
 }
 
 struct SessionProjects {
@@ -936,6 +958,7 @@ impl Server {
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
             tools_mode: ToolsMode::Fakes,
+            mutation_ownership: Default::default(),
             default_image_root: None,
             projects: Mutex::new(ProjectCatalog::default()),
             projects_path: None,
@@ -1320,6 +1343,9 @@ impl Server {
                     project_root.as_deref().unwrap_or(root),
                     &self.tools_settings,
                     adapter.supports_child_completion(),
+                    (self.auth_token.is_some()
+                        && matches!(self.tools_mode, ToolsMode::Development { .. }))
+                    .then(|| self.mutation_ownership.clone()),
                 )
                 .ok()
             }
@@ -1369,6 +1395,16 @@ impl Server {
             None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
         }
         .map_err(|_| SessionError::new(500, "demo wiring is invalid"))?;
+        let runtime = if let Some(spec) = exploration
+            .as_ref()
+            .and_then(|controls| controls.edit_schema())
+        {
+            runtime
+                .with_helper_edit_schema(spec)
+                .map_err(|_| SessionError::new(500, "writable Helper tool wiring is invalid"))?
+        } else {
+            runtime
+        };
         if let Some(exploration) = &exploration {
             exploration.bind(&runtime);
         }
@@ -1504,9 +1540,12 @@ impl Server {
                 let root = project_root.unwrap_or(root);
                 let policy = Policy::development(root)
                     .map_err(|_| SessionError::new(500, "tool permissions are invalid"))?;
-                let mut tools =
-                    nxa_tools::development_tools_with_settings(root, &self.tools_settings)
-                        .map_err(|_| SessionError::new(500, "tool wiring is invalid"))?;
+                let mut tools = nxa_tools::development_tools_with_ownership(
+                    root,
+                    &self.tools_settings,
+                    Some(self.mutation_ownership.clone()),
+                )
+                .map_err(|_| SessionError::new(500, "tool wiring is invalid"))?;
                 self.register_plugins(root, &mut tools)?;
                 Ok((policy, tools))
             }
@@ -1641,6 +1680,39 @@ impl Server {
             .expect("sessions lockable")
             .get(id)
             .is_some_and(|session| session.exploration.is_some())
+    }
+
+    fn session_writable_helpers(&self, id: &str) -> bool {
+        let session = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(id)
+            .cloned();
+        session.is_some_and(|session| self.helper_edits_eligible(&session))
+    }
+
+    fn helper_edits_eligible(&self, session: &Session) -> bool {
+        if self.auth_token.is_none()
+            || !matches!(self.tools_mode, ToolsMode::Development { .. })
+            || !session
+                .exploration
+                .as_ref()
+                .is_some_and(|controls| controls.can_edit())
+        {
+            return false;
+        }
+        let config = self.config.lock().expect("config lockable");
+        session.provider.as_deref().is_some_and(|provider| {
+            config
+                .provider(provider)
+                .is_some_and(|profile| profile.enabled)
+                && session.model.as_deref().is_none_or(|model| {
+                    config
+                        .model(model)
+                        .is_some_and(|entry| entry.provider == provider)
+                })
+        })
     }
 
     fn session_is_reclaimable(&self, session: &Session) -> bool {
@@ -1859,6 +1931,7 @@ impl Server {
                         let mut reply = serde_json::json!({
                             "session": token,
                             "delegation": self.session_delegation(&token),
+                            "writable_helpers": self.session_writable_helpers(&token),
                         });
                         if let Some(id) = provider {
                             reply["provider"] = Value::String(id.to_owned());
@@ -1910,6 +1983,7 @@ impl Server {
                             "restored": true,
                             "project": project,
                             "delegation": self.session_delegation(&token),
+                            "writable_helpers": self.session_writable_helpers(&token),
                         })),
                     )),
                     Err(error) => Some(json_response(
@@ -2044,14 +2118,17 @@ impl Server {
                 };
                 let runtime = entry.runtime.lock().expect("runtime lockable").clone();
                 Some(match self.handle.block_on(runtime.exploration_preview(&run, &job)) {
-                    Some(preview) => json_response(
-                        200,
-                        &body_json(serde_json::json!({
+                    Some(preview) => {
+                        let mut value = serde_json::json!({
                             "status": preview.status.map_or("running", |status| status.as_str()),
                             "text": preview.text,
                             "truncated": preview.truncated,
-                        })),
-                    ),
+                        });
+                        if !preview.edits.is_empty() {
+                            value["edits"] = exploration::edits_json(&preview.edits);
+                        }
+                        json_response(200, &body_json(value))
+                    },
                     None => json_response(404, &json::error_body("unknown helper")),
                 })
             }),
@@ -2553,6 +2630,7 @@ impl Server {
         let mut document = serde_json::json!({
             "enabled": enabled,
             "mode": mode,
+            "writable_helpers": mode == "development" && self.auth_token.is_some(),
             "network_access": if mode == "fakes" { Value::Null } else { Value::Bool(self.tools_settings.network_access) },
             "projects": [],
         });
@@ -3337,6 +3415,32 @@ impl Server {
                 _ => return Some(json_response(400, &json::error_body("invalid run mode"))),
             },
         };
+        let allow_helper_edits = match body.get("allow_helper_edits") {
+            None => false,
+            Some(value) => {
+                let Some(allow) = value.as_bool() else {
+                    return Some(json_response(
+                        400,
+                        &json::error_body("allow_helper_edits must be a boolean"),
+                    ));
+                };
+                if steer_run.is_some() {
+                    return Some(json_response(
+                        409,
+                        &json::error_body("steering cannot change Helper edit authority"),
+                    ));
+                }
+                allow
+            }
+        };
+        if allow_helper_edits && (read_only || !self.helper_edits_eligible(session)) {
+            return Some(json_response(
+                409,
+                &json::error_body(
+                    "writable Helpers require a writable, teamwork-enabled local project task",
+                ),
+            ));
+        }
         let skill = if let Some(value) = body.get("skill_id") {
             let Some(skill) = value
                 .as_str()
@@ -3375,7 +3479,13 @@ impl Server {
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
         if let Some(id) = &queue_id
-            && let Some(reply) = inbox.repeat(id, &command, skill.as_ref(), steer_run.as_ref())
+            && let Some(reply) = inbox.repeat(
+                id,
+                &command,
+                skill.as_ref(),
+                steer_run.as_ref(),
+                allow_helper_edits,
+            )
         {
             return Some(reply);
         }
@@ -3401,7 +3511,7 @@ impl Server {
             let response = PromptInbox::steering(&id);
             inbox.waiting.push_back(PendingPrompt {
                 id,
-                input: InboxInput::User(command, None),
+                input: InboxInput::User(command, None, false),
                 steer_run: Some(run),
                 steering: Some(receipt),
                 expires: None,
@@ -3414,7 +3524,8 @@ impl Server {
         {
             return Some(match queue_id {
                 Some(id) => {
-                    let response = inbox.push(id, InboxInput::User(command, skill));
+                    let response =
+                        inbox.push(id, InboxInput::User(command, skill, allow_helper_edits));
                     if response.status == 202 {
                         self.watch_inbox_run(session, &mut inbox);
                     }
@@ -3431,7 +3542,7 @@ impl Server {
         Some(self.launch_run(
             session,
             model,
-            InboxInput::User(command, skill),
+            InboxInput::User(command, skill, allow_helper_edits),
             &mut inbox,
             queue_id,
             true,
@@ -3695,6 +3806,17 @@ impl Server {
         queue_id: Option<RequestId>,
         queue_if_busy: bool,
     ) -> Response {
+        if matches!(&input, InboxInput::User(_, _, true)) && !self.helper_edits_eligible(session) {
+            if !queue_if_busy {
+                inbox.paused = Some(
+                    "Writable Helpers are no longer available. Restore eligibility or remove the queued prompt.",
+                );
+            }
+            return json_response(
+                409,
+                &json::error_body("writable Helper authorization is no longer eligible"),
+            );
+        }
         self.bind_child_handoff(session);
         // Keep the global lock order runtime -> usage map. A run can finish
         // before this request thread resumes from `submit`; holding the map
@@ -3733,7 +3855,7 @@ impl Server {
         }
         let original = queue_id.as_ref().map(|_| input.clone());
         let skill_body = match &input {
-            InboxInput::User(_, Some(skill)) => {
+            InboxInput::User(_, Some(skill), _) => {
                 match nxa_tools::skills::SkillCatalog::for_user_config(self.config_path.as_deref())
                     .load(skill)
                 {
@@ -3757,13 +3879,17 @@ impl Server {
         };
         let reply = self.handle.block_on(async {
             match input {
-                InboxInput::User(command, skill) => match (skill, skill_body) {
+                InboxInput::User(command, skill, allow_helper_edits) => match (skill, skill_body) {
                     (Some(skill), Some(body)) => {
                         runtime
-                            .submit_with_skill(command, &skill.to_string(), &body)
+                            .submit_task(
+                                command,
+                                Some((&skill.to_string(), &body)),
+                                allow_helper_edits,
+                            )
                             .await
                     }
-                    (None, None) => runtime.submit(command).await,
+                    (None, None) => runtime.submit_task(command, None, allow_helper_edits).await,
                     _ => unreachable!("skill body is resolved before admission"),
                 },
                 InboxInput::Child(child) => {
@@ -3779,7 +3905,7 @@ impl Server {
         });
         if queue_if_busy
             && reply.reply() == CommandReply::Busy
-            && let (Some(id), Some(input @ InboxInput::User(_, _))) = (&queue_id, &original)
+            && let (Some(id), Some(input @ InboxInput::User(..))) = (&queue_id, &original)
         {
             let response = inbox.push(id.clone(), input.clone());
             drop(run_models);
@@ -6587,7 +6713,7 @@ mod tests {
                 inbox
                     .push(
                         RequestId::new(format!("req-{id}")).unwrap(),
-                        InboxInput::User(command("a".into()), None)
+                        InboxInput::User(command("a".into()), None, false)
                     )
                     .status,
                 202
@@ -6597,7 +6723,7 @@ mod tests {
             inbox
                 .push(
                     RequestId::new("overflow").unwrap(),
-                    InboxInput::User(command("a".into()), None)
+                    InboxInput::User(command("a".into()), None, false)
                 )
                 .status,
             409
@@ -6608,7 +6734,11 @@ mod tests {
                 inbox
                     .push(
                         RequestId::new(id).unwrap(),
-                        InboxInput::User(command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2)), None)
+                        InboxInput::User(
+                            command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2)),
+                            None,
+                            false
+                        )
                     )
                     .status,
                 202
@@ -6618,7 +6748,7 @@ mod tests {
             inbox
                 .push(
                     RequestId::new("overflow").unwrap(),
-                    InboxInput::User(command("a".into()), None)
+                    InboxInput::User(command("a".into()), None, false)
                 )
                 .status,
             409

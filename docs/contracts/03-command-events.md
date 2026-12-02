@@ -37,6 +37,34 @@ writes require reopening the store and explicitly restoring saved history.
 
 A second run is rejected as busy in the baseline. Changing this behavior requires a bounded scheduling contract, not an implicit submission queue.
 
+### Local Web/desktop Helper authority
+
+`POST /sessions/{sid}/runs` accepts optional `allow_helper_edits` (boolean,
+default `false`). `true` is allowed only for a writable task in an
+authenticated, configured, teamwork-enabled local development project.
+`POST /sessions` and `/sessions/{sid}/restore` report `writable_helpers` as
+capability, not permission. The prompt inbox retains the submitted flag,
+includes it in `submission_id` equality and rechecks eligibility before
+admission. Changes to authority on Steer are rejected; restore and automatic
+child follow-ups grant no edit authority.
+
+An opted-in task's `delegate_start` additionally accepts `role: "edit"` with
+`files` (one to eight distinct existing, project-relative paths, each at most
+1024 UTF-8 bytes). `files` is rejected for other roles. Edit only supports
+`delivery: "await"` (the default for Edit). A successful start means
+reservation and dispatch admission, not an applied edit.
+
+`delegate_await` claims once. An Edit result includes `edits` alongside
+`job_id`, `status`, `text`, `truncated`, and the existing usage fields.
+`GET /sessions/{sid}/runs/{rid}/helpers/{job}` reports the same structure for
+effects without claiming the result. Each row is
+`{path, applied_patches, last_outcome}` with `last_outcome` one of `applied`,
+`conflict`, `failed`, `not-run`, or `unconfirmed`. Confirmed counts survive
+later failure or cancellation. A wait timeout does not release ownership or
+claim a pending result. A later Inspect can resolve an `unconfirmed` row when
+the worker exits. An absent or expired receipt is not evidence of no change.
+No new SSE events or event sequencing rules are required.
+
 Start a new conversation by default. History listing/restoration are explicit session-level operations with correlated replies, not synthetic agent runs. A restore reply identifies the selected session/revision and bounded presentation state; any incomplete retained view is labeled. A subsequent submission creates a new `RunId`, not a revival of the interrupted one.
 
 ## Event Envelope

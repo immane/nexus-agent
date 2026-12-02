@@ -411,8 +411,15 @@ fn request_for(
     if summary || active.child_follow_up {
         Ok(request)
     } else {
+        let mut definitions = shared.tool_definitions.clone();
+        if active.allow_helper_edits
+            && let Some((spec, _)) = &shared.helper_edit_schema
+            && let Some(base) = definitions.iter_mut().find(|base| base.id() == spec.id())
+        {
+            *base = spec.clone();
+        }
         request
-            .with_tool_definitions(shared.tool_definitions.clone())
+            .with_tool_definitions(definitions)
             .map_err(Terminal::failed)
     }
 }

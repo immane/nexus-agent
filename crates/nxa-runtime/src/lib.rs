@@ -21,6 +21,7 @@ pub use delegation::{
     ExplorationClaim, ExplorationDelivery, ExplorationHandoff, ExplorationParent,
     ExplorationPreview, ExplorationProposal, ExplorationResult, ExplorationRole, ExplorationWait,
 };
+pub use nxa_permissions::{EditEffect, EditOutcome};
 pub use policy::Policy;
 pub use runtime::{RunState, Runtime, RuntimeConfig, SessionStoreHandle};
 pub use transport::{CONTROL_CAPACITY, DATA_CAPACITY, EventStreams, event_is_live};

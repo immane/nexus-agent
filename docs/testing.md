@@ -169,6 +169,17 @@ has exercised parent/child Chat Completions inference and explicit await;
 those tests do not run a live provider automatically, measure concurrency
 capacity, or verify restart recovery; unconsumed child results are in-memory
 only. `nxa-headless` remains fake/test-only and does not register delegation.
+
+Writable Helper regressions use `-E 'test(helper)'` in `nxa-tools`,
+`nxa-runtime`, and the server's `behavior` target.
+Gated workers exercise descriptor-bound reservations, two independent commits,
+alias and stale-file refusal, and revocation before and after commit admission.
+The loopback Web fixture uses distinct frontend/backend files and a parent-owned
+integration check, observes conflicts across sessions, and reads Edit effects
+after a child reply fails. Run the Web Node tests for the opt-in, Inspect, and
+Collect presentation. These mocks do not replace release footprint checks or
+measure live provider usage.
+
 Thinking also has a stylesheet contract
 check for the clipped preview and bounded expanded panel; these do not replace
 browser layout checks. Navigation tests cover direct session selection, restore

@@ -6,7 +6,8 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use crate::{
-    SandboxedExecutor, ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter,
+    MutationOwnership, SandboxedExecutor, ScopedLister, ScopedPatcher, ScopedReader,
+    ScopedSearcher, ScopedWriter,
 };
 use nxa_config::ToolsSettings;
 use nxa_core::{
@@ -14,6 +15,8 @@ use nxa_core::{
     ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
 use nxa_permissions::DirectoryPolicy;
+
+use crate::ownership::Claim;
 
 /// Number of tools in either full local composition, before host extensions.
 pub const LOCAL_TOOL_COUNT: usize = 6;
@@ -114,7 +117,7 @@ impl ToolPort for ProjectRead {
             // canonical target would bypass its no-symlink walk.
             Some(
                 self.operation
-                    .execute(&self.policy.root().join(path), &args, context),
+                    .execute(&self.policy.root().join(path), &args, context, &mut None),
             )
         };
         execute().unwrap_or_else(denied)
@@ -132,7 +135,16 @@ pub fn development_tools_with_settings(
     root: &Path,
     settings: &ToolsSettings,
 ) -> Result<Vec<ToolRegistration>, AgentError> {
-    let mut tools = development_file_tools_with_settings(root, settings)?;
+    development_tools_with_ownership(root, settings, None)
+}
+
+/// Construct local tools sharing the server's mutation coordination table.
+pub fn development_tools_with_ownership(
+    root: &Path,
+    settings: &ToolsSettings,
+    ownership: Option<MutationOwnership>,
+) -> Result<Vec<ToolRegistration>, AgentError> {
+    let mut tools = development_files(root, settings, ownership)?;
     tools.push(ToolRegistration::process(Arc::new(
         SandboxedExecutor::development(root)?.with_network_access(settings.network_access),
     )));
@@ -147,6 +159,14 @@ pub fn development_file_tools(root: &Path) -> Result<Vec<ToolRegistration>, Agen
 pub fn development_file_tools_with_settings(
     root: &Path,
     settings: &ToolsSettings,
+) -> Result<Vec<ToolRegistration>, AgentError> {
+    development_files(root, settings, None)
+}
+
+fn development_files(
+    root: &Path,
+    settings: &ToolsSettings,
+    ownership: Option<MutationOwnership>,
 ) -> Result<Vec<ToolRegistration>, AgentError> {
     let policy = DirectoryPolicy::new(root).map_err(|_| {
         AgentError::new(
@@ -183,11 +203,15 @@ pub fn development_file_tools_with_settings(
         ),
         (
             ToolAccess::Mutation,
-            DevelopmentOperation::Write(ScopedWriter::with_root(Path::new("/"))?),
+            DevelopmentOperation::Write(
+                ScopedWriter::with_root(Path::new("/"))?.with_ownership(ownership.clone()),
+            ),
         ),
         (
             ToolAccess::Mutation,
-            DevelopmentOperation::Patch(ScopedPatcher::with_root(Path::new("/"))?),
+            DevelopmentOperation::Patch(
+                ScopedPatcher::with_root(Path::new("/"))?.with_ownership(ownership),
+            ),
         ),
     ];
     operations
@@ -256,6 +280,7 @@ impl DevelopmentOperation {
         target: &std::path::Path,
         args: &serde_json::Value,
         context: &ToolContext,
+        claim: &mut Option<Claim>,
     ) -> ToolOutcome {
         match self {
             Self::Read(port) => port.execute_resolved(target, args, context),
@@ -270,13 +295,15 @@ impl DevelopmentOperation {
                 .get("content")
                 .and_then(serde_json::Value::as_str)
                 .map_or_else(denied, |content| {
-                    port.execute_development(target, content, context)
+                    port.execute_development(target, content, context, claim)
                 }),
             Self::Patch(port) => match (
                 args.get("old_text").and_then(serde_json::Value::as_str),
                 args.get("new_text").and_then(serde_json::Value::as_str),
             ) {
-                (Some(old), Some(new)) => port.execute_development(target, old, new, context),
+                (Some(old), Some(new)) => {
+                    port.execute_development(target, old, new, context, claim)
+                }
                 _ => denied(),
             },
         }
@@ -320,6 +347,9 @@ impl ToolPort for DevelopmentFile {
             )
             .expect("static inactive outcome");
         }
+        // Keep the in-flight claim in the blocking tool worker, independent
+        // of the runtime's wait, cancellation, or approval lifetime.
+        let mut claim = None;
         let result = (|| -> Result<ToolOutcome, ()> {
             let args: serde_json::Value =
                 serde_json::from_str(call.args().as_str()).map_err(|_| ())?;
@@ -337,7 +367,7 @@ impl ToolPort for DevelopmentFile {
             if self.policy.is_protected(&target) {
                 return Err(());
             }
-            Ok(self.operation.execute(&target, &args, context))
+            Ok(self.operation.execute(&target, &args, context, &mut claim))
         })();
         result.unwrap_or_else(|_| denied())
     }

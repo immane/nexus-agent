@@ -7,8 +7,10 @@
 //! available on both supported Unix platforms and fails closed on a changed
 //! component.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,6 +19,13 @@ use rustix::fs::{Mode, OFlags, RenameFlags, open, openat, renameat_with, unlinka
 #[cfg(target_os = "linux")]
 const MAX_XATTR_BYTES: usize = 1_048_576;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+const STAGING_PREFIX: &str = ".nxa-write-";
+
+pub(crate) fn is_replacement_stage(name: &OsStr) -> bool {
+    name.as_bytes()
+        .get(..STAGING_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(STAGING_PREFIX.as_bytes()))
+}
 
 pub(crate) struct BoundRoot {
     path: PathBuf,
@@ -75,6 +84,10 @@ impl BoundRoot {
         self.replacement_metadata
     }
 
+    pub(crate) fn is_current(&self) -> io::Result<bool> {
+        same_directory(&self.directory, &open_absolute_directory(&self.path)?)
+    }
+
     pub(crate) fn open_file(&self, path: &Path) -> io::Result<File> {
         self.open_relative(path, OFlags::RDONLY | OFlags::NONBLOCK)
     }
@@ -89,6 +102,36 @@ impl BoundRoot {
             path: path.to_owned(),
             replacement_metadata: self.replacement_metadata,
         })
+    }
+
+    /// Walk the original path without symlinks and recover the on-disk
+    /// spelling of each directory for policy checks on case-folding volumes.
+    pub(crate) fn edit_parent(&self, path: &Path) -> io::Result<(File, PathBuf)> {
+        let relative = path.strip_prefix(&self.path).map_err(io::Error::other)?;
+        let mut actual = self.path.clone();
+        let mut parent = self.directory.try_clone()?;
+        check_git_directory(&parent)?;
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            };
+            let child = File::from(
+                openat(
+                    &parent,
+                    name,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .map_err(io::Error::from)?,
+            );
+            actual.push(actual_entry_name(&parent, name, &child)?);
+            check_git_directory(&child)?;
+            parent = child;
+        }
+        if !self.is_current()? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok((parent, actual))
     }
 
     fn open_relative(&self, path: &Path, flags: OFlags) -> io::Result<File> {
@@ -185,7 +228,7 @@ impl FileStamp {
         })
     }
 
-    fn validate_replaceable(self) -> io::Result<Self> {
+    pub(crate) fn validate_replaceable(self) -> io::Result<Self> {
         if self.links != 1 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -194,6 +237,130 @@ impl FileStamp {
         }
         Ok(self)
     }
+
+    pub(crate) fn matches_staged(self, mut staged: Self) -> bool {
+        // A rename may update the replacement inode's ctime, not its mtime
+        // or content length. A newly observed version is not a new baseline.
+        staged.ctime = self.ctime;
+        self == staged
+    }
+}
+
+/// An entry name is stable across atomic replacement, unlike the file inode.
+/// The directory identity makes the key independent of how sessions reach it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct EntryKey {
+    directory: (u64, u64),
+    pub(crate) name: OsString,
+    missing: bool,
+}
+
+impl EntryKey {
+    pub(crate) fn new(parent: &File, name: &OsStr, source: Option<&File>) -> io::Result<Self> {
+        let metadata = parent.metadata()?;
+        let name = match source {
+            Some(source) => {
+                let actual = actual_entry_name(parent, name, source)?;
+                if FileStamp::read(&open_patch_source(parent, name)?)? != FileStamp::read(source)? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                actual
+            }
+            // Creation uses NOREPLACE under this same directory descriptor.
+            // A file it creates will have precisely this spelling.
+            None => name.to_owned(),
+        };
+        Ok(Self {
+            directory: (metadata.dev(), metadata.ino()),
+            name,
+            missing: source.is_none(),
+        })
+    }
+
+    pub(crate) fn conflicts_with(&self, other: &Self) -> bool {
+        if self.directory != other.directory {
+            return false;
+        }
+        if !self.missing && !other.missing {
+            return self.name == other.name;
+        }
+        // An absent entry has no filesystem-reported spelling. Fail closed
+        // for possible aliases (including normalization of non-ASCII names)
+        // until the no-replace creator has exited.
+        let a = self.name.as_bytes();
+        let b = other.name.as_bytes();
+        !a.is_ascii() || !b.is_ascii() || a.eq_ignore_ascii_case(b)
+    }
+}
+
+pub(crate) fn open_patch_source(parent: &File, name: &OsStr) -> io::Result<File> {
+    let fd = openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+pub(crate) fn same_directory(a: &File, b: &File) -> io::Result<bool> {
+    let a = a.metadata()?;
+    let b = b.metadata()?;
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+/// Recognize Git directories that need not literally be named `.git`, such
+/// as a bare repository or a separate Git directory within the project.
+fn check_git_directory(directory: &File) -> io::Result<()> {
+    let present = |name: &str| match rustix::fs::statat(
+        directory,
+        name,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(io::Error::from(error)),
+    };
+    if present("HEAD")? && (present("commondir")? || (present("objects")? && present("refs")?)) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+/// Recover the filesystem's actual spelling, including case and Unicode
+/// aliases, rather than guessing its normalization rules. The caller rejects
+/// hardlink targets; directory identities have no ordinary hardlink aliases.
+pub(crate) fn actual_entry_name(
+    parent: &File,
+    name: &OsStr,
+    source: &File,
+) -> io::Result<OsString> {
+    let source = source.metadata()?;
+    let parent_metadata = parent.metadata()?;
+    if source.dev() != parent_metadata.dev() || (!source.is_dir() && source.nlink() != 1) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut found = None;
+    for entry in rustix::fs::Dir::read_from(parent)?.take(65_536) {
+        let entry = entry?;
+        if entry.ino() != source.ino() {
+            continue;
+        }
+        let spelling = OsStr::from_bytes(entry.file_name().to_bytes());
+        if spelling == name {
+            return Ok(spelling.to_owned());
+        }
+        if !matches!(spelling.as_bytes(), b"." | b"..") {
+            found = Some(spelling.to_owned());
+            break;
+        }
+    }
+    found.ok_or(io::ErrorKind::WouldBlock.into())
 }
 
 pub(crate) fn create_new(
@@ -234,6 +401,40 @@ pub(crate) fn replace_existing(
     replacement_metadata: ReplacementMetadata,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<()> {
+    replace_with_commit(
+        parent,
+        name,
+        source,
+        expected,
+        content,
+        replacement_metadata,
+        |_| {
+            if cancelled() {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        },
+        || Ok(()),
+        |_| (),
+    )
+}
+
+/// The commit callback is the last decision before rename; the completion
+/// callback records the effect from the replacement descriptor, not from
+/// reopening a name an independent writer may already have changed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replace_with_commit(
+    parent: &File,
+    name: &str,
+    source: &File,
+    expected: FileStamp,
+    content: &[u8],
+    replacement_metadata: ReplacementMetadata,
+    check_staged: impl FnOnce(&File) -> io::Result<()>,
+    admit: impl FnOnce() -> io::Result<()>,
+    committed: impl FnOnce(&File),
+) -> io::Result<()> {
     let expected = expected.validate_replaceable()?;
     if FileStamp::read(source)? != expected {
         return Err(io::Error::new(
@@ -254,12 +455,7 @@ pub(crate) fn replace_existing(
             "file changed while preparing replacement",
         ));
     }
-    if cancelled() {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "operation cancelled",
-        ));
-    }
+    check_staged(&replacement)?;
     let current = openat(
         parent,
         name,
@@ -274,6 +470,7 @@ pub(crate) fn replace_existing(
             "file changed before replacement",
         ));
     }
+    admit()?;
     renameat_with(
         parent,
         cleanup.name.as_str(),
@@ -283,6 +480,7 @@ pub(crate) fn replace_existing(
     )
     .map_err(io::Error::from)?;
     cleanup.committed = true;
+    committed(&replacement);
     Ok(())
 }
 
@@ -294,7 +492,7 @@ struct Temporary {
 fn create_temporary(parent: &File) -> io::Result<Temporary> {
     for _ in 0..32 {
         let name = format!(
-            ".nxa-write-{}-{}",
+            "{STAGING_PREFIX}{}-{}",
             std::process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         );
@@ -324,7 +522,7 @@ fn create_temporary(parent: &File) -> io::Result<Temporary> {
 fn create_replacement_temporary(parent: &File, source: &File) -> io::Result<Temporary> {
     for _ in 0..32 {
         let name = format!(
-            ".nxa-write-{}-{}",
+            "{STAGING_PREFIX}{}-{}",
             std::process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         );

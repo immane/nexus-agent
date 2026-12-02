@@ -431,11 +431,15 @@ The follow-up cannot start more children, and an unstarted result expires
 after about a minute and is reported as expired rather than silently run.
 A **Propose** child returns one suggested exact replacement; the parent
 re-reads the file and may apply it with its normal patch tool. The child
-never writes. See [background delegation](../tasks/12-background-delegation.md).
+never writes. An **Edit** child can patch only its explicitly assigned files
+when the user authorizes Helper edits for that task. Edit cannot create, move,
+or delete files or run commands, and always requires explicit Collect. See
+[background delegation](../tasks/12-background-delegation.md) and
+[writable Helpers](../tasks/15-writable-helpers.md).
 
 `delegate_start` and `delegate_await` render as **HELPER** and **COLLECT**
 cards showing the role and a compact task summary instead of raw JSON. An
-expanded Helper card shows the latest assistant reply from its Explore job;
+expanded Helper card shows the latest assistant reply from Explore or Edit;
 **Inspect** shows the same reply in a Markdown dialog that updates while open.
 Collect results also offer an **Inspect** link for the final reply or verified diff.
 While either view is open, the client polls
@@ -447,6 +451,12 @@ not valid JSON keeps the raw view. While the parent runs, the composer counts
 helpers it started that have not reported; after it ends, the count comes from
 the inbox's `pending_child_results`. Helper usage is listed separately from the
 parent's counters.
+
+For Edit, Inspect and Collect also show host-observed file effects separately
+from Markdown, even when the Helper fails or has no reply. Cancellation is not
+rollback. Inspect may still update an unconfirmed result while a worker exits.
+If a live receipt is no longer available, check the workspace; the client
+does not treat a missing record as evidence that no changes applied.
 
 **Enable agent teamwork** in the model menu is a browser preference sent as
 `"delegation": false` on `POST /sessions` and `POST /sessions/{id}/restore`
@@ -471,6 +481,13 @@ tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
 Steer rejects mode changes. Strict, fake, and container wiring keeps its
 static `Ask first`, `Demo tools`, or `Container` label.
+
+Eligible teamwork-enabled local development tasks also show **Allow Helpers
+to edit files** in the tool-mode menu. It is off by default, is not a saved
+preference, and is consumed by the next Send or Queue, not by Steer.
+Turning off teamwork or choosing **Read only** clears it. To avoid conflicting
+writes, use Propose if another tool or editor is modifying the same files;
+wait until Collect before running mutating validation on assigned files.
 
 The **context meter** shows the latest task request's
 `estimated_input_tokens / context_window_tokens` as a ring and percentage. Its

@@ -8,6 +8,10 @@ through its ordinary tools. This is product behavior;
 [03 - Subagents](03-subagents.md) describes how to divide development work on
 this repository.
 
+[Writable Helpers](15-writable-helpers.md) adds the separately authorized
+Edit role for local Web/desktop development. The Explore and Propose
+contracts below remain read-only, including in the TUI.
+
 The runtime foundation uses an ephemeral child runtime for each accepted
 exploration and a run-owned job registry. It accepts a host-selected provider
 and host-supplied project-jailed read registrations, returns a bounded result

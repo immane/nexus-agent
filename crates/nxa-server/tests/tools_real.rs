@@ -14,10 +14,10 @@ use serde_json::Value;
 static ROOTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Isolated jail root with one readable fixture, removed on drop.
-struct FixtureRoot(std::path::PathBuf);
+pub(super) struct FixtureRoot(pub(super) std::path::PathBuf);
 
 impl FixtureRoot {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!(
             "nxa-server-real-tools-{}-{}",
             std::process::id(),
@@ -73,7 +73,7 @@ fn address(port: u16) -> String {
     format!("127.0.0.1:{port}")
 }
 
-fn round_trip(port: u16, raw: &str) -> (u16, Value) {
+pub(super) fn round_trip(port: u16, raw: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(address(port)).expect("loopback connects");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -92,7 +92,7 @@ fn round_trip(port: u16, raw: &str) -> (u16, Value) {
     (status, serde_json::from_str(payload).expect("JSON body"))
 }
 
-fn post(port: u16, path: &str, body: &str) -> (u16, Value) {
+pub(super) fn post(port: u16, path: &str, body: &str) -> (u16, Value) {
     round_trip(
         port,
         &format!(
@@ -136,7 +136,7 @@ fn spawn_tools(mode: nxa_server::ToolsMode) -> u16 {
 
 /// Waits for the terminal event, then returns exactly `wanted` tool
 /// outcomes. Tool completion alone does not mean the run slot is idle.
-fn tool_outcomes(port: u16, session: &str, run: &str, wanted: usize) -> Vec<Value> {
+pub(super) fn tool_outcomes(port: u16, session: &str, run: &str, wanted: usize) -> Vec<Value> {
     let mut stream = TcpStream::connect(address(port)).expect("loopback connects");
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
