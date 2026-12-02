@@ -1,0 +1,316 @@
+# Native Windows port and release plan
+
+Status: The project owner agreed to a native Windows port with limited changes
+to existing crates, no new macOS development tools, and no increase in the
+macOS DMG size. A test-only AppContainer candidate is available for the first
+stage. No native Windows build, sandbox behavior, or package has been accepted.
+
+## 1. Goal and release scope
+
+Ship a native nxa release for **Windows 11 x64**, targeting
+`x86_64-pc-windows-msvc`. A user should be able to open an existing NTFS
+checkout in the Windows desktop app or terminal, work on it in place, and run
+ordinary Windows tools such as PowerShell, Git for Windows, and MSBuild under
+nxa's existing authorization and resource limits. Do not require users to move
+their projects into WSL, change toolchains, or install WSL to use local tools.
+
+The first public Windows release must support the existing product workflows
+where they are available for the equivalent frontend:
+
+- Native desktop with the embedded Web UI, browser access to the loopback
+  server, TUI, and CLI dispatch/configuration. Headless remains a scripted test
+  runner, not a new live-provider frontend.
+- Live provider access with verified HTTPS, project selection, local file
+  tools and sandboxed execution, existing tool modes and approvals,
+  cancellation, Skills, and private saved-session restore where enabled.
+- Web/desktop command plugins, including the optional bridge to selected local
+  stdio MCP tools, and existing Helper roles, including explicitly opted-in
+  Edit Helpers on eligible local Web/desktop runs.
+- The opt-in Linux-container backend on a declared and validated Windows
+  Docker configuration. It remains experimental and separate from native
+  command sandboxing; Docker is not required for ordinary local operation.
+
+Feature parity means preserving the existing workflows and their restrictions,
+not enabling features on frontends where they do not exist today or promising
+compatibility with every Windows tool. Development can proceed in slices; an
+incomplete slice is not a release. Windows 10, ARM64, remote Docker engines,
+and a separately supported WSL product mode are out of scope for the first
+release. Select the minimum supported Windows 11 build only after the sandbox
+and desktop prerequisites are verified.
+
+This is follow-on work to the
+[original platform decision](../design/decisions/00-project-foundation.md#decision),
+which deferred Windows for the initial release. Do not reopen the current
+macOS/Linux release for unrelated refactors or dependency upgrades.
+
+## 2. Architecture and change budget
+
+Add one Windows-only platform crate, provisionally `crates/nxa-windows`.
+Keep OS APIs, resource ownership, and platform-specific dependencies there.
+Use target-specific Cargo dependencies and compile-time selection. Add a
+second crate only if a real privilege or process boundary requires it; a
+source module is enough to separate ordinary responsibilities.
+
+| Area | Proposed responsibility |
+| --- | --- |
+| New `crates/nxa-windows` | Narrow Windows primitives for handle-bound file access, file identity and replacement, private storage permissions, process I/O and lifecycle, and sandbox integration. Own any necessary Win32 FFI and document safety and ownership assumptions. Do not depend on `nxa-tools`, session storage, or the frontends. |
+| [`nxa-tools`](../../crates/nxa-tools), [`nxa-permissions`](../../crates/nxa-permissions) | Select platform implementations and adapt Windows paths and protected locations. Keep tool schemas, output limits, scope and approval checks, and Helper leases with their existing owners. Do not replace the Unix backends just to share code. |
+| [`nxa-config`](../../crates/nxa-config), [`nxa-session`](../../crates/nxa-session) | Select Windows application paths and private file operations. Preserve configuration and session formats, locking, recovery, and atomic-write semantics. |
+| [`nxa-server`](../../crates/nxa-server), [`nxa-tui`](../../crates/nxa-tui) | Limit changes to necessary composition, native folder selection, terminal/clipboard integration, and private diagnostics. Reuse the same server and Web assets; do not create a Windows fork of either. |
+| [`nxa-openai`](../../crates/nxa-openai) | Keep provider protocols and credential routing unchanged. Validate how the existing verified TLS helper and CA trust are supplied on Windows; platform fixes only if required. |
+| [`nxa-container`](../../crates/nxa-container) | Limit Windows changes to host transport, local-engine validation, process/ownership lifecycle, mount paths, and host network policy. Retain the Linux worker protocol. |
+| `packaging/windows/` | Own the Windows desktop launcher, CLI entry-point packaging, installer/archive, and Windows-specific release assets and image recipes. |
+| [`nxa-core`](../../crates/nxa-core), [`nxa-runtime`](../../crates/nxa-runtime) | Target **zero changes**. Reuse `ToolPort`, `ToolRegistration`, `SessionStore`, and the existing Edit Helper authority interface. If a shared contract or policy change turns out to be necessary, surface the blocker and review it separately before editing. |
+
+Do not move authorization into the launcher, the installer, or a sandbox
+wrapper. The runtime still decides whether a call may run, with what scope and
+approval; platform code enforces the corresponding OS restrictions. Preserve
+the [accepted tool defaults](../design/decisions/01-first-release-defaults.md#decisions),
+including exact-call approval, read-only denial, bounded work, non-persistent
+grants, and no rollback claim on cancellation.
+
+### Existing seams and blockers
+
+- The [server tool composition](../../crates/nxa-server/src/server.rs) and TUI
+  currently select concrete tools. `--tools fake` is not a build seam and
+  cannot substitute for real tools. The
+  [filesystem](../../crates/nxa-tools/src/fs_access.rs) and
+  [command execution](../../crates/nxa-tools/src/exec.rs) implementations rely
+  on Unix primitives. Introduce platform selection at these boundaries.
+- [`nxa-permissions`](../../crates/nxa-permissions/src/lib.rs) builds the
+  development policy using a Unix-oriented home and protected-path list.
+  Windows path identity must agree between policy, tool dispatch, and
+  [Helper file ownership](15-writable-helpers.md), not just in one executor.
+- [`nxa-session`](../../crates/nxa-session/src/lib.rs) refuses private
+  persistent storage on non-Unix today; the non-Unix
+  [configuration write path](../../crates/nxa-config/src/store.rs) does not
+  enforce owner-only permissions. These are release blockers, not permission
+  to silently fall back to ephemeral history or an unprotected secret file.
+- The current [native archive builder](../../scripts/package-release.py) and
+  launch scripts are POSIX-specific. Do not change the existing Unix archive
+  layout or force Windows into its installer assumptions.
+
+## 3. Implementation stages
+
+### A. Prove the native command boundary first
+
+Use [Codex's Windows sandbox](https://developers.openai.com/codex/windows/windows-sandbox)
+and its [platform-specific Rust crate](https://github.com/openai/codex/tree/main/codex-rs/windows-sandbox-rs)
+as architecture references, not adopted dependencies. Compare supported
+Windows mechanisms, including MXC if independently available to nxa. Verify
+API availability, OS builds, redistribution or licensing conditions,
+administrator provisioning, enterprise policy, and the enforced filesystem
+and network behavior before choosing. A Job Object may contribute lifecycle
+control; it is not a substitute for filesystem or network isolation.
+
+The first [probe](../../crates/nxa-windows/tests/appcontainer.rs) uses the
+public [AppContainer APIs](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation)
+with no network capabilities. It uses one disposable profile, an NTFS fixture
+created with explicit ACLs, and fixed PowerShell scripts. The job owns each
+process before its primary thread is resumed. The checks cover a workspace
+build invoking `cmd.exe`, parent and child access to the same synthetic files
+and reachable loopback listener, cancellation, and timeout. No existing
+project ACL or firewall rule is changed. The package uses the version of
+`windows-sys` already in the lockfile, as a Windows-only test dependency.
+
+The [Windows CI workflow](../../.github/workflows/windows-port.yml) compiles
+and links the probe without running it. On a non-elevated Windows 11 x64 test
+account with a local NTFS temp directory and the in-box Windows PowerShell,
+run from the repository root:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_fixed_fixture -- --ignored --nocapture
+```
+
+The result is only initial feasibility evidence. The isolated fixture is not
+a normal checkout and the copy-based build is not MSBuild. Passing does not
+cover general offline enforcement, online networking, streaming I/O,
+production failure paths, or the privileges and ACLs needed for arbitrary
+existing projects. The probe must not be used to run user or model commands.
+
+- [ ] Build and run a focused Windows x64 proof with a normal, non-elevated
+      app and a disposable NTFS project. Run a representative PowerShell
+      build and confirm that its subprocesses work inside the boundary.
+- [ ] Verify approved writes, denied out-of-scope writes and protected reads,
+      controlled online/offline networking through local fixtures, and the
+      same restrictions for child processes. Use no live secrets.
+- [ ] Verify bounded I/O, timeout, cancellation, and process-tree cleanup.
+      Report unconfirmed effects and cleanup honestly; do not retry with more
+      authority. Verify no command starts when enforcement is unavailable.
+- [ ] Record the Windows build, toolchain, selected mechanism, privileges,
+      required provisioning, commands, and evidence. A successful launch is
+      not evidence that restrictions held.
+
+Do not proceed to a release implementation until this gate passes on a
+declared Windows configuration. If a sandbox cannot enforce a required
+policy, stop and review the platform baseline or design; do not fall back to
+unrestricted PowerShell, Git Bash, or silently to WSL.
+
+### B. Implement NTFS tools and shared path identity
+
+Bind access to a verified project root. Use filesystem-aware identity for
+scope and Helper reservations; string normalization or a prefix check alone
+is not sufficient. Handle or explicitly refuse unsupported path types rather
+than inferring Unix behavior from a translated path.
+
+- [ ] Bring up bounded read/list/search, project-image access, and scoped
+      Skills. Test spaces, Unicode, long paths, drive boundaries, case aliases,
+      and rejection or safe handling of links, junctions, other reparse
+      points, and device/UNC paths.
+- [ ] Add write/patch with the existing no-clobber, exact-match, and stale
+      content guarantees. Verify concurrent edits, hard links, locked files,
+      replacement failures and cleanup, and preservation of supported
+      metadata. Do not weaken guarantees for existing Unix tools.
+- [ ] Exercise development, strict, and read-only policy using the same Windows
+      path identity at approval and dispatch. Demonstrate that an Edit Helper
+      can patch its assigned files only, aliases cannot bypass reservations,
+      and revocation cannot grant a new commit. Reservations are not OS locks
+      against independent writers.
+- [ ] Integrate the proven executor with `host_exec` and command plugins,
+      including literal structured input, session-mode process ownership,
+      revocation, timeout, and cleanup. Keep approved argument boundaries
+      intact when launching native programs; do not add an implicit shell.
+
+### C. Bring up persistence and native frontend composition
+
+- [ ] Select per-user Windows locations for config, saved sessions, logs and
+      WebView data; keep them outside project roots. Enforce private Windows
+      ACLs on creation and replacement, and avoid unsafe reparse targets.
+      Validate concurrent writer refusal, journal recovery, and restore with
+      no replay or restored approvals. Do not substitute an unprotected file
+      if private storage cannot be opened.
+- [ ] Keep existing configuration and credential formats unless a separately
+      reviewed change is required. Validate environment references, stored
+      keys, and absence of secrets in child environments, URLs, logs, and
+      diagnostics. Verify HTTPS against controlled positive and negative
+      certificate cases; do not disable verification or rely on a developer's
+      PATH for packaged TLS.
+- [ ] Build native CLI, TUI and `nxa-server`. Validate Windows Terminal
+      rendering, input, cancellation, clipboard behavior, and terminal
+      restoration. Verify authenticated loopback HTTP/SSE, project selection,
+      approval, and saved-session flows using local fixtures. Keep shared Web
+      changes small and only where platform integration requires them.
+
+### D. Validate the optional container path separately
+
+The current [workload recipe](../../containers/workload/Dockerfile) is pinned
+to arm64. The host implementation also has Unix-specific process and socket
+assumptions. These are separate from the native command sandbox.
+
+- [ ] Provide reviewed, digest-pinned amd64 gateway/workload inputs where
+      needed; preserve the existing worker protocol, image selection, and
+      lifecycle limits. Do not replace the existing macOS/Linux recipes.
+- [ ] Select and validate a supported local Docker engine configuration.
+      Verify trusted engine selection, Windows project bind behavior,
+      worker readiness, cleanup/quarantine, and end-to-end file and command
+      effects. Do not weaken local-engine checks or expose the Docker socket
+      to model commands.
+- [ ] Validate the declared gateway behavior with controlled network
+      fixtures, including online/offline modes and host/LAN and metadata
+      restrictions. Follow the existing
+      [container validation notes](../../containers/README.md#validation-status)
+      and record Windows-specific limits. Keep the experimental label; a
+      passing workload does not establish general isolation.
+
+### E. Package and verify the Windows release
+
+- [ ] Put a thin WebView2 launcher in `packaging/windows/`. Reuse the existing
+      embedded Web UI and one-use desktop login flow. Use a trusted bundled
+      server path, verify that the owned instance is ready, and keep server
+      tokens out of command arguments, navigation URLs, and logs. Do not
+      kill or adopt an unrelated listener to resolve a port conflict.
+- [ ] Restrict embedded navigation to the local app origin; handle external
+      links outside the privileged desktop surface. Verify native folder
+      selection, close/reopen, logout, restart, and process cleanup. Use
+      [WebView2 Evergreen](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+      as the candidate; detect a missing Runtime and report the requirement
+      rather than silently downloading a dependency.
+- [ ] Build an x64 archive for initial testing, then select the public installer
+      format and signing approach. Include versioned artifacts, checksums,
+      license, build provenance and documented prerequisites. A checksum
+      detects corruption; it is not a publisher signature.
+- [ ] On a clean Windows 11 x64 system, verify install, first launch, upgrade,
+      uninstall, and a supported recovery path. Preserve user data across
+      normal upgrades and uninstalls. No machine-wide configuration changes
+      or prerequisite installation without explicit user consent.
+
+## 4. Development and validation workflow
+
+**Mac development must require no new tools.** Do not install a Windows Rust
+target, cross-compiler, Windows SDK, emulator, VM, or other prerequisite on
+the developer's Mac. Edit and run existing macOS checks with the current
+toolchain. A successful macOS build says nothing about Windows compilation.
+
+| Where | What to validate |
+| --- | --- |
+| Existing Mac | Format and test affected packages with existing tools and default features. Build the macOS DMG for the release size comparison. Run Cargo checks sequentially as documented in the [testing guide](../testing.md). |
+| Existing Ubuntu CI | Keep the Unix regression signal. Run the applicable existing behavior tests, lints, and docs checks without changing historical defaults or weakening existing assertions. |
+| GitHub-hosted Windows x64 CI | In the first implementation slice, build targeted packages natively with the MSVC toolchain. Add deterministic tests for paths, files, tool registration, and loopback behavior as each slice lands. Expand package and feature coverage as ports become available. Do not treat the CI runner as a representative Windows desktop or assume sandbox capabilities from the runner label. |
+| Clean Windows 11 x64 host or VM | Start here during the first sandbox slice, not after implementation. Validate real isolation, cancellation, WebView2, native terminal behavior, Docker, and installer lifecycle on explicitly supported configurations. A Windows ARM VM or an emulated x64 process is not the x64 release gate. |
+
+Use focused PRs and deterministic mock providers and tools. Shared/default
+macOS and Linux behavior must remain green throughout the port. Document
+missing platform capabilities as blocked or unverified, not as skipped passes.
+Record the exact revision, OS/build, toolchain, feature flags, test commands,
+results, and skipped cases for acceptance. Do not publish packages or run paid
+providers as part of routine validation.
+
+### macOS package size gate
+
+Adding a workspace member or a Windows dependency entry to `Cargo.lock` does
+not by itself add bytes to the macOS app. A shared dependency upgrade, feature
+change, or embedded Web asset can. Inspect the macOS `nxa-server` dependency
+graph and packaged inventory; Windows-only libraries and assets must not be
+bundled or linked.
+
+1. Before implementation, record a clean baseline commit and the exact byte
+   sizes of its DMG and bundled `nxa-server`. Do not use a rounded README
+   figure or an older artifact as the comparison.
+2. Rebuild the candidate with the same
+   [macOS packaging script](../../scripts/package-macos-dmg.sh), Apple Silicon
+   host, toolchains, `release-package` profile, features, and packaging settings.
+   Keep the outputs separate. Record both artifact sizes in bytes and check
+   that the package contains no Windows files.
+3. The candidate DMG must be **no larger than the baseline** and must still be
+   **strictly below 1,474,560 bytes**, the existing script limit. If results
+   vary, repeat both builds under matched conditions and identify the cause;
+   do not assume an increase is local measurement noise. If a comparable
+   baseline cannot be built, the gate is unverified.
+
+See [existing package measurements](../measurements.md#macos-desktop-package-size)
+for methodology and historical results, not a substitute for this baseline.
+
+The first probe's macOS comparison is blocked at the Swift launcher build,
+before the baseline DMG is created. The installed Command Line Tools reported
+the known `SwiftBridging` module redefinition; retrying with an invocation-only
+VFS overlay did not restore standard-library loading. No local tooling or
+system configuration was changed. The `dbb182a` baseline and a fresh
+candidate `aarch64-apple-darwin` build with Rust 1.99.0, `release-package`,
+and `nxa-server/container` produced byte-identical server binaries
+(3,286,512 bytes). This checks dependency isolation for the probe, but
+does not pass the DMG gate.
+
+## 5. Open decisions and release readiness
+
+- Which documented native sandbox can nxa use independently, with what exact
+  Windows build floor and privileges, and can ordinary toolchains run under it?
+- Which Windows user-data locations and native TLS dependency distribution
+  preserve privacy and certificate verification with the least change?
+- Which Docker backend and version, WebView2 Runtime prerequisite, and signed
+  distribution format will the first release declare?
+
+Release only when stages A–E, existing-platform regressions, and the macOS
+size gate all pass. Document the supported platform matrix and remaining
+limitations before labeling the port complete. If a required capability or
+compatible Windows test environment is unavailable, call out the blocker
+instead of replacing the capability with a mock or relabeling a preview.
+
+## 6. Optional coding-assistant workflow
+
+Keep one main model for continuity: GPT-6.2 Sol at `high` for implementation
+and integration, `xhigh` for sandbox, NTFS, and permission-boundary work, and
+`medium` for routine edits when useful. If a second model is available, use
+Claude Opus 5.5 at `high` for an independent review of fail-closed behavior and
+Unix regressions before release. These are workflow suggestions, not project
+dependencies or a requirement to use a paid provider. Native Windows test
+evidence and the macOS byte comparison, not model review, decide acceptance.

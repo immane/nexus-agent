@@ -1,0 +1,30 @@
+name: Windows port
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-port.yml'
+      - 'crates/nxa-windows/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe-build:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Compile and link the x64 probe
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer --no-run
+      - name: Check Windows probe lints
+        run: cargo clippy -p nxa-windows --target x86_64-pc-windows-msvc --locked --all-targets -- -D warnings
