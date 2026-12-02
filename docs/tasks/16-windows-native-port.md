@@ -295,7 +295,9 @@ arbitrary project path. The host replaces a fixed, test-owned file, not a
 path selected by the sandbox. A pass is not a decision to use staging in the
 product, and does not prove DACL preservation, handle-bound path validation,
 concurrent modification safety, or rollback for other `ReplaceFileW` errors.
-This additional probe is pending native Windows validation.
+This probe passed on the validation host recorded below; the result remains
+specific to the disposable fixture and does not establish the same behavior
+for a real checkout.
 
 **Junction and hard-link check.** `appcontainer_ntfs_alias_fixture` creates a
 junction and a hard link in the disposable workspace, pointing to a protected
@@ -311,7 +313,8 @@ single byte and EOF on stdin, drains 128 KiB plus a marker on each output
 pipe, and retains only 1 KiB per pipe. It repeats this while cancelling an
 active child and requires both job cleanup and output EOF. The fixed small
 input does not establish arbitrary-size stdin streaming or backpressure
-behavior for a production executor.
+behavior for a production executor. On the validation host recorded below,
+this probe failed at the post-cleanup EOF check.
 
 **Failed admission.** `appcontainer_failed_admission_fixture` gives a
 suspended child a valid AppContainer token but requires a different test
@@ -320,10 +323,36 @@ a subsequent launch with the correct profile must create it. This tests a
 real pre-resume identity mismatch without weakening or bypassing the sandbox.
 It does not inject every setup failure.
 
-Apart from the previously reported three probes, these experiments and the
-expanded nested network checks are pending validation on Windows. Record
-the results by exact name, including failed and blocked cases, and do not
-turn a failure into a pass by disabling isolation.
+**Validation record (2026-12-02).** A non-elevated Windows 11 x64 build 26200
+host with Windows PowerShell 5.1 and the in-box x64 .NET Framework MSBuild
+ran the six local probes at commit `a518a36`:
+
+| Probe | Result | Duration |
+| --- | --- | --- |
+| `appcontainer_fixed_fixture` | Pass | 14.75s |
+| `appcontainer_msbuild_fixture` | Pass | 1.59s |
+| `appcontainer_checkout_replace_fixture` | Pass | 1.05s |
+| `appcontainer_ntfs_alias_fixture` | Pass | 1.10s |
+| `appcontainer_process_io_fixture` | Fail | 2.31s, repeated at 2.46s |
+| `appcontainer_failed_admission_fixture` | Pass | 0.29s |
+
+`appcontainer_process_io_fixture` failed twice with:
+
+````text
+probe workspace cleanup could not be confirmed:
+The process cannot access the file because it is being used by another process. (os error 32)
+
+Error: Custom { kind: Other, error:
+"stdout/stderr EOF could not be confirmed after job cleanup" }
+````
+
+The failure is reproducible and leaves the standard-I/O and cleanup
+requirements unverified. The other five local probes passed. The LAN and
+internet probes were **blocked** because no controlled endpoints were
+provided (`NXA_PROBE_LAN_ENDPOINT` and `NXA_PROBE_INTERNET_ENDPOINT` were
+unset); this record did not change network or firewall settings. Record
+results by exact name, including failed and blocked cases, and do not turn a
+failure into a pass by disabling isolation.
 
 With a native Rust toolchain already available, the equivalent source command
 from the repository root is below. Substitute any additional test name
