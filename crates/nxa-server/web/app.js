@@ -135,6 +135,10 @@ const dom = {
   toolsModeMenu: document.querySelector('#tools-mode-menu'),
   toolsModeAuto: document.querySelector('#tools-mode-auto'),
   toolsModeReadOnly: document.querySelector('#tools-mode-read-only'),
+  toolsModeAnnouncement: document.querySelector('#tools-mode-announcement'),
+  composerModeHint: document.querySelector('#composer-mode-hint'),
+  toolsModeHelper: document.querySelector('#tools-mode-helper'),
+  allowHelperEdits: document.querySelector('#allow-helper-edits'),
   appBackdrop: document.querySelector('#app-backdrop'),
   backgroundPreview: document.querySelector('#background-preview'),
   backgroundFile: document.querySelector('#background-file'),
@@ -183,7 +187,6 @@ const dom = {
   teamworkSwitch: document.querySelector('#teamwork-switch'),
   teamworkInfo: document.querySelector('#teamwork-info'),
   teamworkHelp: document.querySelector('#teamwork-help'),
-  allowHelperEdits: document.querySelector('#allow-helper-edits'),
   main: document.querySelector('#main'),
   welcome: document.querySelector('#welcome'),
   welcomeContext: document.querySelector('#welcome-context'),
@@ -7300,6 +7303,10 @@ function updateModelTrigger() {
   renderHelperStatus();
 }
 
+function canChooseToolsMode() {
+  return state.connected && state.projects?.mode === 'development';
+}
+
 function updateToolsModeChip() {
   const mode = state.connected ? state.projects?.mode : '';
   const labels = {
@@ -7310,20 +7317,28 @@ function updateToolsModeChip() {
   };
   const entry = labels[mode];
   dom.toolsMode.hidden = !entry;
-  const canChoose = mode === 'development';
+  const canChoose = canChooseToolsMode();
   if (!canChoose) state.readOnlyNextTask = false;
   const readOnly = canChoose && Boolean(state.readOnlyNextTask);
   const canEdit = canChoose && !readOnly && canAllowHelperEdits();
+  const helperHidden = !canEdit;
+  const helperVisibilityChanged = dom.toolsModeHelper.hidden !== helperHidden;
+  const helperDisabled = helperHidden || Boolean(state.submitting);
+  const moveHelperFocus = helperDisabled && document.activeElement === dom.allowHelperEdits;
   if (!canEdit) state.allowHelperEditsNextTask = false;
-  if (dom.allowHelperEdits) {
-    dom.allowHelperEdits.hidden = !canEdit;
-    dom.allowHelperEdits.disabled = !canEdit || Boolean(state.submitting);
-    dom.allowHelperEdits.setAttribute('aria-pressed', String(state.allowHelperEditsNextTask === true));
-  }
+  dom.toolsModeHelper.hidden = helperHidden;
+  dom.allowHelperEdits.disabled = helperDisabled;
+  dom.allowHelperEdits.checked = state.allowHelperEditsNextTask === true;
+  dom.composerModeHint.hidden = !canChoose;
+  if (canChoose) dom.message.setAttribute('aria-describedby', dom.composerModeHint.id);
+  else dom.message.removeAttribute('aria-describedby');
   dom.toolsMode.disabled = !canChoose;
-  if (!canChoose) hidePopoverIfOpen(dom.toolsModeMenu);
+  if (!canChoose) {
+    dom.toolsModeAnnouncement.textContent = '';
+    hidePopoverIfOpen(dom.toolsModeMenu);
+  }
   if (!entry) return;
-  const label = readOnly ? 'Read only' : state.allowHelperEditsNextTask ? 'Helper edits allowed' : entry[0];
+  const label = readOnly ? dom.toolsModeReadOnly.textContent : entry[0];
   dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
   dom.toolsMode.title = readOnly ? 'Read and search only. Edits and commands are blocked for the next task.' : entry[1];
@@ -7331,6 +7346,10 @@ function updateToolsModeChip() {
   dom.toolsModeAuto.title = entry[1];
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
   dom.toolsModeReadOnly.setAttribute('aria-pressed', String(readOnly));
+  if (canChoose && (helperVisibilityChanged || moveHelperFocus) && popoverIsOpen(dom.toolsModeMenu)) {
+    if (helperVisibilityChanged) positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');
+    if (moveHelperFocus) (readOnly ? dom.toolsModeReadOnly : dom.toolsModeAuto).focus();
+  }
 }
 
 function canAllowHelperEdits() {
@@ -7341,11 +7360,11 @@ function canAllowHelperEdits() {
 }
 
 function chooseToolsMode(readOnly) {
-  if (dom.toolsMode.disabled) return;
+  if (!canChooseToolsMode() || Boolean(state.readOnlyNextTask) === readOnly) return;
   state.readOnlyNextTask = readOnly;
   updateToolsModeChip();
-  hidePopoverIfOpen(dom.toolsModeMenu);
-  dom.toolsMode.focus();
+  const selected = readOnly ? dom.toolsModeReadOnly : dom.toolsModeAuto;
+  dom.toolsModeAnnouncement.textContent = `${selected.textContent} for the next task.`;
 }
 
 function renderHelperStatus() {
@@ -7930,14 +7949,24 @@ dom.contextPanel.addEventListener('toggle', (event) => {
 });
 dom.toolsModeAuto.addEventListener('click', () => chooseToolsMode(false));
 dom.toolsModeReadOnly.addEventListener('click', () => chooseToolsMode(true));
-dom.allowHelperEdits.addEventListener('click', () => {
-  if (dom.allowHelperEdits.disabled || !canAllowHelperEdits()) return;
-  state.allowHelperEditsNextTask = !state.allowHelperEditsNextTask;
+dom.allowHelperEdits.addEventListener('change', () => {
+  if (!dom.allowHelperEdits.disabled && canChooseToolsMode() && canAllowHelperEdits()) {
+    state.allowHelperEditsNextTask = dom.allowHelperEdits.checked;
+  }
   updateToolsModeChip();
 });
+dom.toolsModeMenu.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  hidePopoverIfOpen(dom.toolsModeMenu);
+  dom.toolsMode.focus();
+});
 dom.toolsModeMenu.addEventListener('toggle', (event) => {
-  dom.toolsMode.setAttribute('aria-expanded', String(event.newState === 'open'));
-  if (event.newState === 'open') positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');
+  const open = event.newState === 'open';
+  dom.toolsMode.setAttribute('aria-expanded', String(open));
+  if (!open) return;
+  positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');
+  (state.readOnlyNextTask ? dom.toolsModeReadOnly : dom.toolsModeAuto).focus();
 });
 dom.menuModel.addEventListener('click', () => showMenuView(dom.menuModels));
 dom.menuEffort.addEventListener('click', () => showMenuView(dom.menuEfforts));
@@ -8860,16 +8889,33 @@ dom.message.addEventListener('paste', (event) => {
   event.preventDefault();
   addDraftAttachments(files);
 });
-dom.message.addEventListener('blur', closeComposerMenu);
-dom.message.addEventListener('click', () => refreshComposerMenu());
-dom.message.addEventListener('compositionstart', closeComposerMenu);
+let leaveComposerOnTab = false;
+dom.message.addEventListener('blur', () => {
+  leaveComposerOnTab = false;
+  closeComposerMenu();
+});
+dom.message.addEventListener('click', () => {
+  leaveComposerOnTab = false;
+  refreshComposerMenu();
+});
+dom.message.addEventListener('compositionstart', () => {
+  leaveComposerOnTab = false;
+  closeComposerMenu();
+});
 dom.message.addEventListener('compositionend', () => refreshComposerMenu());
 dom.message.addEventListener('input', (event) => {
   updateControls();
   if (!event.isComposing) refreshComposerMenu();
 });
-dom.message.addEventListener('keydown', (event) => {
-  if (event.isComposing || event.keyCode === 229) return;
+function handleComposerKeydown(event) {
+  const leaveOnTab = leaveComposerOnTab;
+  leaveComposerOnTab = false;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  const plainKey = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+  // Escape keeps normal forward navigation accessible when Tab is a shortcut.
+  if (plainKey && event.key === 'Escape' && canChooseToolsMode()) leaveComposerOnTab = true;
+  if (plainKey && event.key === 'Tab' && leaveOnTab) return;
+
   if (!composerPalette.hidden) {
     const row = composerMenu.rows[composerMenu.selected];
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) closeComposerMenu();
@@ -8879,10 +8925,10 @@ dom.message.addEventListener('keydown', (event) => {
       return;
     }
     if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)
-      || (event.key === 'Tab' && !event.shiftKey && row?.directory)) {
+      || (event.key === 'Tab' && plainKey && row?.directory)) {
       event.preventDefault();
       if (event.key === 'Escape') closeComposerMenu();
-      else acceptComposerOption(composerMenu.selected);
+      else if (event.key !== 'Tab' || !event.repeat) acceptComposerOption(composerMenu.selected);
       return;
     }
     if (event.key === 'Backspace' && composerMenu.directory && !composerMenu.token.query) {
@@ -8892,10 +8938,16 @@ dom.message.addEventListener('keydown', (event) => {
       return;
     }
   }
+  if (event.key === 'Tab' && plainKey && canChooseToolsMode()) {
+    event.preventDefault();
+    if (!event.repeat) chooseToolsMode(!state.readOnlyNextTask);
+    return;
+  }
   if (event.key !== 'Enter' || event.shiftKey) return;
   event.preventDefault();
   dom.composer.requestSubmit();
-});
+}
+dom.message.addEventListener('keydown', handleComposerKeydown);
 dom.composer.addEventListener('submit', (event) => {
   event.preventDefault();
   void sendMessage();

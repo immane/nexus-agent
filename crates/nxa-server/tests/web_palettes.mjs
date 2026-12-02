@@ -19,9 +19,12 @@ const palettes = [...css.matchAll(/:root\[data-theme="([\w-]+)"\],\n\.theme-prev
   });
 palettes.unshift(['graphite', base]);
 
-function luminance(hex) {
-  const channels = [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255)
-    .map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+function rgb(hex) {
+  return [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255);
+}
+
+function luminance(srgb) {
+  const channels = srgb.map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
 }
 
@@ -41,9 +44,20 @@ test('every palette keeps text, muted text, links, and button labels at WCAG AA 
   const failures = [];
   for (const [name, colors] of palettes) {
     for (const [text, surface] of pairs) {
-      const ratio = contrast(colors[text], colors[surface]);
+      const ratio = contrast(rgb(colors[text]), rgb(colors[surface]));
       if (ratio < 4.5) failures.push(`${name}: ${text} on ${surface} is ${ratio.toFixed(2)}`);
     }
   }
   assert.deepEqual(failures, []);
+});
+
+test('keyboard-focused row fills keep foreground and status text readable', () => {
+  for (const [name, colors] of palettes) {
+    const base = rgb(colors.bg);
+    const fill = rgb(colors['accent-soft']).map((channel, index) => channel * 0.45 + base[index] * 0.55);
+    for (const text of ['fg', 'muted', 'accent', 'danger', 'warning']) {
+      const ratio = contrast(rgb(colors[text]), fill);
+      assert.ok(ratio >= 4.5, `${name}: ${text} on keyboard focus fill is ${ratio.toFixed(2)}`);
+    }
+  }
 });

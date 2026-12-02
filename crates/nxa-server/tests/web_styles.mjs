@@ -70,10 +70,39 @@ test('dropdown focus uses a fill cue instead of a thick frame', () => {
   assert.match(rule('select:focus'), /background-color:\s*var\(--accent-soft\)\s*;/);
 });
 
+test('keyboard focus uses local cues instead of an outer ring', () => {
+  assert.match(rule(':focus-visible'), /outline-offset:\s*-2px\s*;/);
+  const regions = rule('#main:focus-visible,\n#image-lightbox:focus-visible');
+  assert.match(regions, /outline:\s*none\s*;/);
+  const scroll = rules.find(({ selectors }) => selectors.includes('.sidebar-scroll, .reasoning-body, pre, .md-table-wrap'));
+  assert.match(scroll?.body ?? '', /outline-color:\s*var\(--focus-fallback,\s*transparent\)\s*;/);
+  assert.match(scroll.body, /box-shadow:\s*inset 2px 0 var\(--accent\)\s*;/);
+  const rows = rules.find(({ selectors }) => selectors.includes('.tree-project-toggle, .tree-session-open, .project-action'));
+  assert.match(rows?.body ?? '', /background-color:\s*color-mix\(in srgb, var\(--accent-soft\) 45%, var\(--bg\)\)\s*;/);
+  assert.match(rows.body, /box-shadow:\s*inset 3px 0 var\(--accent\)\s*;/);
+});
+
 test('framed controls keep their normal border', () => {
   assert.match(rule('button,\nselect,\ninput'), /border:\s*1px solid var\(--line\)\s*;/);
   assert.match(rule('.composer'), /border:\s*1px solid var\(--line\)\s*;/);
-  assert.match(rule('.composer:focus-within'), /border-color:\s*var\(--accent\)\s*;/);
+});
+
+test('composer only highlights its frame when the message field has focus', () => {
+  const composerFocus = rules.filter(({ selectors }) => selectors.startsWith('.composer:has(textarea:focus)'));
+  assert.ok(composerFocus.some(({ body }) => /border-color:\s*var\(--accent\)\s*;/.test(body)));
+  assert.equal(rule('.composer:focus-within'), '');
+  assert.match(rule('.composer textarea:focus-visible'), /outline:\s*none\s*;/);
+});
+
+test('appearance options mark the visible label separately from selection', () => {
+  for (const selector of [
+    '.segmented input:focus-visible + span',
+    '.theme-card:has(input:focus-visible) .theme-card-name',
+    '.background-tile-apply:focus-visible .background-tile-name',
+  ]) {
+    assert.match(rule(selector), /text-decoration:\s*underline 2px\s*;/, selector);
+  }
+  assert.match(css, /@media \(forced-colors: active\) \{[\s\S]*?--focus-fallback:\s*Highlight\s*;/);
 });
 
 test('run status uses spare footer space regardless of text length', () => {
