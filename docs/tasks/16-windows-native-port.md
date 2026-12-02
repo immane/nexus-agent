@@ -113,10 +113,36 @@ and reachable loopback listener, cancellation, and timeout. No existing
 project ACL or firewall rule is changed. The package uses the version of
 `windows-sys` already in the lockfile, as a Windows-only test dependency.
 
-The [Windows CI workflow](../../.github/workflows/windows-port.yml) compiles
-and links the probe without running it. On a non-elevated Windows 11 x64 test
-account with a local NTFS temp directory and the in-box Windows PowerShell,
-run from the repository root:
+The [Windows CI workflow](../../.github/workflows/windows-port.yml) compiles,
+links, and lints the probe without running it. It uploads
+`nxa-windows-appcontainer-probe-x64` as a short-lived Actions artifact, not as
+a signed release. Download it from a trusted run for the revision under
+review, extract it, and open PowerShell in the extracted directory. No Rust
+toolchain or source checkout is needed on the acceptance host. Use a
+**non-elevated Windows 11 x64** test account with a local NTFS temp directory
+and the in-box Windows PowerShell:
+
+```powershell
+$expected = ((Get-Content -LiteralPath .\SHA256SUMS -TotalCount 1) -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath .\nxa-windows-appcontainer-probe.exe -Algorithm SHA256).Hash
+if ($expected -notmatch '^[a-f0-9]{64}$' -or $actual -ne $expected) {
+    throw 'Probe checksum mismatch; do not run it.'
+}
+Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber, OSArchitecture
+.\nxa-windows-appcontainer-probe.exe --exact appcontainer_fixed_fixture --ignored --nocapture
+$probeExitCode = $LASTEXITCODE
+"Probe exit code: $probeExitCode"
+```
+
+Record the Actions run URL, the OS information, and the probe output and exit
+code. Strip machine-specific paths before sharing results. A passing run
+reports **one test passed** with exit code `0`; no tests run is not a pass.
+If startup is blocked, capture the reported error without changing Windows
+security settings or rerunning with elevated privileges. The checksum
+detects corruption, not publisher authenticity.
+
+With a native Rust toolchain already available, the equivalent source command
+from the repository root is:
 
 ```powershell
 cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_fixed_fixture -- --ignored --nocapture
