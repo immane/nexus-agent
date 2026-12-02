@@ -17,9 +17,11 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+    CreateWellKnownSid, EqualSid, FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
     TOKEN_APPCONTAINER_INFORMATION, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
     TOKEN_USER, TokenAppContainerSid, TokenElevation, TokenUser,
+    WinCapabilityPrivateNetworkClientServerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
@@ -31,6 +33,7 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -44,26 +47,40 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 pub(super) struct Profile {
     name: Vec<u16>,
     sid: PSID,
+    private_network: Option<CapabilitySid>,
 }
 
 impl Profile {
     pub(super) fn create(name: &str) -> io::Result<Self> {
+        Self::create_with(name, None)
+    }
+
+    pub(super) fn with_private_network(name: &str) -> io::Result<Self> {
+        Self::create_with(name, Some(CapabilitySid::private_network()?))
+    }
+
+    fn create_with(name: &str, private_network: Option<CapabilitySid>) -> io::Result<Self> {
         let name = wide_z(OsStr::new(name));
         let mut sid = null_mut();
-        // SAFETY: Strings and the output slot are live; a null capability
-        // list with length zero creates a profile without network grants.
+        let capability = private_network.as_ref().map(CapabilitySid::attributes);
+        // SAFETY: Strings, the output slot, and the optional capability
+        // entry and its SID are live for the call.
         let status = unsafe {
             CreateAppContainerProfile(
                 name.as_ptr(),
                 name.as_ptr(),
                 name.as_ptr(),
-                null(),
-                0,
+                capability.as_ref().map_or(null(), from_ref),
+                u32::from(capability.is_some()),
                 &mut sid,
             )
         };
         hresult(status, "create AppContainer profile")?;
-        let profile = Self { name, sid };
+        let profile = Self {
+            name,
+            sid,
+            private_network,
+        };
         if profile.sid.is_null() {
             return Err(io::Error::other(
                 "AppContainer profile did not return a SID",
@@ -89,6 +106,37 @@ impl Profile {
         )?;
         self.name.clear();
         Ok(())
+    }
+}
+
+const SID_WORDS: usize = (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>());
+
+struct CapabilitySid([u32; SID_WORDS]);
+
+impl CapabilitySid {
+    fn private_network() -> io::Result<Self> {
+        let mut sid = Self([0; SID_WORDS]);
+        let mut bytes = size_of_val(&sid.0) as u32;
+        // SAFETY: the array provides aligned writable storage for a SID.
+        check(
+            unsafe {
+                CreateWellKnownSid(
+                    WinCapabilityPrivateNetworkClientServerSid,
+                    null_mut(),
+                    sid.0.as_mut_ptr().cast(),
+                    &mut bytes,
+                )
+            },
+            "create private network capability SID",
+        )?;
+        Ok(sid)
+    }
+
+    fn attributes(&self) -> SID_AND_ATTRIBUTES {
+        SID_AND_ATTRIBUTES {
+            Sid: self.0.as_ptr().cast_mut().cast(),
+            Attributes: SE_GROUP_ENABLED as u32,
+        }
     }
 }
 
@@ -349,14 +397,21 @@ fn launch(
     script: &str,
     env: &[(&str, &OsStr)],
 ) -> io::Result<Handle> {
+    let mut capability = profile
+        .private_network
+        .as_ref()
+        .map(CapabilitySid::attributes);
+    let capability_count = u32::from(capability.is_some());
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid,
+        Capabilities: capability.as_mut().map_or(null_mut(), from_mut),
+        CapabilityCount: capability_count,
         ..SECURITY_CAPABILITIES::default()
     };
     let jobs = [job.0];
     let mut attributes = AttributeList::new()?;
-    // SAFETY: both values are declared before the list and remain alive until
-    // it is deleted. The security and job attributes are installed together.
+    // SAFETY: the values and their referenced SIDs outlive the attribute list.
+    // Win32 only reads the capability SID. Both attributes apply at creation.
     unsafe {
         attributes.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
         attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;

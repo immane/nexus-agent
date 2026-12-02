@@ -164,20 +164,79 @@ children explicitly through `ProcessStartInfo` with `-EncodedCommand`, and bound
 the loopback connect with an asynchronous wait. A completed connection still
 fails the probe; a dropped one is accepted because the parent separately
 verifies that the same endpoint is reachable from outside the AppContainer.
-With these changes all checks, including the `cmd.exe` copy, passed.
+With these changes all checks in `appcontainer_fixed_fixture`, including
+the `cmd.exe` copy, passed.
+
+#### Additional Windows experiments
+
+Run these as independent tests from the same non-elevated Windows 11 x64
+account. Run each explicitly rather than using `--ignored` alone.
+
+**LAN on/off comparison.** On a second device on a private LAN you control,
+start a TCP listener on one explicitly chosen RFC 1918 IPv4 address and
+port. It only needs to accept and close connections: no files, HTTP traffic,
+or credentials are needed. For example, using an already-installed Python 3
+on the second device, replace `192.168.1.20` with that device's address:
+
+```sh
+python3 - 192.168.1.20 <<'PY'
+import socket
+import sys
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.bind((sys.argv[1], 41368))
+    listener.listen()
+    while True:
+        connection, _ = listener.accept()
+        connection.close()
+PY
+```
+
+In the directory containing the verified probe executable on Windows:
+
+```powershell
+$env:NXA_PROBE_LAN_ENDPOINT = '192.168.1.20:41368'
+.\nxa-windows-appcontainer-probe.exe --exact appcontainer_lan_network_fixture --ignored --nocapture
+$LASTEXITCODE
+```
+
+The unrestricted host must connect first, and a sandbox with
+`privateNetworkClientServer` must connect both before and after the attempt
+from a separate sandbox with no network grants. The offline attempt must
+return access denied or time out; a failed positive control or unexpected
+socket error is not a pass. A same-host or public endpoint is not accepted.
+Do not publish the listener, change firewall rules, or add AppContainer
+loopback exemptions for this test. Stop the listener after testing. This
+checks one private IPv4 TCP endpoint, not public egress, DNS, UDP, IPv6, or
+the production network policy.
+
+**MSBuild toolchain check.** This probe uses Windows' installed x64 .NET
+Framework `MSBuild.exe` and its C# compiler on an embedded, dependency-free
+project. It writes source and build output only to a disposable NTFS fixture
+and inspects the resulting assembly without executing it. It does not
+restore packages, download tools, or require Visual Studio:
+
+```powershell
+.\nxa-windows-appcontainer-probe.exe --exact appcontainer_msbuild_fixture --ignored --nocapture
+$LASTEXITCODE
+```
+
+A missing Framework toolchain or a nonzero result leaves this check
+unverified. This is evidence for a compiler workload, not SDK-style projects,
+arbitrary checkouts, or all Visual Studio/MSBuild versions.
 
 With a native Rust toolchain already available, the equivalent source command
-from the repository root is:
+from the repository root is below. Substitute either additional test name
+for `appcontainer_fixed_fixture` to run it from source.
 
 ```powershell
 cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer appcontainer_fixed_fixture -- --ignored --nocapture
 ```
 
-The result is only initial feasibility evidence. The isolated fixture is not
-a normal checkout and the copy-based build is not MSBuild. Passing does not
-cover general offline enforcement, online networking, streaming I/O,
-production failure paths, or the privileges and ACLs needed for arbitrary
-existing projects. The probe must not be used to run user or model commands.
+The results are only feasibility evidence. Passing does not cover general
+offline enforcement, full online networking, streaming I/O, production
+failure paths, or the privileges and ACLs needed for arbitrary existing
+projects. The probe must not be used to run user or model commands.
 
 - [ ] Build and run a focused Windows x64 proof with a normal, non-elevated
       app and a disposable NTFS project. Run a representative PowerShell

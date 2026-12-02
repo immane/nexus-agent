@@ -1,0 +1,5 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="Build">
+    <Csc Sources="Probe.cs" OutputAssembly="Probe.dll" TargetType="library" NoConfig="true" />
+  </Target>
+</Project>
