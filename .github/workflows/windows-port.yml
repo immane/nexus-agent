@@ -18,7 +18,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 10
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/nxa-windows-probe-build
+      CARGO_TARGET_DIR: target/nxa-windows-probe-build
     steps:
       - uses: actions/checkout@v7
         with:
