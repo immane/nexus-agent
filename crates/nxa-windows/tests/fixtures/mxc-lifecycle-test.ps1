@@ -32,30 +32,117 @@ function Invoke-MxcFailedAdmission {
 function Invoke-MxcProcessIo {
     param($TestHost, [string]$Root, [bool]$Run)
 
+    $failures = @()
+    foreach ($phase in @('Launch', 'Stdin', 'Output', 'Combined')) {
+        Write-Host "MXC ProcessIo / $phase"
+        try {
+            Invoke-MxcProcessIoPhase $TestHost $Root $phase $Run
+        } catch {
+            $failures += $phase
+            Write-Host "MXC ProcessIo / ${phase}: $($_.Exception.Message)"
+        }
+    }
+    if ($failures.Count -ne 0) {
+        throw "MXC ProcessIo failed in: $($failures -join ', '). See phase diagnostics."
+    }
+}
+
+function Invoke-MxcProcessIoPhase {
+    param($TestHost, [string]$Root, [string]$Phase, [bool]$Run)
+
     $workload = @'
 $ErrorActionPreference = 'Stop'
-$stream = [Console]::OpenStandardInput()
-if ($stream.ReadByte() -ne 110 -or $stream.ReadByte() -ne -1) {
-    throw 'Expected one fixture byte and EOF on stdin.'
+$phase = $env:NXA_MXC_IO_PHASE
+$progress = Join-Path $env:NXA_MXC_CHECKOUT 'io-progress.txt'
+[IO.File]::WriteAllText($progress, "started`n")
+if ($phase -in @('Stdin', 'Combined')) {
+    $stream = [Console]::OpenStandardInput()
+    $first = $stream.ReadByte()
+    [IO.File]::AppendAllText($progress, "stdin-first=$first`n")
+    $second = $stream.ReadByte()
+    [IO.File]::AppendAllText($progress, "stdin-second=$second`n")
+    if ($first -ne 110 -or $second -ne -1) {
+        throw 'Expected one fixture byte and EOF on stdin.'
+    }
 }
-[Console]::Out.Write('nxa-out:' + ('o' * 65536))
-[Console]::Error.Write('nxa-err:' + ('e' * 65536))
+if ($phase -in @('Output', 'Combined')) {
+    [Console]::Out.Write('nxa-out:' + ('o' * 65536))
+    [Console]::Error.Write('nxa-err:' + ('e' * 65536))
+}
+[IO.File]::AppendAllText($progress, "completed`n")
 '@
-    $policy = New-MxcTestPolicy $TestHost $Root $workload
-    $config = Join-Path $Root 'policy.json'
+
+    $project = Join-Path $Root $Phase
+    [void][IO.Directory]::CreateDirectory($project)
+    $policy = New-MxcTestPolicy $TestHost $project $workload @("NXA_MXC_IO_PHASE=$Phase")
+    $config = Join-Path $Root "$Phase.json"
     Write-MxcTestPolicy $config $policy
     Assert-MxcTestRequest $TestHost $config
-    if ($Run) {
-        $reply = Invoke-MxcTestExecutor $TestHost $config -StdinText 'n'
-        $outMarker = 'nxa-out:' + ('o' * 65536)
-        $errMarker = 'nxa-err:' + ('e' * 65536)
-        if ($reply.ExitCode -ne 0 -or -not $reply.Stdout.Contains($outMarker) -or
-            -not $reply.Stderr.Contains($errMarker) -or $reply.Stdout.Contains($errMarker) -or
-            $reply.Stderr.Contains($outMarker)) {
-            throw "Stdio markers were missing or mixed (exit $($reply.ExitCode); stdout $($reply.Stdout.Length), stderr $($reply.Stderr.Length) characters)."
+    if (-not $Run) { return }
+
+    $checkStdin = $Phase -in @('Stdin', 'Combined')
+    $checkOutput = $Phase -in @('Output', 'Combined')
+    $stdin = if ($checkStdin) { 'n' } else { '' }
+    $progress = Join-Path $project 'io-progress.txt'
+    $reply = $null
+    try {
+        $reply = Invoke-MxcTestExecutor $TestHost $config -StdinText $stdin
+        if ($reply.ExitCode -ne 0) {
+            throw 'The workload exited unsuccessfully.'
         }
-        Write-Host 'Stdin EOF, separate output markers, and both output EOFs verified.'
+        $expectedProgress = if ($checkStdin) {
+            "started`nstdin-first=110`nstdin-second=-1`ncompleted`n"
+        } else {
+            "started`ncompleted`n"
+        }
+        if (-not [IO.File]::Exists($progress) -or [IO.File]::ReadAllText($progress) -cne $expectedProgress) {
+            throw 'The workload did not produce the expected progress markers.'
+        }
+        if ($checkOutput) {
+            $outMarker = 'nxa-out:' + ('o' * 65536)
+            $errMarker = 'nxa-err:' + ('e' * 65536)
+            if (-not $reply.Stdout.Contains($outMarker) -or
+                -not $reply.Stderr.Contains($errMarker) -or $reply.Stdout.Contains($errMarker) -or
+                $reply.Stderr.Contains($outMarker)) {
+                throw 'The output markers were missing or mixed.'
+            }
+        }
+        Write-Host "MXC ProcessIo / ${Phase}: passed."
+    } catch {
+        try {
+            if ([IO.File]::Exists($progress)) {
+                $state = [IO.File]::ReadAllText($progress).Trim() -replace '\r?\n', '; '
+                Write-Host "Workload progress: $state"
+            } else {
+                Write-Host 'Workload progress: no marker (startup or fixture write not confirmed).'
+            }
+        } catch {
+            Write-Host 'Workload progress: marker could not be read.'
+        }
+        if ($null -ne $reply) {
+            Write-Host "Executor exit $($reply.ExitCode); stdout $($reply.Stdout.Length), stderr $($reply.Stderr.Length) characters."
+            Show-MxcProcessIoStderr $TestHost $Root $reply.Stderr
+        }
+        throw
     }
+}
+
+function Show-MxcProcessIoStderr {
+    param($TestHost, [string]$Root, [string]$Stderr)
+
+    if (-not $Stderr) { return }
+    $text = $Stderr -replace 'nxa-(?:out|err):[oe]{128,}', '[fixture payload omitted]'
+    $paths = @($Root, $TestHost.Executor, $TestHost.Temp, $TestHost.LocalAppData, $env:USERPROFILE)
+    foreach ($path in ($paths | Where-Object { $_ } | Sort-Object Length -Descending)) {
+        $text = $text -replace ([regex]::Escape($path)), '[local path]'
+        $escapedPath = $path.Replace('\', '\\')
+        $text = $text -replace ([regex]::Escape($escapedPath)), '[local path]'
+    }
+    if ($text.Length -gt 2048) {
+        $text = $text.Substring(0, 1024) + "`n[stderr excerpt truncated]`n" +
+            $text.Substring($text.Length - 1024)
+    }
+    Write-Host "Executor stderr:`n$($text.Trim())"
 }
 
 function Assert-MxcProcessExited {

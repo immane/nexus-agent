@@ -580,6 +580,28 @@ request returned `backend_unavailable` with "Windows ProcessContainer cannot
 enforce the requested LPAC or legacy network.proxy policy"; that pass records
 the expected refusal, not successful enforcement.
 
+**Follow-up.** The hard-link result is a production blocker for any policy
+that promises to protect a file regardless of its name. MXC's path denial
+does not enforce that file-object boundary. Adding the fixture's known alias
+to the deny list, or scanning aliases only at launch, cannot establish
+protection for a changing checkout. Do not wire this policy into `host_exec`
+without an enforceable alternative and a new review.
+
+For the I/O failure, rerun only `ProcessIo` in the same PowerShell session:
+
+```powershell
+& $suite -MxcExecutor $mxc -Cases ProcessIo -Run
+```
+
+The diagnostic version runs launch, stdin, output, and combined checks in
+separate disposable directories and reports all four results. On failure,
+capture the phase, the fixed progress markers (`110` then `-1` is the
+expected stdin byte and EOF), the executor exit code, and the bounded stderr
+excerpt. The excerpt masks common fixture and profile paths; review it for
+other machine-specific paths before sharing. The combined check still
+requires the original input and both 64 KiB output markers on their correct
+streams, with output EOF. The diagnostic changes are pending native retest.
+
 Stage A remains incomplete: the two local failures and three blocked external
 cases must be resolved or explicitly recorded as gaps. The batch does not
 implement `host_exec`, prove cancellation on operator request (the lifecycle
