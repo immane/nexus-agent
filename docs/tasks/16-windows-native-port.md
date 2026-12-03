@@ -1088,6 +1088,22 @@ $suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-stdio.ps1'
 cleanup checks pass. No Beta launch or cleanup behavior is inferred from
 byte counts alone.
 
+**Fixture-block result at `23d1626` (2026-12-03).** All three rows passed on
+the Windows 26H2 build `26300.9974` host with MXC v1.1.0 x64:
+
+| Row | Result | Evidence |
+| --- | --- | --- |
+| `HostRaw` | Pass | `fixture stderr: complete; before=0; after=0`; raw byte transport passed. |
+| `MxcRaw` | Pass | `fixture stderr: complete; before=0; after=0`; raw byte transport passed. |
+| `MxcForegroundExit` | Pass | `fixture stderr: complete; before=22; after=605`; raw byte transport and foreground cleanup passed. |
+
+The foreground-exit stderr contained 22 bytes before and 605 bytes after the
+complete unmodified fixture block; stdin, stdout, EOF, and exit status all
+matched. Foreground cleanup confirmed the live child exited, the lock was
+released, and no late marker appeared. No cleanup warning or fixture
+directory remained. This does not establish the wider Beta path-policy,
+network, or cancellation gates.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
