@@ -1501,6 +1501,29 @@ frontend/runtime cancellation, structured stdin, or `host_exec` tool
 registration. The fixture's timeout diagnostic is not a general
 product timeout-classification contract.
 
+**Lifecycle native result (2026-12-04).** At `3957d7d`, all four fixed
+offline cases passed in 27.49s with exit `0`:
+
+```text
+MXC lifecycle foreground: PASS; Exited; exit code: 0;
+both streams EOF; tree gone, locks released
+
+MXC lifecycle cancel: PASS; Cancelled; exit code: 1;
+both streams EOF; tree gone, locks released
+
+MXC lifecycle host-deadline: PASS; HostDeadline; exit code: 1;
+both streams EOF; tree gone, locks released
+
+MXC lifecycle mxc-timeout: PASS; Exited; exit code: 0xffffffff;
+both streams EOF; tree gone, locks released
+```
+
+Each case first observed both workload processes alive with both exclusive
+locks held. No cleanup warning or fixture directory remained. The batch did
+not rerun the launch smoke or external networking. This tests the Rust
+controller with the pinned release executor, not frontend/runtime
+cancellation, structured stdin, or `host_exec` tool registration.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
