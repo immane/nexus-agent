@@ -13,9 +13,13 @@ use super::{
     source_record_value, store_error,
 };
 
+mod journal;
+pub use journal::WindowsSessionRecovery;
+
 /// Host-managed initial session snapshots in the private Windows sessions
-/// area. This is not a runtime `SessionStore`: it has no journal, index,
-/// write-after-initialization, or crash-durable acknowledgement.
+/// area, with a separate source-only journal. This is not a runtime
+/// `SessionStore`: it has no operation intents/outcomes, index, snapshot
+/// replacement, or crash-durable acknowledgement.
 pub struct WindowsSessionSnapshots {
     directory: PrivateDirectory,
 }
@@ -63,13 +67,10 @@ impl WindowsSessionSnapshots {
         let bytes = encode(std::slice::from_ref(checkpoint), &[], &[], sources)?;
         // The strict decoder also checks parser limits, including node count.
         decode_snapshot(session, &bytes)?;
-        let mut writer = self
-            .directory
-            .try_writer()
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::WouldBlock => store_error("private Windows session writer is busy"),
-                _ => store_error("private Windows session writer is unavailable"),
-            })?;
+        let mut writer = self.writer()?;
+        if self.read_journal(session)?.is_some() {
+            return Err(store_error("Windows session already has a source journal"));
+        }
         let leaf = snapshot_name(session);
         writer
             .create_new(OsStr::new(&leaf), &bytes)
@@ -81,16 +82,29 @@ impl WindowsSessionSnapshots {
             })
     }
 
-    /// Read only the requested snapshot. `None` means the file is missing;
-    /// unsupported or unsafe data is reported as an error. Retained items
-    /// are inert history, not runnable operations or restored grants.
+    /// Read only the requested initial snapshot, without the source journal.
+    /// Use [`Self::recover`] for merged history. `None` means the snapshot is
+    /// missing; unsupported or unsafe data is reported as an error.
     pub fn load(&self, session: &SessionId) -> Result<Option<RecoveredSession>, AgentError> {
+        self.read_snapshot(session)?
+            .map(|bytes| decode_snapshot(session, &bytes))
+            .transpose()
+    }
+
+    fn read_snapshot(&self, session: &SessionId) -> Result<Option<Vec<u8>>, AgentError> {
         let leaf = snapshot_name(session);
         self.directory
             .read(OsStr::new(&leaf), MAX_STORE_BYTES)
-            .map_err(|_| store_error("private Windows session snapshot could not be read"))?
-            .map(|bytes| decode_snapshot(session, &bytes))
-            .transpose()
+            .map_err(|_| store_error("private Windows session snapshot could not be read"))
+    }
+
+    fn writer(&self) -> Result<nxa_windows::ntfs::PrivateWriter<'_>, AgentError> {
+        self.directory
+            .try_writer()
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::WouldBlock => store_error("private Windows session writer is busy"),
+                _ => store_error("private Windows session writer is unavailable"),
+            })
     }
 }
 

@@ -354,3 +354,78 @@ fn assert_busy(result: io::Result<PrivateWriter<'_>>) {
     let error = result.err().expect("expected a competing writer refusal");
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
 }
+
+#[test]
+fn existing_append_checks_bytes_and_keeps_file_identity() -> io::Result<()> {
+    let temp = Fixture::new()?;
+    let dir = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    let log = OsStr::new("journal.jsonl");
+    let mut writer = dir.try_writer()?;
+    assert_eq!(
+        writer
+            .append_existing(log, b"", b"first\n", 64)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(dir.read(log, 64)?, None);
+    writer.create_new(log, b"first\n")?;
+    let path = temp.0.join("private");
+    let root = BoundRoot::open(&path)?;
+    let before = root
+        .inspect_entry(Path::new(log))?
+        .expect("original journal")
+        .0;
+    for expected in [b"stale\n".as_slice(), b""] {
+        assert_eq!(
+            writer
+                .append_existing(log, expected, b"second\n", 64)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock,
+        );
+    }
+    assert_eq!(
+        writer
+            .append_existing(log, b"first\n", b"second\n", 8)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData,
+    );
+    assert_eq!(dir.read(log, 64)?.as_deref(), Some(b"first\n".as_slice()));
+    writer.append_existing(log, b"first\n", b"second\n", 64)?;
+    assert_eq!(
+        dir.read(log, 64)?.as_deref(),
+        Some(b"first\nsecond\n".as_slice())
+    );
+    assert_eq!(
+        root.inspect_entry(Path::new(log))?
+            .expect("appended journal")
+            .0,
+        before
+    );
+    Ok(())
+}
+
+#[test]
+fn append_refuses_shared_open_and_hard_link_without_modification() -> io::Result<()> {
+    let temp = Fixture::new()?;
+    let dir = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    let log = OsStr::new("journal.jsonl");
+    let mut writer = dir.try_writer()?;
+    writer.create_new(log, b"original")?;
+    let path = temp.0.join("private");
+    let root = BoundRoot::open(&path)?;
+    let reader = root.open_file(Path::new(log))?;
+    let error = writer
+        .append_existing(log, b"original", b"append", 64)
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+    drop(reader);
+
+    let alias = path.join("alias.jsonl");
+    fs::hard_link(path.join(log), &alias)?;
+    assert_denied(writer.append_existing(log, b"original", b"append", 64));
+    assert_eq!(fs::read(alias)?, b"original");
+    Ok(())
+}

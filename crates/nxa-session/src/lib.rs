@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_snapshots;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use windows_snapshots::WindowsSessionSnapshots;
+pub use windows_snapshots::{WindowsSessionRecovery, WindowsSessionSnapshots};
 
 /// Current on-disk format revision. Revisions 2, 3 and 4 remain readable; all
 /// writes use this revision, and other mismatches fail closed without guessing.

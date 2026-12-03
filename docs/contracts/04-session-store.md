@@ -30,8 +30,10 @@ The initial Windows host adapter can publish one immutable snapshot per
 session ID in the private Local AppData sessions area and read a selected
 snapshot explicitly. It uses the shared snapshot codec, returns only the
 checkpoint and ordered source history, and refuses operation records.
-It is not a runtime store and does not provide journaling, automatic
-saves, indexing, replacement, or crash-durable acknowledgement.
+Its separate source-only journal admits bounded, ordered batches and
+explicit recovery reports an incomplete final line without repairing it.
+It is not a runtime store and does not provide operation journaling,
+automatic saves, indexing, replacement, or crash-durable acknowledgement.
 
 Semantic operations include bounded/paged session metadata listing, loading a selected session, saving a versioned checkpoint, recording tool intent, and recording tool outcome. Actual method signatures and physical layout remain open.
 

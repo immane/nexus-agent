@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -25,8 +25,8 @@ use windows_sys::Win32::Security::{
     SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-    FILE_WRITE_DATA, READ_CONTROL,
+    FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, READ_CONTROL,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -218,6 +218,74 @@ impl PrivateWriter<'_> {
         stage.publish(&name, contents, || verify_descriptor(directory, &security))?;
         Ok(())
     }
+
+    /// Append to an existing private file only when its complete bytes match
+    /// `expected`. Validation and data I/O use the same unshared handle.
+    /// A write or flush failure may leave some or all of the requested bytes
+    /// present; reopen and reconcile rather than automatically retrying.
+    pub fn append_existing(
+        &mut self,
+        name: &OsStr,
+        expected: &[u8],
+        data: &[u8],
+        limit: usize,
+    ) -> io::Result<()> {
+        if expected
+            .len()
+            .checked_add(data.len())
+            .is_none_or(|length| length > limit)
+        {
+            return Err(too_large());
+        }
+        let name = data_component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        let directory = &self.store.directory;
+        verify_descriptor(directory, &security)?;
+        let mut file = open_at(
+            directory,
+            &name,
+            FILE_READ_DATA | FILE_GENERIC_WRITE,
+            0,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        verify_descriptor(&file, &security)?;
+        let stamp = file_stamp(&file)?;
+        if !stamp.has_single_link() || stamp.attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            return Err(not_private());
+        }
+        if stamp.size != expected.len() as u64 {
+            return Err(changed_journal());
+        }
+        let mut buffer = [0u8; 8192];
+        for expected in expected.chunks(buffer.len()) {
+            let current = &mut buffer[..expected.len()];
+            file.read_exact(current)?;
+            if current != expected {
+                return Err(changed_journal());
+            }
+        }
+        verify_descriptor(&file, &security)?;
+        verify_descriptor(directory, &security)?;
+        if file_stamp(&file)? != stamp {
+            return Err(changed_journal());
+        }
+        // The size check and exact read left this synchronous handle at
+        // EOF. No name-based reopen or truncate occurs.
+        if file.write_all(data).and_then(|()| file.sync_all()).is_err() {
+            return Err(io::Error::other(
+                "private NTFS append is uncertain; reopen required",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn changed_journal() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "private NTFS append target changed",
+    )
 }
 
 fn data_component(name: &OsStr) -> io::Result<Vec<u16>> {

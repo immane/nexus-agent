@@ -1458,6 +1458,30 @@ refusal, ordered inert reopen without replacement, selected-load filtering,
 wrong-identity and operation-record refusal, and old path-based store
 unavailability. No cleanup errors or fixture directories remained.
 
+**Managed Windows source-only journal (pending native results).**
+`WindowsSessionSnapshots::append_sources` adds bounded contiguous
+`source_batch` lines to the selected session's private journal. First
+publication is no-clobber. Later appends validate existing bytes on a
+single exclusive NTFS file handle and flush after writing. The initial
+snapshot is neither replaced nor rewritten. `recover` loads only the
+selected initial checkpoint and complete journal lines, rejects invalid
+complete lines and orphan journals, and explicitly flags an incomplete
+final line. It does not truncate the file or allow further appends with
+an unresolved tail. `load` still reads only the initial snapshot.
+
+This is source history only, not a runtime `SessionStore`. Operation
+intents/outcomes, dispatch admission, runtime restoration, automatic
+checkpoint saves, and file replacement remain disabled. An incomplete
+line fixture checks recovery semantics, not power-loss durability; native
+success does not establish crash-durable acknowledgement.
+
+Run the same non-elevated `nxa-session` / `nxa-windows` batch above once.
+Expect 53 tests (13 session library, 19 Windows library, 21 NTFS), with
+the same 11 `replace::` exclusions. The six new cases cover handle-bound
+append and stale/unsafe target refusal, selected history reopen and
+writer contention, incomplete and invalid complete records, and orphan
+refusal. All writes use disposable synthetic fixtures.
+
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
       ACLs on creation and replacement, and avoid unsafe reparse targets.
