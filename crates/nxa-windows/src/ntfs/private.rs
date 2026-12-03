@@ -501,7 +501,7 @@ fn verify_descriptor(file: &File, expected: &SecurityDescriptor) -> io::Result<(
         (
             (*ace).Mask,
             std::slice::from_raw_parts(sid, sid_len)
-                == std::slice::from_raw_parts(expected_owner.cast(), sid_len),
+                == std::slice::from_raw_parts(expected_owner.cast::<u8>(), sid_len),
         )
     };
     if mask != FILE_ALL_ACCESS || !matches_sid {
