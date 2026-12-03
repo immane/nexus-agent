@@ -1032,6 +1032,17 @@ stream as metadata controls.
 | Exact-match precommit checks | Changed bytes at the same ID, size, and last-write time are rejected independently of identical bytes at a different file ID. Both are denied before admission. |
 | Admission revoked | A matching target reaches the test admission callback while the target guard still denies competing writes. The callback denies the operation. The stage is deleted by handle and the target ID, bytes, DACL and named stream are unchanged. |
 
+**Replacement comparison result (2026-12-03).** A non-elevated Windows 11
+25H2 build `26200.9711` host at commit `4ad1a10` ran the command above:
+3 path unit tests and 18 NTFS integration tests, with 20 passing and 1
+failing. The failing case was
+`replace::replace_file_preserves_fixture_dacl_and_named_stream`, which
+returned `Access is denied` (OS error 5) and reproduced on a focused rerun.
+The other eight replacement diagnostics passed: no-delete-sharing refusal for
+both APIs, delete-sharing `RenameEx`, current-entry behavior after a rename,
+stale identity and stale bytes precommit refusal, and admission-revocation
+cleanup. No fixture directories were left behind.
+
 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 reopens the target by name, and its documented failures can leave partial
 namespace or metadata changes. Do not retry blindly. A
@@ -1045,9 +1056,9 @@ as a new dependency.
 
 The three precommit fixtures discard the stage by handle and never call a
 replacement API. They demonstrate safe refusal, **not** a conditional
-commit. Native comparison results are pending; keep existing-file
-replacement and patch out of tool dispatch until a design can both
-preserve supported metadata and reject stale targets at commit without
+commit. The strict `ReplaceFileW` metadata case still fails, so keep
+existing-file replacement and patch out of tool dispatch until a design can
+both preserve supported metadata and reject stale targets at commit without
 opening an unguarded replacement window.
 
 - [ ] Bring up bounded read/list/search, project-image access, and scoped
