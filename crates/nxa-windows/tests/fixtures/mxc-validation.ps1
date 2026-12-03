@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$MxcExecutor,
-    [ValidateSet('Ntfs', 'HardLink', 'HardLinkWrite', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
+    [ValidateSet('Ntfs', 'HardLink', 'HardLinkWrite', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree', 'MxcMsBuild',
         'LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4', 'PublicTcp', 'LanTcp', 'Dns')]
     [string[]]$Cases = @('Ntfs', 'HardLink', 'HardLinkWrite', 'Junction', 'FailedAdmission', 'ProcessIo', 'TimedOutTree',
         'LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4', 'PublicTcp', 'LanTcp', 'Dns'),
@@ -18,8 +18,10 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
 . (Join-Path $PSScriptRoot 'mxc-lifecycle-test.ps1')
 . (Join-Path $PSScriptRoot 'mxc-network-test.ps1')
+. (Join-Path $PSScriptRoot 'mxc-msbuild-test.ps1')
 $testHost = Get-MxcTestHost $MxcExecutor
 $ntfs = Join-Path $PSScriptRoot 'mxc-offline-ntfs.ps1'
+$framework = Join-Path $testHost.Windows 'Microsoft.NET\Framework64\v4.0.30319'
 $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 Write-Host "Windows $($version.DisplayVersion) build $($version.CurrentBuildNumber).$($version.UBR); MXC v1.1.0 x64"
 if ($Run) {
@@ -42,6 +44,7 @@ function Invoke-MxcValidationCase {
             'FailedAdmission' { Invoke-MxcFailedAdmission $testHost $root $runWorkloads }
             'ProcessIo' { Invoke-MxcProcessIo $testHost $root $runWorkloads }
             'TimedOutTree' { Invoke-MxcTimedOutTree $testHost $root $runWorkloads }
+            'MxcMsBuild' { Invoke-MxcMsBuild $testHost $root $framework $runWorkloads }
             default {
                 Invoke-MxcNetworkCase $testHost $root $Case $runWorkloads $PublicEndpoint $LanEndpoint $DnsSuffix $DnsIPv4
             }
@@ -64,6 +67,12 @@ $results = foreach ($case in $Cases) {
         'LanTcp' { if (-not $LanEndpoint) { 'No controlled second-device LAN TCP endpoint.' } }
         'Dns' { if (-not $DnsSuffix -or -not $DnsIPv4) { 'No controlled wildcard DNS record.' } }
         'LoopbackTcp6' { if (-not [Net.Sockets.Socket]::OSSupportsIPv6) { 'Host IPv6 is unavailable.' } }
+        'MxcMsBuild' {
+            if (-not [IO.File]::Exists((Join-Path $framework 'MSBuild.exe')) -or
+                    -not [IO.File]::Exists((Join-Path $framework 'csc.exe'))) {
+                'Installed x64 .NET Framework MSBuild or C# compiler not found.'
+            }
+        }
     }
     if ($blocked) {
         [pscustomobject]@{ Case = $case; Status = 'BLOCKED'; Detail = $blocked }

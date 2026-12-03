@@ -1149,6 +1149,34 @@ fixture directory remaining. This tests forced termination of the pinned
 release executable, not cooperative cancellation or the eventual SDK/API
 wrapper.
 
+#### Beta native MSBuild smoke test (pending native results)
+
+From a non-elevated Windows PowerShell, run only the new row using the
+same verified MXC v1.1.0 x64 release executor:
+
+```powershell
+$suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-validation.ps1'
+& $suite -MxcExecutor 'C:\path\to\verified\wxc-exec.exe' -Cases MxcMsBuild -Run
+$LASTEXITCODE
+```
+
+The fixture copies `Probe.proj` and `Probe.cs` into a disposable checkout
+on local NTFS with inherited ACLs. The offline MXC request grants write
+access only to the checkout and adds the installed x64 .NET Framework
+directory as read-only. The request must probe as `base-container`
+without ACL augmentation. Windows PowerShell launches the system
+`MSBuild.exe`; the dependency-free project uses its C# compiler and checks
+that the resulting assembly contains the expected marker method without
+executing it. The host checks that `Probe.dll` appeared in the same
+checkout as a regular managed assembly, the source hashes and original
+security descriptors did not change, and the fixture was removed.
+
+Missing MSBuild or `csc.exe` is `BLOCKED`; do not install tools or fall back
+to an unsandboxed build for this check. Keep the final `MxcMsBuild` row,
+the `MSBuild:` verification line (or failure reason), and any cleanup
+warning. This is evidence for one installed compiler workload, not
+arbitrary SDKs, network enforcement, or Beta `host_exec` acceptance.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
