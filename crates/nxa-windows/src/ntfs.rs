@@ -8,10 +8,12 @@
 mod create;
 mod directory;
 mod names;
+mod private;
 
 pub use directory::{
     DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
 };
+pub use private::PrivateDirectory;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -309,6 +311,18 @@ fn open_at(
     disposition: NTCREATEFILE_CREATE_DISPOSITION,
     options: NTCREATEFILE_CREATE_OPTIONS,
 ) -> io::Result<File> {
+    open_at_with_security(parent, component, access, share, disposition, options, None)
+}
+
+fn open_at_with_security(
+    parent: &File,
+    component: &[u16],
+    access: u32,
+    share: u32,
+    disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    options: NTCREATEFILE_CREATE_OPTIONS,
+    security: Option<&private::SecurityDescriptor>,
+) -> io::Result<File> {
     let bytes = (component.len() * size_of::<u16>()) as u16;
     let name = UNICODE_STRING {
         Length: bytes,
@@ -320,6 +334,7 @@ fn open_at(
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &name,
         Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        SecurityDescriptor: security.map_or(null(), private::SecurityDescriptor::as_ptr),
         ..Default::default()
     };
     let mut result = IO_STATUS_BLOCK::default();

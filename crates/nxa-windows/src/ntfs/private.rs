@@ -1,0 +1,357 @@
+//! Private host data, separate from the project file-tool policy.
+
+use std::ffi::{OsStr, c_void};
+use std::fs::File;
+use std::io::{self, Read};
+use std::mem::{offset_of, size_of};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr::{NonNull, null_mut};
+
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT,
+};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid,
+    GetSecurityDescriptorControl, GetSecurityDescriptorOwner, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
+    SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ALL_ACCESS, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL,
+};
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use super::create::Stage;
+use super::{
+    BoundRoot, check_opened_type, file_stamp, open_at, open_at_with_security, split_child,
+};
+
+/// An app-owned NTFS directory with an explicit, protected current-user DACL.
+///
+/// This is discretionary access control, not encryption or isolation from
+/// the same user, administrators, or privileged system services. The caller
+/// supplies a trusted local application-data parent outside project scope.
+pub struct PrivateDirectory {
+    directory: File,
+    _parent: BoundRoot,
+}
+
+impl PrivateDirectory {
+    /// Bind one private child under an existing fixed NTFS parent. Refuse
+    /// unsafe existing directories instead of repairing their ACLs.
+    pub fn open_or_create(parent: &Path, name: &OsStr) -> io::Result<Self> {
+        let name = component(name)?;
+        let parent = BoundRoot::open(parent)?;
+        let base = parent.parent(&[]);
+        let security = SecurityDescriptor::current_user()?;
+        let open = || {
+            open_at(
+                base,
+                &name,
+                FILE_TRAVERSE | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+            )
+        };
+        let directory = match open() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match open_at_with_security(
+                    base,
+                    &name,
+                    FILE_TRAVERSE | READ_CONTROL,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    FILE_CREATE,
+                    FILE_DIRECTORY_FILE,
+                    Some(&security),
+                ) {
+                    // Another creator may have won. Only accept their object
+                    // after the same descriptor and reparse checks.
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open()?,
+                    result => result?,
+                }
+            }
+            result => result?,
+        };
+        let directory = check_opened_type(directory, true)?;
+        verify_descriptor(&directory, &security)?;
+        Ok(Self {
+            directory,
+            _parent: parent,
+        })
+    }
+
+    /// Read a bounded private regular file. Only a missing leaf yields `None`.
+    pub fn read(&self, name: &OsStr, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let name = component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(&self.directory, &security)?;
+        let file = match open_at(
+            &self.directory,
+            &name,
+            FILE_READ_DATA | READ_CONTROL,
+            FILE_SHARE_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        ) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        verify_descriptor(&file, &security)?;
+        let stamp = file_stamp(&file)?;
+        if !stamp.has_single_link() {
+            return Err(not_private());
+        }
+        if stamp.size > limit as u64 {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        (&file)
+            .take((limit as u64).saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(too_large());
+        }
+        verify_descriptor(&file, &security)?;
+        verify_descriptor(&self.directory, &security)?;
+        if file_stamp(&file)? != stamp {
+            return Err(not_private());
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Stage an owner-only file, flush it and publish without replacing any
+    /// existing name. This does not promise crash durability of the rename.
+    pub fn create_new(&self, name: &OsStr, contents: &[u8]) -> io::Result<()> {
+        let name = component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(&self.directory, &security)?;
+        let stage = Stage::create(&self.directory, Some(&security))?;
+        if let Err(error) = verify_descriptor(&stage.file, &security) {
+            return Err(stage.discard(error));
+        }
+        stage.publish(&name, contents, || {
+            verify_descriptor(&self.directory, &security)
+        })?;
+        Ok(())
+    }
+}
+
+fn component(name: &OsStr) -> io::Result<Vec<u16>> {
+    let wide: Vec<_> = name.encode_wide().collect();
+    let (_, parents) = split_child(&wide)?;
+    if !parents.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one private NTFS entry name",
+        ));
+    }
+    Ok(wide)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "private file exceeds read limit",
+    )
+}
+
+fn not_private() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "NTFS entry does not have the required private access policy",
+    )
+}
+
+struct LocalAllocation(NonNull<c_void>);
+
+impl LocalAllocation {
+    fn new(ptr: *mut c_void) -> io::Result<Self> {
+        NonNull::new(ptr).map(Self).ok_or_else(not_private)
+    }
+}
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        // SAFETY: this type owns one allocation from a LocalFree-compatible API.
+        unsafe { LocalFree(self.0.as_ptr()) };
+    }
+}
+
+pub(super) struct SecurityDescriptor(LocalAllocation);
+
+impl SecurityDescriptor {
+    fn current_user() -> io::Result<Self> {
+        let sid = current_user_sid_text()?;
+        // P suppresses inheritance. No ACE is inheritable; each managed
+        // directory and file is created with its own explicit descriptor.
+        Self::from_sddl(&format!("O:{sid}D:P(A;;FA;;;{sid})"))
+    }
+
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let wide: Vec<_> = sddl.encode_utf16().chain([0]).collect();
+        let mut descriptor = null_mut();
+        // SAFETY: the input is terminated and the descriptor output is live.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(LocalAllocation::new(descriptor)?))
+    }
+
+    pub(super) fn as_ptr(&self) -> *const SECURITY_DESCRIPTOR {
+        self.0.0.as_ptr().cast()
+    }
+}
+
+fn current_user_sid_text() -> io::Result<String> {
+    let mut token = null_mut();
+    // SAFETY: uses the current process pseudo-handle and a valid output slot.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: success returned an owned real token handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    const WORDS: usize =
+        (size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>());
+    let mut buffer = [0usize; WORDS];
+    let mut used = 0;
+    // SAFETY: the aligned buffer can hold TOKEN_USER and the largest SID.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[usize; WORDS]>() as u32,
+            &mut used,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut text = null_mut();
+    // SAFETY: the successful token query wrote TOKEN_USER and a live SID.
+    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: the SID's backing buffer and output slot are live.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let text = LocalAllocation::new(text.cast())?;
+    let mut wide = Vec::new();
+    // Win32 returns a terminated numeric SID string.
+    let ptr = text.0.as_ptr().cast::<u16>();
+    for index in 0..184 {
+        // SAFETY: the string remains live; stop before reading past its NUL.
+        let unit = unsafe { *ptr.add(index) };
+        if unit == 0 {
+            return String::from_utf16(&wide).map_err(|_| not_private());
+        }
+        wide.push(unit);
+    }
+    Err(not_private())
+}
+
+fn verify_descriptor(file: &File, expected: &SecurityDescriptor) -> io::Result<()> {
+    let mut expected_owner: PSID = null_mut();
+    // SAFETY: the expected descriptor and output slot are live.
+    if unsafe {
+        GetSecurityDescriptorOwner(
+            expected.as_ptr().cast_mut().cast(),
+            &mut expected_owner,
+            null_mut(),
+        )
+    } == 0
+        || expected_owner.is_null()
+    {
+        return Err(not_private());
+    }
+
+    let mut descriptor = null_mut();
+    let mut owner = null_mut();
+    let mut acl = null_mut();
+    // SAFETY: the handle was opened with READ_CONTROL and output slots are live.
+    let result = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    let descriptor = LocalAllocation::new(descriptor)?;
+    let mut control = 0;
+    let mut revision = 0;
+    // SAFETY: owner and ACL point into the returned descriptor, which is live.
+    if owner.is_null()
+        || acl.is_null()
+        || unsafe { EqualSid(owner, expected_owner) } == 0
+        || unsafe {
+            GetSecurityDescriptorControl(descriptor.0.as_ptr(), &mut control, &mut revision)
+        } == 0
+        || control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != (SE_DACL_PRESENT | SE_DACL_PROTECTED)
+        || unsafe { (*acl).AceCount } != 1
+    {
+        return Err(not_private());
+    }
+
+    let mut ace = null_mut();
+    // SAFETY: the returned ACL contains one ACE and the output slot is live.
+    if unsafe { GetAce(acl, 0, &mut ace) } == 0 || ace.is_null() {
+        return Err(not_private());
+    }
+    // SAFETY: GetAce's returned entry starts with an ACE_HEADER. The
+    // expected owner is a live SID in the expected descriptor.
+    let (header, sid_len) = unsafe {
+        (
+            *ace.cast::<ACE_HEADER>(),
+            GetLengthSid(expected_owner) as usize,
+        )
+    };
+    let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+    if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
+        || header.AceFlags != 0
+        || usize::from(header.AceSize) != sid_offset + sid_len
+    {
+        return Err(not_private());
+    }
+    // SAFETY: the ACE matches the layout and size of an allow ACE with a
+    // SID of sid_len bytes. Both memory regions remain live for comparison.
+    let (mask, matches_sid) = unsafe {
+        let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+        let sid = ace.cast::<u8>().add(sid_offset);
+        (
+            (*ace).Mask,
+            std::slice::from_raw_parts(sid, sid_len)
+                == std::slice::from_raw_parts(expected_owner.cast(), sid_len),
+        )
+    };
+    if mask != FILE_ALL_ACCESS || !matches_sid {
+        return Err(not_private());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

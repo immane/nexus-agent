@@ -18,7 +18,10 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::path::MAX_COMPONENT_UNITS;
 
-use super::{BoundRoot, FileIdentity, check_status, file_stamp, open_at, split_child};
+use super::private::SecurityDescriptor;
+use super::{
+    BoundRoot, FileIdentity, check_status, file_stamp, open_at_with_security, split_child,
+};
 
 static NEXT_STAGE: AtomicU32 = AtomicU32::new(0);
 
@@ -40,30 +43,39 @@ impl BoundRoot {
         let wide: Vec<_> = path.as_os_str().encode_wide().collect();
         let (name, parents) = split_child(&wide)?;
         let directories = self.open_parents(&parents)?;
-        let mut stage = Stage::create(self.parent(&directories))?;
-        let result = (|| {
-            stage.file.write_all(contents)?;
-            stage.file.sync_all()?;
-            let identity = file_stamp(&stage.file)?.validate_replaceable()?.identity();
-            admit()?;
-            rename_new(&stage.file, name)?;
-            stage.cleanup_pending = false;
-            Ok(identity)
-        })();
-        match result {
-            Err(error) => Err(stage.discard(error)),
-            ok => ok,
-        }
+        let stage = Stage::create(self.parent(&directories), None)?;
+        stage.publish(name, contents, admit)
     }
 }
 
-struct Stage {
-    file: File,
+pub(super) struct Stage {
+    pub(super) file: File,
     cleanup_pending: bool,
 }
 
 impl Stage {
-    fn create(parent: &File) -> io::Result<Self> {
+    pub(super) fn publish(
+        mut self,
+        name: &[u16],
+        contents: &[u8],
+        admit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<FileIdentity> {
+        let result = (|| {
+            self.file.write_all(contents)?;
+            self.file.sync_all()?;
+            let identity = file_stamp(&self.file)?.validate_replaceable()?.identity();
+            admit()?;
+            rename_new(&self.file, name)?;
+            self.cleanup_pending = false;
+            Ok(identity)
+        })();
+        match result {
+            Err(error) => Err(self.discard(error)),
+            ok => ok,
+        }
+    }
+
+    pub(super) fn create(parent: &File, security: Option<&SecurityDescriptor>) -> io::Result<Self> {
         for _ in 0..32 {
             let id = (std::process::id()
                 .rotate_left(13)
@@ -72,13 +84,14 @@ impl Stage {
             let name: Vec<_> = format!("N{id:07X}.NXA").encode_utf16().collect();
             // FILE_CREATE is exclusive by name. Keep data and delete
             // sharing disabled until publish or cleanup completes.
-            match open_at(
+            match open_at_with_security(
                 parent,
                 &name,
-                GENERIC_WRITE | DELETE,
+                GENERIC_WRITE | DELETE, // Generic write includes READ_CONTROL.
                 0,
                 FILE_CREATE,
                 FILE_NON_DIRECTORY_FILE,
+                security,
             ) {
                 Ok(file) => {
                     return Ok(Self {
@@ -96,7 +109,7 @@ impl Stage {
         ))
     }
 
-    fn discard(mut self, error: io::Error) -> io::Error {
+    pub(super) fn discard(mut self, error: io::Error) -> io::Error {
         let cleanup = disposition(&self.file);
         self.cleanup_pending = false; // The cleanup attempt is reported below.
         match cleanup {

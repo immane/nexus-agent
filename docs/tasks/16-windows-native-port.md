@@ -1125,6 +1125,10 @@ protected alias and recovers its long name, then checks tool denial.
 `protected 8.3 alias: BLOCKED` means no distinct alias was available on
 that volume; do not change host settings to make it pass.
 
+**Native tool-port result.** On `1ca7e2f`, the operator reported all 34
+tests passing, including the protected 8.3 alias check. This result covers
+only NTFS primitives and the `host_read`/`host_list` registration.
+
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
 `26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:
 3 path unit tests and 9 NTFS integration tests passed. The fixtures covered
@@ -1271,6 +1275,34 @@ opening an unguarded replacement window.
       intact when launching native programs; do not add an implicit shell.
 
 ### C. Bring up persistence and native frontend composition
+
+**Private NTFS storage primitives (pending native results).**
+`nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
+NTFS parent and manages one directory beneath it. It assigns an explicit,
+non-inheriting DACL with one allow entry for the process user at creation,
+then verifies owner and DACL by handle. Existing nonconforming entries
+are rejected, not repaired. The data API only reads bounded, single-link
+regular files and publishes new files without clobbering a name. It verifies
+the stage before writing the payload. This is not encryption or isolation
+from same-user processes or privileged administrators.
+
+This slice neither selects the default app-data location nor wires config,
+credentials, or session history. Updates to existing files, writer locking,
+and crash/recovery guarantees remain separate work; no replacement guarantee
+is inferred from new-file publication.
+
+Run the native private-storage matrix and unaffected NTFS regressions in
+one non-elevated PowerShell batch:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1 --skip replace::
+```
+
+Expect 28 tests: 7 library tests (3 path plus 4 new private-storage cases)
+and 21 NTFS regressions. Keep any creation/validation errors and cleanup
+diagnostics.
+The ACL and namespace controls affect only disposable synthetic fixtures;
+the command does not run sandbox or replacement experiments.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
