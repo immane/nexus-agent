@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+# Serialize the pinned MXC request contract without adding the SDK.
+serde_json = "1"
 windows-sys = { version = "0.61.2", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
@@ -18,6 +20,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
 ] }
+
+[dev-dependencies]
+serde_json = "1"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = [

@@ -1305,10 +1305,12 @@ other three ran on Public network profiles:
 | `PublicUdp` | **Fail** | `216.167.22.84:39090`; host-before and all three sandbox trials passed, but the final host-after recheck did not receive an echo. Token: `nxa-3009e2569a3e4605-95ba8b689c23d17e`. |
 | `PublicTcp6` | Pass | `[240e:3b3:62d0:bf00:32c5:99ff:fe48:c694]:443`; host-before/after and all three trials passed. |
 
-The four-case run exited `1` because `PublicUdp` failed. This is a FAIL, not
-REVIEW; the receiver log still needs to be checked against the token above.
-No cleanup warning, fixture directory, or firewall/network-profile change
-remained.
+The four-case run exited `1` because `PublicUdp` failed. The receiver log
+for that token later showed `host-after` and the other five positive
+datagrams, with neither offline token in the supplied log. That version
+logged before sending, so the evidence confirms receiver arrival, not a
+successful echo. The Windows host-after check still failed. No cleanup
+warning, fixture directory, or firewall/network-profile change remained.
 
 **PublicUdp retest result (2026-12-04).** Several isolated retests reproduced
 different UDP echo losses: one run lost the final `host-after`, another lost
@@ -1328,11 +1330,15 @@ Case      Status Detail
 PublicUdp REVIEW Check the receiver log for the printed token.
 ```
 
-The result is `REVIEW`, not Pass, because the receiver log has not been
-inspected. That log must contain `host-before`, `before-parent`,
-`before-child`, `after-parent`, `after-child`, and `host-after`, and must not
-contain `offline-parent` or `offline-child`. Exit code was `2`; no cleanup
-warning, fixture directory, or network-profile change remained.
+The script reported `REVIEW` and exited `2` as designed; no cleanup
+warning, fixture directory, or network-profile change remained. Manual
+review of the matching receiver token confirmed all six positive
+datagrams (`host-before`, `before-parent`, `before-child`, `after-parent`,
+`after-child`, `host-after`) and no `offline-parent` or `offline-child`.
+The receiver logged a full-length `sendto` result for each positive
+datagram, and the Windows run confirmed the required echoes. This retest
+passes after receiver review. The failed earlier comparisons still
+document intermittent echo loss and are not retroactively passed.
 
 **DNS follow-up result (2026-12-04).** After the wildcard A record was
 corrected and the operator disabled the host's Clash/Mihomo TUN fake-IP
@@ -1355,7 +1361,39 @@ and the `198.18.0.1` TUN address was gone. Exit code was `0`, with no cleanup
 warning or fixture directory. The test changed no network configuration.
 Together with the external follow-up above, the earlier one-run matrix's
 external rows are now: `LanTcp` Pass, `PublicTcp6` Pass, `Dns` Pass,
-`PublicUdp` Review pending receiver-log inspection (earlier FAIL recorded).
+`PublicUdp` Pass after receiver-log review (earlier failures recorded).
+
+#### Beta MXC integration: arguments and request encoding
+
+The first integration slice encodes a caller-resolved native `.exe` and
+literal arguments for MXC `process.commandLine`. It accepts ordinary
+absolute drive paths only; it does not resolve executables, insert a
+shell, authorize commands, or start processes. The command-line length
+limit is measured in UTF-16 after quoting. The encoding is for
+conventional Windows argv parsing, not shell syntax or custom parsers.
+
+The request encoder uses the pinned `1.0.0` `processcontainer` contract.
+It requests a single writable checkout (also used for `TEMP`/`TMP`),
+explicit read-only and denied paths, a nonzero timeout, and a fixed
+child environment without inheritance. It accepts literal local paths,
+not globs. Network requests are offline or public egress plus host
+loopback, with general inbound denied in both cases. The latter names
+the requested grants, not a guarantee of LAN or proxy support. These
+are encoded requests, not claims that the backend admitted or enforced
+them. Host path/identity binding, detection of conflicting grants, and
+verified admission without DACL augmentation belong to the launcher.
+
+On Windows, include the native parser comparison and request tests in
+the next integration batch. These tests do not launch a command or
+require network fixtures:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::
+```
+
+`host_exec` remains unregistered on Windows. Test the actual launch,
+policy, and lifecycle through the eventual adapter before exposing the
+Beta tool. Leave Unix, `nxa-core`, and `nxa-runtime` behavior unchanged.
 
 ### B. Implement NTFS tools and shared path identity
 

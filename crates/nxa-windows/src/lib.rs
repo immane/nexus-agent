@@ -1,5 +1,4 @@
-//! Native Windows platform primitives. The AppContainer command sandbox
-//! remains a test-only experiment.
+//! Native Windows platform primitives. Command execution is not registered.
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod app_data;
@@ -12,3 +11,9 @@ mod path;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod ntfs;
+
+#[cfg(any(
+    test,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+pub mod mxc;
