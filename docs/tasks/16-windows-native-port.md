@@ -1104,6 +1104,34 @@ released, and no late marker appeared. No cleanup warning or fixture
 directory remained. This does not establish the wider Beta path-policy,
 network, or cancellation gates.
 
+#### Beta active cancellation (pending native results)
+
+Run only the new row with the existing hash-checking fixture launcher from
+a non-elevated PowerShell:
+
+```powershell
+$suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-stdio.ps1'
+& $suite -MxcExecutor 'C:\path\to\verified\wxc-exec.exe' -Cases MxcActiveCancel -Run
+```
+
+The synthetic foreground and child each hold an exclusive NTFS file lock.
+The foreground verifies the child, flushes its two output markers, and
+publishes readiness. The raw runner independently observes both sharing
+violations before actively terminating only its own `wxc-exec` process
+handle. The request occurs within the 20 s readiness watchdog, before the
+60 s MXC timeout or either fixture process's natural exit.
+
+Pass requires an explicit host-termination request, nonzero executor
+exit, the fixed stdout and unique stderr markers with both pipes at EOF,
+both workload processes gone, both locks reopenable, and no natural-exit
+marker. EOF/exit must arrive within 5 s of termination; workload process
+checks use the existing 2 s wait per PID and never kill by marker PID.
+Keep the `active cancel:`, `active cleanup:`, final matrix row, and any
+cleanup warning. Watchdog cleanup is not a pass. This tests forced
+termination of the pinned release executable, not cooperative
+cancellation or the eventual SDK/API wrapper. It neither reruns the
+accepted previous rows nor enables `host_exec`.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for

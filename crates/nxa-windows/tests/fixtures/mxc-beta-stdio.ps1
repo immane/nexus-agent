@@ -3,6 +3,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$MxcExecutor,
+    [ValidateSet('HostRaw', 'MxcRaw', 'MxcForegroundExit', 'MxcActiveCancel')]
+    [string[]]$Cases = @('HostRaw', 'MxcRaw', 'MxcForegroundExit'),
     [switch]$Run
 )
 
@@ -15,6 +17,31 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($workload
 $root = New-MxcTestRoot $testHost
 $results = @()
 $cleanupFailed = $false
+
+function Assert-BetaCancelledTree {
+    param([string]$Project)
+
+    $ready = Join-Path $Project 'cancel-ready.txt'
+    if (-not [IO.File]::Exists($ready) -or [IO.File]::ReadAllText($ready) -cne 'ready') {
+        throw 'The active cancellation fixture did not confirm readiness.'
+    }
+    $processIds = @()
+    foreach ($role in @('parent', 'child')) {
+        $processId = [int][IO.File]::ReadAllText((Join-Path $Project "$role.pid"))
+        if ($processId -le 0 -or $processIds -contains $processId) {
+            throw 'The cancellation fixture reported invalid process identities.'
+        }
+        $processIds += $processId
+        Assert-MxcProcessExited $processId
+        $lock = [IO.File]::Open((Join-Path $Project "$role.lock"), 'Open', 'Write', 'None')
+        $lock.Dispose()
+        if ([IO.File]::Exists((Join-Path $Project "$role-late.txt"))) {
+            throw 'A process reached natural completion instead of being cancelled.'
+        }
+    }
+    Write-Host 'active cleanup: PASS; parent and child exited, both locks released, no late markers'
+}
+
 try {
     $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     Write-Host "Windows $($version.DisplayVersion) build $($version.CurrentBuildNumber).$($version.UBR); MXC v1.1.0 x64"
@@ -26,7 +53,7 @@ try {
         & $rustc.Source --target x86_64-pc-windows-msvc --edition 2024 $source -o $runner
         if ($LASTEXITCODE -ne 0) { throw 'The test-only raw stdio runner failed to compile.' }
     }
-    $results = foreach ($case in @('HostRaw', 'MxcRaw', 'MxcForegroundExit')) {
+    $results = foreach ($case in $Cases) {
         Write-Host "`n=== $case ==="
         $project = Join-Path $root $case
         [void][IO.Directory]::CreateDirectory($project)
@@ -39,10 +66,18 @@ try {
                 }
                 & $runner host $testHost.PowerShell $project $encoded | Out-Host
             } else {
-                $tree = if ($case -eq 'MxcForegroundExit') { '1' } else { '0' }
-                $policy = New-MxcTestPolicy $testHost $project $workload @("NXA_MXC_BETA_TREE=$tree")
+                if ($case -eq 'MxcActiveCancel') {
+                    $cancelWorkload = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mxc-beta-cancel-workload.ps1'))
+                    $policy = New-MxcTestPolicy $testHost $project $cancelWorkload @('NXA_MXC_CANCEL_CHILD=0')
+                    # The 20 s host readiness watchdog must fire before the
+                    # backend timeout; neither may be mistaken for cancellation.
+                    $policy.process.timeout = 60000
+                } else {
+                    $tree = if ($case -eq 'MxcForegroundExit') { '1' } else { '0' }
+                    $policy = New-MxcTestPolicy $testHost $project $workload @("NXA_MXC_BETA_TREE=$tree")
+                    $policy.process.timeout = 12000
+                }
                 $policy.process.env += "SystemDrive=$([IO.Path]::GetPathRoot($testHost.Windows).TrimEnd('\'))"
-                $policy.process.timeout = 12000
                 $config = Join-Path $project 'policy.json'
                 Write-MxcTestPolicy $config $policy
                 Assert-MxcTestRequest $testHost $config
@@ -50,7 +85,11 @@ try {
                     [pscustomobject]@{ Case = $case; Status = 'PROBE ONLY'; Detail = '' }
                     continue
                 }
-                $mode = if ($case -eq 'MxcForegroundExit') { 'mxc-foreground' } else { 'mxc' }
+                $mode = switch ($case) {
+                    'MxcForegroundExit' { 'mxc-foreground' }
+                    'MxcActiveCancel' { 'mxc-cancel' }
+                    default { 'mxc' }
+                }
                 & $runner $mode $testHost.Executor $project $config | Out-Host
             }
             $transportPassed = $LASTEXITCODE -eq 0
@@ -69,6 +108,8 @@ try {
                     throw 'The child reached natural completion rather than being cleaned up on foreground exit.'
                 }
                 Write-Host 'foreground cleanup: PASS; live child exited, lock released, no late marker'
+            } elseif ($case -eq 'MxcActiveCancel') {
+                Assert-BetaCancelledTree $project
             }
             if (-not $transportPassed) { throw 'Raw byte transport or fixture failed.' }
             [pscustomobject]@{ Case = $case; Status = 'PASS'; Detail = '' }
