@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 const OUTPUT_LIMIT: usize = 128 * 1024;
 const PAYLOAD_SIZE: usize = 65_536;
 const STDIN_PREFIX: &[u8] = b"nxa-stdin=";
+const EXPECTED_STDOUT: &[u8] = b"nxa-stdin=110,-1\nnxa-out:";
+const STDERR_MARKER: &[u8] = b"nxa-err:";
 
 fn main() -> ExitCode {
     match run(std::env::args_os().skip(1).collect()) {
@@ -53,7 +55,7 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         command
             .env_remove("NXA_MXC_BETA_CHILD")
             .env_remove("NXA_MXC_BETA_TREE");
-    } else if mode == "mxc"
+    } else if (mode == "mxc" || mode == "mxc-foreground")
         && filename.eq_ignore_ascii_case("wxc-exec.exe")
         && Path::new(value).is_absolute()
         && Path::new(value).parent() == Some(Path::new(cwd))
@@ -96,19 +98,21 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
     let stdout = receive(stdout, deadline, "stdout")?;
     let stderr = receive(stderr, deadline, "stderr")?;
     let observed = stdin_observation(&stdout.bytes);
-    // Host diagnostics are not fixture output. Measure any suffix after the
-    // exact fixture prefix without printing or interpreting its content.
-    let extra_stderr = stderr.bytes.strip_prefix(b"nxa-err:").map_or(0, |_| {
-        stderr
-            .length
-            .saturating_sub(b"nxa-err:".len() + PAYLOAD_SIZE)
-    });
+    let stderr_block = fixture_stderr(&stderr);
     println!(
-        "raw stdio: exit={:?}; stdin={observed:?}; stdout={}; stderr={} (extra suffix {extra_stderr}); both streams reached EOF",
+        "raw stdio: exit={:?}; stdin={observed:?}; stdout={}; stderr={}; both streams reached EOF",
         status.code(),
         stdout.length,
         stderr.length,
     );
+    match stderr_block {
+        Some((before, after)) => {
+            println!("fixture stderr: complete; before={before}; after={after}")
+        }
+        None => {
+            println!("fixture stderr: not confirmed (missing, ambiguous, altered, or over cap)")
+        }
+    }
     input.map_err(|error| {
         io::Error::other(format!("raw stdin write failed ({:?})", error.kind()))
     })?;
@@ -117,25 +121,47 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
             "fixture process did not exit successfully",
         ));
     }
-    // The direct host control must be exact. MXC may append its own
-    // lifecycle diagnostics after the fixture bytes, so count that suffix
-    // separately rather than treating it as fixture content.
-    if !verify_transport(&stdout, &stderr) || (mode == "host" && !verify_exact(&stdout, &stderr)) {
+    // Both controls reject every extra byte. Only the foreground-exit
+    // differential permits surrounding stderr, whose origin is unknown.
+    if !exact_stdout(&stdout)
+        || !(stderr_block == Some((0, 0)) || (mode == "mxc-foreground" && stderr_block.is_some()))
+    {
         return Err(io::Error::other(
-            "stdin observation, stdout, or captured stderr prefix did not match",
+            "fixture stdin, stdout, or stderr content did not match",
         ));
     }
     Ok(())
 }
 
-fn verify_transport(stdout: &Output, stderr: &Output) -> bool {
-    fn stream(output: &Output, prefix: &[u8], fill: u8) -> bool {
-        output.length >= prefix.len() + PAYLOAD_SIZE
-            && output.bytes.strip_prefix(prefix).is_some_and(|body| {
-                body.len() >= PAYLOAD_SIZE && body[..PAYLOAD_SIZE].iter().all(|&b| b == fill)
-            })
+fn exact_stdout(stdout: &Output) -> bool {
+    stdout.length == EXPECTED_STDOUT.len() + PAYLOAD_SIZE
+        && stdout
+            .bytes
+            .strip_prefix(EXPECTED_STDOUT)
+            .is_some_and(|body| body.len() == PAYLOAD_SIZE && body.iter().all(|&byte| byte == b'o'))
+}
+
+fn fixture_stderr(stderr: &Output) -> Option<(usize, usize)> {
+    // If any data was not retained we cannot prove uniqueness of the marker.
+    if stderr.length != stderr.bytes.len() {
+        return None;
     }
-    stream(stdout, b"nxa-stdin=110,-1\nnxa-out:", b'o') && stream(stderr, b"nxa-err:", b'e')
+    let mut markers = stderr
+        .bytes
+        .windows(STDERR_MARKER.len())
+        .enumerate()
+        .filter(|(_, window)| *window == STDERR_MARKER);
+    let (start, _) = markers.next()?;
+    if markers.next().is_some() {
+        return None;
+    }
+    let payload_start = start + STDERR_MARKER.len();
+    let end = payload_start + PAYLOAD_SIZE;
+    let payload = stderr.bytes.get(payload_start..end)?;
+    payload
+        .iter()
+        .all(|&byte| byte == b'e')
+        .then(|| (start, stderr.length - end))
 }
 
 struct ChildGuard(Child);
@@ -198,17 +224,6 @@ fn stdin_observation(stdout: &[u8]) -> Option<(i16, i16)> {
     Some((a, b))
 }
 
-fn verify_exact(stdout: &Output, stderr: &Output) -> bool {
-    fn stream(output: &Output, prefix: &[u8], fill: u8) -> bool {
-        output.length == prefix.len() + PAYLOAD_SIZE
-            && output
-                .bytes
-                .strip_prefix(prefix)
-                .is_some_and(|body| body.len() == PAYLOAD_SIZE && body.iter().all(|&b| b == fill))
-    }
-    stream(stdout, b"nxa-stdin=110,-1\nnxa-out:", b'o') && stream(stderr, b"nxa-err:", b'e')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,21 +239,43 @@ mod tests {
 
     #[test]
     fn exact_streams_and_numeric_input_observation() {
-        let mut stdout = fixture(b"nxa-stdin=110,-1\nnxa-out:", b'o');
-        let mut stderr = fixture(b"nxa-err:", b'e');
-        assert!(verify_transport(&stdout, &stderr));
-        assert!(verify_exact(&stdout, &stderr));
-        stderr.length += 627;
-        assert!(verify_transport(&stdout, &stderr));
-        assert!(
-            !verify_exact(&stdout, &stderr),
-            "MXC diagnostics must not be accepted as host output"
-        );
+        let mut stdout = fixture(EXPECTED_STDOUT, b'o');
+        assert!(exact_stdout(&stdout));
         assert_eq!(stdin_observation(&stdout.bytes), Some((110, -1)));
         assert_eq!(stdin_observation(b"nxa-stdin=239,187\n"), Some((239, 187)));
         assert_eq!(stdin_observation(b"nxa-stdin=110,sensitive\n"), None);
+        stdout.bytes.push(b'o');
+        stdout.length += 1;
+        assert!(!exact_stdout(&stdout));
+        stdout.bytes.pop();
+        stdout.length -= 1;
         stdout.bytes[PAYLOAD_SIZE] = b'e';
-        assert!(!verify_transport(&stdout, &stderr));
+        assert!(!exact_stdout(&stdout));
+    }
+
+    #[test]
+    fn stderr_counts_surrounding_bytes_but_rejects_malformed_or_duplicate_blocks() {
+        let mut stderr = fixture(STDERR_MARKER, b'e');
+        assert_eq!(fixture_stderr(&stderr), Some((0, 0)));
+        stderr.bytes.splice(..0, [b'd'; 627]);
+        stderr.length = stderr.bytes.len();
+        assert_eq!(fixture_stderr(&stderr), Some((627, 0)));
+        stderr.bytes.extend_from_slice(b"surrounding bytes");
+        stderr.length = stderr.bytes.len();
+        assert_eq!(fixture_stderr(&stderr), Some((627, 17)));
+        stderr.length += 1;
+        assert_eq!(fixture_stderr(&stderr), None, "capture was truncated");
+        stderr.length -= 1;
+        let index = 627 + STDERR_MARKER.len() + PAYLOAD_SIZE - 1;
+        stderr.bytes[index] = b'x';
+        assert_eq!(fixture_stderr(&stderr), None, "payload was altered");
+        stderr.bytes[index] = b'e';
+        stderr.bytes.extend_from_slice(STDERR_MARKER);
+        stderr.length = stderr.bytes.len();
+        assert_eq!(fixture_stderr(&stderr), None, "marker was duplicated");
+        stderr.bytes.truncate(index);
+        stderr.length = stderr.bytes.len();
+        assert_eq!(fixture_stderr(&stderr), None, "payload was incomplete");
     }
 
     #[test]

@@ -50,9 +50,12 @@ try {
                     [pscustomobject]@{ Case = $case; Status = 'PROBE ONLY'; Detail = '' }
                     continue
                 }
-                & $runner mxc $testHost.Executor $project $config | Out-Host
+                $mode = if ($case -eq 'MxcForegroundExit') { 'mxc-foreground' } else { 'mxc' }
+                & $runner $mode $testHost.Executor $project $config | Out-Host
             }
-            if ($LASTEXITCODE -ne 0) { throw 'Raw byte transport or fixture failed.' }
+            $transportPassed = $LASTEXITCODE -eq 0
+            $transportStatus = if ($transportPassed) { 'PASS' } else { 'FAIL' }
+            Write-Host "raw byte transport: $transportStatus"
             if ($case -eq 'MxcForegroundExit') {
                 if (-not [IO.File]::Exists((Join-Path $project 'parent-saw-live-child.txt'))) {
                     throw 'The foreground process did not confirm a live child holding the lock.'
@@ -65,8 +68,9 @@ try {
                 if ([IO.File]::Exists((Join-Path $project 'child-late.txt'))) {
                     throw 'The child reached natural completion rather than being cleaned up on foreground exit.'
                 }
-                Write-Host 'foreground exit: live child exited, lock released, no late marker'
+                Write-Host 'foreground cleanup: PASS; live child exited, lock released, no late marker'
             }
+            if (-not $transportPassed) { throw 'Raw byte transport or fixture failed.' }
             [pscustomobject]@{ Case = $case; Status = 'PASS'; Detail = '' }
         } catch {
             [pscustomobject]@{ Case = $case; Status = 'FAIL'; Detail = $_.Exception.Message }

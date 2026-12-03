@@ -1031,7 +1031,7 @@ $suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-stdio.ps1'
 | --- | --- |
 | `HostRaw` | Fixed direct Windows PowerShell control reads exactly `110` then EOF (`-1`); both 64 KiB payloads arrive intact on their separate streams and reach EOF. |
 | `MxcRaw` | The same I/O passes through MXC after the request probe confirms `base-container` without ACL augmentation. |
-| `MxcForegroundExit` | The same I/O passes, and a child confirmed live and holding an exclusive file lock is gone after normal foreground exit, with the lock released and no late marker. |
+| `MxcForegroundExit` | The same raw stdin, exact stdout, and EOF pass. Stderr must contain one complete, unmodified fixture block; bytes outside it are counted separately. Independently, a child confirmed live and holding an exclusive file lock must be gone after normal foreground exit, with the lock released and no late marker. |
 
 The runner writes `b"n"` directly through the pipe (no text encoding or
 preamble), bounds captured output, drains both streams concurrently, and
@@ -1059,23 +1059,34 @@ status and EOF matched. The extra content was not retained, so its source is
 not established. No cleanup warning or fixture directory remained. This does
 not establish the wider Beta path-policy, network, or cancellation gates.
 
-The runner was then adjusted so exact stderr length is required only for
-the direct `HostRaw` control. For MXC rows it requires the exact fixture
-prefix and full payload, reports any trailing length without printing the
-content, and keeps child-exit, lock-release, and no-late-marker checks
-strict. This distinguishes fixture transport from executor diagnostics; it
-does not accept a malformed prefix or a missing fixture payload.
+**Prefix-only follow-up at `06ee375`.** `HostRaw` and `MxcRaw` again passed
+with exact streams. `MxcForegroundExit` again failed at stderr validation:
+exit 0, stdin `(110, -1)`, stdout 65561 bytes, stderr 66171 bytes, and
+both EOFs. The old `extra suffix 0` also meant the stream did not begin
+with `nxa-err:`; it did not establish the location or origin of the 627
+extra bytes, or whether the expected fixture block was intact. The test
+stopped before checking live-child cleanup. No cleanup warnings or
+fixture directories remained.
 
-Rerun the same command once on the same host and keep all three rows:
+The follow-up keeps both controls byte-exact. Only the foreground-exit
+row checks for one unique marker followed by all 64 KiB of consecutive
+fixture bytes in the bounded stderr capture. It reports byte counts
+before and after that block without printing or attributing them. Missing,
+duplicated, altered, or truncated fixture output still fails. The
+script now checks foreground cleanup separately even on an I/O failure.
+
+Run the same command once and retain `fixture stderr:`, `raw byte
+transport:`, and `foreground cleanup:` output or the error explaining why
+cleanup could not be confirmed:
 
 ```powershell
 $suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-stdio.ps1'
 & $suite -MxcExecutor 'C:\path\to\verified\wxc-exec.exe' -Run
 ```
 
-`MxcForegroundExit` passes only if the live-child cleanup checks also pass.
-The reported trailing stderr length is informational; do not lower the
-child-cleanup checks if that row still fails.
+`MxcForegroundExit` passes only when both the fixture I/O and live-child
+cleanup checks pass. No Beta launch or cleanup behavior is inferred from
+byte counts alone.
 
 ### B. Implement NTFS tools and shared path identity
 
