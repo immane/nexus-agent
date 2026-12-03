@@ -1004,8 +1004,8 @@ temporary directory (not reached through a junction):
 cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1
 ```
 
-The batch runs three path unit tests and 18 NTFS integration tests,
-including the nine replacement diagnostics below. No AppContainer or
+The batch runs three path unit tests and 20 NTFS integration tests,
+including the 11 replacement diagnostics below. No AppContainer or
 MXC runs, elevated shell, or network endpoints are needed.
 
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
@@ -1019,7 +1019,7 @@ behind. Directory listing, actual-name policy, stale-match replacement, and
 replacement metadata preservation are not implemented. This slice is not
 wired into tool dispatch and does not change the `host_exec` gate.
 
-**Existing-file replacement: test-only comparison.** The nine `replace::`
+**Existing-file replacement: test-only comparison.** The 11 `replace::`
 cases use temporary files, with one explicitly different DACL and named
 stream as metadata controls.
 
@@ -1042,6 +1042,26 @@ The other eight replacement diagnostics passed: no-delete-sharing refusal for
 both APIs, delete-sharing `RenameEx`, current-entry behavior after a rename,
 stale identity and stale bytes precommit refusal, and admission-revocation
 cleanup. No fixture directories were left behind.
+
+**Focused error-5 follow-up (pending native results).** Rerun only the
+three metadata controls in one command:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs replace::replace_file_preserves_ -- --nocapture --test-threads=1
+```
+
+All three use a named stream, a distinct creation time, and a backup with
+strict `ReplaceFileW` flags. They differ in target DACL: the original
+protected `Owner Rights` fixture, an ordinarily inherited DACL, and a
+protected DACL granting the fixture's actual owner SID directly. None
+changes the DACL on an existing checkout. Errors identify setup, a
+specific metadata operation, or the replacement call itself. Separate
+target and stage access opens report the documented access masks without
+keeping extra handles open during replacement. If the API fails, log
+which synthetic objects, bytes, and streams are left at the target,
+stage, and backup names, without retrying. Keep all three results and
+their diagnostics; a passing control does not set the other controls to
+pass or demonstrate a conditional replacement.
 
 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 reopens the target by name, and its documented failures can leave partial

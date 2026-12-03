@@ -17,15 +17,16 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_SHARING_VIOLATION,
-    ERROR_UNABLE_TO_REMOVE_REPLACED, HANDLE, LocalFree, RtlNtStatusToDosError,
+    ERROR_UNABLE_TO_REMOVE_REPLACED, GENERIC_READ, GENERIC_WRITE, HANDLE, LocalFree,
+    RtlNtStatusToDosError,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    SetSecurityInfo,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl,
-    PROTECTED_DACL_SECURITY_INFORMATION,
+    GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
@@ -131,33 +132,197 @@ enum Method {
 
 #[test]
 fn replace_file_preserves_fixture_dacl_and_named_stream() -> io::Result<()> {
-    let files = Files::new()?;
+    check_metadata(DaclControl::OwnerRights)
+}
+
+#[test]
+fn replace_file_preserves_inherited_dacl_and_named_stream() -> io::Result<()> {
+    check_metadata(DaclControl::Inherited)
+}
+
+#[test]
+fn replace_file_preserves_explicit_owner_dacl_and_named_stream() -> io::Result<()> {
+    check_metadata(DaclControl::ExplicitOwner)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DaclControl {
+    Inherited,
+    OwnerRights,
+    ExplicitOwner,
+}
+
+fn check_metadata(control: DaclControl) -> io::Result<()> {
+    let phase = |name, result: io::Result<()>| label_phase(control, name, result);
+    let files = label_phase(control, "create and bind fixture", Files::new())?;
     let target = files.path(TARGET);
     let stage = files.path(STAGE);
-    set_fixture_dacl(&target)?;
-    OpenOptions::new()
-        .write(true)
-        .open(&target)?
-        .set_times(FileTimes::new().set_created(UNIX_EPOCH + Duration::from_secs(946_684_800)))?;
-    let original_dacl = dacl(&target)?;
-    assert_ne!(original_dacl, dacl(&stage)?, "DACL control is not distinct");
-    let original_time = fs::metadata(&target)?.creation_time();
-    assert_ne!(original_time, fs::metadata(&stage)?.creation_time());
-    let original_id = files.identity(TARGET)?;
-    let stage_id = files.identity(STAGE)?;
-    fs::write(files.path(STREAM), STREAM_BYTES)?;
+    let principal = match control {
+        DaclControl::Inherited => None,
+        DaclControl::OwnerRights => Some("OW".into()),
+        DaclControl::ExplicitOwner => Some(label_phase(
+            control,
+            "read fixture owner SID",
+            owner(&target),
+        )?),
+    };
+    if let Some(principal) = principal {
+        phase(
+            "set target fixture DACL",
+            set_fixture_dacl(&target, &principal),
+        )?;
+    }
 
-    files.replace(Method::ReplaceFile)?;
-    assert_eq!(files.identity(TARGET)?, stage_id);
-    assert_eq!(files.identity(BACKUP)?, original_id);
-    assert_eq!(fs::read(&target)?, REPLACEMENT);
-    assert_eq!(fs::read(files.path(BACKUP))?, ORIGINAL);
-    assert_eq!(dacl(&target)?, original_dacl);
-    assert_eq!(fs::metadata(&target)?.creation_time(), original_time);
-    assert_eq!(fs::read(files.path(STREAM))?, STREAM_BYTES);
-    assert!(!stage.try_exists()?);
-    eprintln!("ReplaceFileW: distinct DACL, creation time, and named stream preserved");
+    for (name, path, access) in [
+        (
+            "target read/delete",
+            &target,
+            GENERIC_READ | DELETE | SYNCHRONIZE,
+        ),
+        ("target write", &target, GENERIC_WRITE),
+        (
+            "stage read/write/delete/write-DAC",
+            &stage,
+            GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | SYNCHRONIZE,
+        ),
+        (
+            "stage read/delete/write-DAC",
+            &stage,
+            GENERIC_READ | DELETE | WRITE_DAC | SYNCHRONIZE,
+        ),
+    ] {
+        let result = OpenOptions::new().access_mode(access).open(path).map(drop);
+        // A standalone open checks an access mask, not the internal API
+        // sequence or its merge behavior. It never widens permissions.
+        eprintln!("ReplaceFileW {control:?} access / {name}: {result:?}");
+    }
+    let time_file = label_phase(
+        control,
+        "open target to set creation time",
+        OpenOptions::new().write(true).open(&target),
+    )?;
+    phase(
+        "set target creation time",
+        time_file
+            .set_times(FileTimes::new().set_created(UNIX_EPOCH + Duration::from_secs(946_684_800))),
+    )?;
+    drop(time_file);
+    let original_dacl = label_phase(control, "read target DACL", dacl(&target))?;
+    let stage_dacl = label_phase(control, "read stage DACL", dacl(&stage))?;
+    if !matches!(control, DaclControl::Inherited) {
+        assert!(
+            original_dacl != stage_dacl,
+            "{control:?}: DACL control is not distinct"
+        );
+    }
+    let original_time = label_phase(control, "read target creation time", creation_time(&target))?;
+    assert_ne!(
+        original_time,
+        label_phase(control, "read stage creation time", creation_time(&stage))?
+    );
+    let original_id = label_phase(control, "read target file ID", files.identity(TARGET))?;
+    let stage_id = label_phase(control, "read stage file ID", files.identity(STAGE))?;
+    phase(
+        "create target named stream",
+        fs::write(files.path(STREAM), STREAM_BYTES),
+    )?;
+
+    let result = files.replace(Method::ReplaceFile);
+    if result.is_err() {
+        report_replace_failure(&files, control, original_id, stage_id);
+    }
+    phase("strict ReplaceFileW call with backup", result)?;
+
+    assert_eq!(
+        label_phase(control, "read published file ID", files.identity(TARGET))?,
+        stage_id
+    );
+    assert_eq!(
+        label_phase(control, "read backup file ID", files.identity(BACKUP))?,
+        original_id
+    );
+    assert_eq!(
+        label_phase(control, "read published contents", fs::read(&target))?,
+        REPLACEMENT
+    );
+    assert_eq!(
+        label_phase(
+            control,
+            "read backup contents",
+            fs::read(files.path(BACKUP))
+        )?,
+        ORIGINAL
+    );
+    assert!(
+        label_phase(control, "read published DACL", dacl(&target))? == original_dacl,
+        "{control:?}: published DACL differs from the original"
+    );
+    assert_eq!(
+        label_phase(
+            control,
+            "read published creation time",
+            creation_time(&target)
+        )?,
+        original_time
+    );
+    assert_eq!(
+        label_phase(
+            control,
+            "read published named stream",
+            fs::read(files.path(STREAM))
+        )?,
+        STREAM_BYTES
+    );
+    assert!(!label_phase(
+        control,
+        "check stage removal",
+        stage.try_exists()
+    )?);
+    eprintln!("ReplaceFileW {control:?}: DACL, creation time, and named stream preserved");
     Ok(())
+}
+
+fn label_phase<T>(control: DaclControl, phase: &str, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("ReplaceFileW {control:?} / {phase}: {error}"),
+        )
+    })
+}
+
+fn creation_time(path: &Path) -> io::Result<u64> {
+    fs::metadata(path).map(|metadata| metadata.creation_time())
+}
+
+fn report_replace_failure(
+    files: &Files,
+    control: DaclControl,
+    original: FileIdentity,
+    stage: FileIdentity,
+) {
+    for leaf in [TARGET, STAGE, BACKUP] {
+        let identity = files.identity(leaf).map(|id| match id {
+            id if id == original => "original object",
+            id if id == stage => "staged object",
+            _ => "other object",
+        });
+        let contents = fs::read(files.path(leaf)).map(|bytes| match bytes.as_slice() {
+            ORIGINAL => "original bytes",
+            REPLACEMENT => "staged bytes",
+            _ => "other bytes",
+        });
+        let stream = fs::read(files.path(&format!("{leaf}:nxa-probe"))).map(|bytes| {
+            if bytes == STREAM_BYTES {
+                "original stream"
+            } else {
+                "other stream"
+            }
+        });
+        eprintln!(
+            "ReplaceFileW {control:?} after failed call / {leaf}: {identity:?}, {contents:?}, {stream:?}"
+        );
+    }
 }
 
 #[test]
@@ -460,11 +625,14 @@ fn wide_z(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-fn set_fixture_dacl(path: &Path) -> io::Result<()> {
-    let file = OpenOptions::new().access_mode(WRITE_DAC).open(path)?;
-    // Owner Rights gives the creating user full control, while the protected
-    // DACL makes this fixture distinguishable from a normally inherited stage.
-    let sddl: Vec<_> = "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
+fn set_fixture_dacl(path: &Path, principal: &str) -> io::Result<()> {
+    let file = OpenOptions::new()
+        .access_mode(WRITE_DAC)
+        .open(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("open with WRITE_DAC: {error}")))?;
+    // Use either Owner Rights or the actual owner SID; neither grants access
+    // to a broader user group. The stage keeps its inherited DACL.
+    let sddl: Vec<_> = format!("D:P(A;;FA;;;{principal})(A;;FA;;;SY)")
         .encode_utf16()
         .chain([0])
         .collect();
@@ -510,7 +678,11 @@ fn set_fixture_dacl(path: &Path) -> io::Result<()> {
             )
         };
         if code != 0 {
-            return Err(io::Error::from_raw_os_error(code as i32));
+            let error = io::Error::from_raw_os_error(code as i32);
+            return Err(io::Error::new(
+                error.kind(),
+                format!("SetSecurityInfo: {error}"),
+            ));
         }
         Ok(())
     })();
@@ -520,20 +692,49 @@ fn set_fixture_dacl(path: &Path) -> io::Result<()> {
 }
 
 fn dacl(path: &Path) -> io::Result<Vec<u32>> {
+    read_security(path, DACL_SECURITY_INFORMATION)
+}
+
+fn owner(path: &Path) -> io::Result<String> {
+    let mut descriptor = read_security(path, OWNER_SECURITY_INFORMATION)?;
+    let mut sid = null_mut();
+    let mut defaulted = 0;
+    // SAFETY: the DWORD-aligned descriptor contains the owner and is kept
+    // alive while the returned borrowed SID is converted.
+    if unsafe {
+        GetSecurityDescriptorOwner(descriptor.as_mut_ptr().cast(), &mut sid, &mut defaulted)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if sid.is_null() {
+        return Err(io::Error::other(
+            "fixture descriptor did not return an owner",
+        ));
+    }
+    let mut text = null_mut();
+    // SAFETY: sid points into the live descriptor, and text is an output slot.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful conversion supplies a NUL-terminated UTF-16
+    // string. Do not print or retain this machine-specific fixture SID.
+    let length = (0..)
+        .take_while(|&index| unsafe { *text.add(index) } != 0)
+        .count();
+    let string = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) });
+    // SAFETY: ConvertSidToStringSidW allocated this output.
+    unsafe { LocalFree(text.cast()) };
+    string.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn read_security(path: &Path, information: u32) -> io::Result<Vec<u32>> {
     let path = wide_z(path);
     let mut needed = 0;
     // SAFETY: a null buffer with size zero queries the required size.
-    let sized = unsafe {
-        GetFileSecurityW(
-            path.as_ptr(),
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            0,
-            &mut needed,
-        )
-    };
+    let sized = unsafe { GetFileSecurityW(path.as_ptr(), information, null_mut(), 0, &mut needed) };
     if sized != 0 {
-        return Err(io::Error::other("unexpected fixture DACL size result"));
+        return Err(io::Error::other("unexpected fixture security size result"));
     }
     let error = io::Error::last_os_error();
     if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || needed == 0 {
@@ -544,7 +745,7 @@ fn dacl(path: &Path) -> io::Result<Vec<u32>> {
     if unsafe {
         GetFileSecurityW(
             path.as_ptr(),
-            DACL_SECURITY_INFORMATION,
+            information,
             buffer.as_mut_ptr().cast(),
             needed,
             &mut needed,
