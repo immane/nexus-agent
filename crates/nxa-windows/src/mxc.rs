@@ -1,8 +1,13 @@
-//! Request encoding for the Windows Beta MXC boundary. This module cannot launch.
+//! Request and admission for the Windows Beta MXC boundary. No workload launch.
 
 use std::io;
 
+mod admission;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod launcher;
 mod request;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use launcher::probe_config;
 pub use request::{NetworkPolicy, ProcessRequest};
 
 // The Windows command-line limit of 32,767 UTF-16 units includes the NUL.

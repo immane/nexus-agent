@@ -380,6 +380,7 @@ dependencies = [
 name = "nxa-windows"
 version = "0.4.0-beta.2"
 dependencies = [
+ "serde",
  "serde_json",
  "windows-sys 0.61.2",
 ]

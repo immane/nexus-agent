@@ -1391,6 +1391,33 @@ require network fixtures:
 cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::
 ```
 
+#### Beta MXC launcher: probe-only admission
+
+The Windows launcher can invoke only `wxc-exec --probe --config` in this
+slice. It clears the helper environment except for the three explicit
+Windows bootstrap variables, closes stdin, and bounds both output
+streams and the wait for exit and EOF. Only a successful exit and a
+well-formed response with `base-container`, no DACL augmentation, no
+warnings or error, and the required API, denied-path, and requested
+host-loopback capability facts count as compatible. A negative result
+neither launches the workload nor selects another backend.
+
+Run the opt-in native fixture on the same non-elevated Windows host with
+the previously verified release executor:
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc
+```
+
+The wrapper verifies the pinned hash, keeps the read handle open, and
+runs the native argument and request tests before the fixture. In a
+disposable local NTFS checkout, the Rust path probes a serialized
+request and a known incompatible LPAC variant; neither may leave the
+workload marker. This is not the actual launch path. Before an adapter
+can launch, bind policy paths and executable identity, preserve the
+exact admitted request, and verify that launch cannot change ACLs,
+fall back, or bypass bounded execution and cleanup.
+
 `host_exec` remains unregistered on Windows. Test the actual launch,
 policy, and lifecycle through the eventual adapter before exposing the
 Beta tool. Leave Unix, `nxa-core`, and `nxa-runtime` behavior unchanged.

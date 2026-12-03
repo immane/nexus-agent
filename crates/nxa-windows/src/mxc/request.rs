@@ -77,7 +77,7 @@ impl ProcessRequest<'_> {
     }
 }
 
-fn validate_policy_path(path: &str) -> io::Result<()> {
+pub(super) fn validate_policy_path(path: &str) -> io::Result<()> {
     let wide: Vec<_> = path
         .encode_utf16()
         .take(crate::path::MAX_PATH_UNITS + 1)
