@@ -1385,7 +1385,7 @@ Lazy app-area binding, overlap refusal in both directions, and redirected
 root/area refusal also passed. No cleanup errors or fixture directories
 remained.
 
-**Managed Windows provider configuration (pending native results).**
+**Managed Windows provider configuration.**
 `nxa-config::WindowsConfigStore` binds the private Local AppData `config`
 area for a selected project and owns its `config.json` document. It uses
 the existing provider/model JSON parser, revisions, and size limit.
@@ -1411,6 +1411,19 @@ synthetic configuration and cover first save and reopen, refusal to
 overwrite, parser and byte limits, writer contention, hard links, and
 legacy path refusal. The 38 NTFS library/integration regressions remain
 in the batch. No real credentials or configured profiles are used.
+
+**Managed Windows configuration native result (2026-12-03).** At `eb40dfd`,
+the batch passed 69 tests: 31 `nxa-config` library tests, 17 `nxa-windows`
+library tests, and 21 NTFS tests; 11 `replace::` cases were skipped. The
+five new windows-store cases passed:
+
+- `busy_writer_prevents_initialization_until_released`
+- `hard_linked_config_is_an_error_not_an_absent_document`
+- `initial_save_round_trips_and_never_replaces`
+- `legacy_paths_cannot_write_or_read_stored_secrets`
+- `private_documents_still_enforce_encoding_revision_and_size_limits`
+
+No cleanup errors or fixture directories remained.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
