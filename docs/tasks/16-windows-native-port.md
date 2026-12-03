@@ -1525,7 +1525,7 @@ file identity and refusal of shared opens and hard links. No cleanup errors
 or fixture directories remained. This remains source-history recovery, not
 power-loss durability.
 
-**Managed Windows operation evidence journal (pending native results).**
+**Managed Windows operation evidence journal.**
 `WindowsSessionSnapshots` records typed tool intents and outcomes in a
 separate private operation journal. Records are bound to the selected
 session and correlated by run/call identity. Identical records do not
@@ -1543,11 +1543,21 @@ restore grants, or publish a new checkpoint. The independent source
 journal and initial snapshot format are unchanged.
 
 Run the same non-elevated `nxa-session` / `nxa-windows` batch above once.
-Expect 58 tests (18 session library, 19 Windows library, 21 NTFS), with
-11 `replace::` cases excluded. Five new operation cases exercise evidence
-and uncertainty, duplicate/conflict handling, writer contention,
-incomplete and invalid records, cross-session refusal, and outcome
-capacity. All writes use disposable synthetic fixtures.
+The batch contains 58 tests (18 session library, 19 Windows library,
+21 NTFS), with 11 `replace::` cases excluded. Five new operation cases
+exercise evidence and uncertainty, duplicate/conflict handling, writer
+contention, incomplete and invalid records, cross-session refusal, and
+outcome capacity. All writes use disposable synthetic fixtures.
+
+**Operation evidence native result (2026-12-03).** At `32e831c`, all 58
+tests passed: 18 `nxa-session` library tests, 19 `nxa-windows` library
+tests, and 21 NTFS tests, with 11 `replace::` cases skipped. The five new
+operation cases covered incomplete outcomes blocking further writes,
+orphan/corrupt/cross-session refusal, reserved outcome capacity, evidence
+reopen without old arguments or approval scope, and unchanged journals on
+duplicate/conflict or writer contention. No cleanup errors or fixture
+directories remained. This is still inert audit evidence, not a dispatch
+durability receipt.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
