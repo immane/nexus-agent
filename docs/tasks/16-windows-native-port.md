@@ -1043,8 +1043,8 @@ both APIs, delete-sharing `RenameEx`, current-entry behavior after a rename,
 stale identity and stale bytes precommit refusal, and admission-revocation
 cleanup. No fixture directories were left behind.
 
-**Focused error-5 follow-up (pending native results).** Rerun only the
-three metadata controls in one command:
+**Focused error-5 follow-up result (2026-12-03).** Rerun only the three
+metadata controls in one command:
 
 ```powershell
 cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs replace::replace_file_preserves_ -- --nocapture --test-threads=1
@@ -1063,6 +1063,21 @@ stage, and backup names, without retrying. Keep all three results and
 their diagnostics; a passing control does not set the other controls to
 pass or demonstrate a conditional replacement.
 
+A non-elevated Windows 11 25H2 build `26200.9711` host at commit `1a377d8`
+ran the three controls: 0 passed, 3 failed.
+
+| Control | Result | Evidence |
+| --- | --- | --- |
+| Explicit owner DACL | **Fail** | Setup: `SetSecurityInfo: Access is denied` (OS error 5). |
+| Fixture DACL | **Fail** | Setup: `SetSecurityInfo: Access is denied` (OS error 5). |
+| Inherited DACL | **Fail** | Target and stage access opens passed; `published DACL differs from the original`. |
+
+The two protected-DACL controls failed before `ReplaceFileW` was called
+because the non-elevated test could not set the target fixture DACL. The
+inherited control completed the access opens but the published DACL did not
+match the original. The other replacement cases were not rerun at `1a377d8`.
+No fixture directories were left behind.
+
 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 reopens the target by name, and its documented failures can leave partial
 namespace or metadata changes. Do not retry blindly. A
@@ -1076,7 +1091,7 @@ as a new dependency.
 
 The three precommit fixtures discard the stage by handle and never call a
 replacement API. They demonstrate safe refusal, **not** a conditional
-commit. The strict `ReplaceFileW` metadata case still fails, so keep
+commit. All three strict `ReplaceFileW` metadata controls still fail, so keep
 existing-file replacement and patch out of tool dispatch until a design can
 both preserve supported metadata and reject stale targets at commit without
 opening an unguarded replacement window.
