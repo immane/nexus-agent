@@ -25,6 +25,24 @@ function ConvertTo-MxcIPv4Endpoint {
     [Net.IPEndPoint]::new($address, $port)
 }
 
+function ConvertTo-MxcPublicIPv6Endpoint {
+    param([string]$Endpoint)
+
+    if ($Endpoint -notmatch '^\[([0-9a-f:]+)\]:([0-9]{1,5})$') {
+        throw 'Use a bracketed numeric public [IPv6]:port endpoint you control.'
+    }
+    $address = [Net.IPAddress]::Parse($Matches[1])
+    $port = [int]$Matches[2]
+    $a, $b, $c, $d = $address.GetAddressBytes()[0..3]
+    if ($address.AddressFamily -ne 'InterNetworkV6' -or $port -lt 1 -or $port -gt 65535 -or
+        ($a -band 0xe0) -ne 0x20 -or
+        ($a -eq 0x20 -and $b -eq 0x01 -and $c -eq 0x0d -and $d -eq 0xb8) -or
+        ($a -eq 0x3f -and $b -eq 0xff -and $c -lt 0x10)) {
+        throw 'Use a public global-unicast IPv6 endpoint, not a local or documentation address.'
+    }
+    [Net.IPEndPoint]::new($address, $port)
+}
+
 function Assert-MxcUdpReceipt {
     param([Net.Sockets.UdpClient]$Listener, [string]$Token, [bool]$Expected)
 
@@ -58,7 +76,8 @@ function Assert-MxcUdpReceipt {
 
 function Invoke-MxcNetworkCase {
     param($TestHost, [string]$Root, [string]$Case, [bool]$Run,
-        [string]$PublicEndpoint, [string]$LanEndpoint, [string]$DnsSuffix, [string]$DnsIPv4)
+        [string]$PublicEndpoint, [string]$LanEndpoint, [string]$DnsSuffix, [string]$DnsIPv4,
+        [string]$PublicUdpEndpoint, [string]$PublicIPv6Endpoint)
 
     $protocol = 'Tcp'
     $loopback = $Case -in @('LoopbackTcp4', 'LoopbackTcp6', 'LoopbackUdp4')
@@ -70,6 +89,11 @@ function Invoke-MxcNetworkCase {
             [Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 9)
         }
         'PublicTcp' { ConvertTo-MxcIPv4Endpoint $PublicEndpoint }
+        'PublicTcp6' { ConvertTo-MxcPublicIPv6Endpoint $PublicIPv6Endpoint }
+        'PublicUdp' {
+            $protocol = 'UdpEcho'
+            ConvertTo-MxcIPv4Endpoint $PublicUdpEndpoint
+        }
         'LanTcp' { ConvertTo-MxcIPv4Endpoint $LanEndpoint -Private }
         'Dns' {
             $protocol = 'Dns'
@@ -91,6 +115,11 @@ function Invoke-MxcNetworkCase {
         [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mxc-network-workload.ps1'))
     $tcp = $null
     $udp = $null
+    $echoTag = if ($protocol -eq 'UdpEcho') {
+        # Use the same token format as the existing controlled UDP receiver.
+        $id = [Guid]::NewGuid().ToString('N')
+        "nxa-$($id.Substring(0, 16))-$($id.Substring(16))"
+    }
     try {
         if ($Run -and $loopback -and $protocol -eq 'Tcp') {
             $tcp = [Net.Sockets.TcpListener]::new($endpoint.Address, 0)
@@ -104,12 +133,33 @@ function Invoke-MxcNetworkCase {
         if ($Run -and $protocol -eq 'Tcp' -and -not (Test-MxcTcp $endpoint.Address $endpoint.Port)) {
             throw 'The unrestricted host TCP control could not connect.'
         }
+        if ($Run -and -not $loopback -and $protocol -eq 'Tcp') {
+            Write-Host "$Case / host-before: PASS"
+        }
+        if ($Run -and $protocol -eq 'UdpEcho') {
+            Write-Host "PublicUdp receiver log token: $echoTag"
+            if (-not (Test-MxcUdpEcho $endpoint "$echoTag-host-before")) {
+                throw 'The host UDP positive control did not receive an echo.'
+            }
+            Write-Host "$Case / host-before: PASS"
+        }
 
         # Bracket the denial check with positive parent and child controls.
-        foreach ($mode in @('online', 'offline', 'online')) {
+        $failures = @()
+        foreach ($trial in @('online-before', 'offline', 'online-after')) {
+            $mode = if ($trial -eq 'offline') { 'offline' } else { 'online' }
+            $label = "$Case / $trial"
             $phaseRoot = Join-Path $Root ([Guid]::NewGuid().ToString('N'))
             [void][IO.Directory]::CreateDirectory($phaseRoot)
             $token = [Guid]::NewGuid().ToString('N')
+            if ($protocol -eq 'UdpEcho') {
+                $stage = switch ($trial) {
+                    'online-before' { 'before' }
+                    'online-after' { 'after' }
+                    default { 'offline' }
+                }
+                $token = "$echoTag-$stage"
+            }
             $extra = @(
                 "NXA_MXC_NETWORK_CASE=$protocol"
                 "NXA_MXC_MODE=$mode"
@@ -129,34 +179,64 @@ function Invoke-MxcNetworkCase {
             }
             $config = Join-Path $Root 'policy.json'
             Write-MxcTestPolicy $config $policy
-            Write-Host "$Case / $mode"
-            Assert-MxcTestRequest $TestHost $config
-            if ($Run) {
-                $reply = Invoke-MxcTestExecutor $TestHost $config
-                Show-MxcTestOutput $reply
-                if ($reply.ExitCode -ne 0) {
-                    throw "MXC network $mode workload failed (exit $($reply.ExitCode))."
+            Write-Host $label
+            $attempted = $false
+            try {
+                Assert-MxcTestRequest $TestHost $config
+                if ($Run) {
+                    $attempted = $true
+                    $reply = Invoke-MxcTestExecutor $TestHost $config
+                    Show-MxcTestOutput $reply
+                    if ($reply.ExitCode -ne 0) {
+                        throw "MXC network $mode workload failed (exit $($reply.ExitCode))."
+                    }
+                    $lines = $reply.Stdout -split '\r?\n'
+                    if ($lines -cnotcontains "parent: $protocol $mode check completed." -or
+                        $lines -cnotcontains "child: $protocol $mode check completed.") {
+                        throw 'Both network workload completion markers are required.'
+                    }
+                    if ($udp) { Assert-MxcUdpReceipt $udp $token ($mode -eq 'online') }
+                    if (-not $loopback) { Write-Host "$label / sandbox: PASS" }
                 }
-                if (-not $reply.Stdout.Contains("parent: $protocol $mode check completed.") -or
-                    -not $reply.Stdout.Contains("child: $protocol $mode check completed.")) {
-                    throw 'Both network workload completion markers are required.'
-                }
-                if ($udp) { Assert-MxcUdpReceipt $udp $token ($mode -eq 'online') }
-                if ($protocol -eq 'Dns') {
-                    # Resolve these exact names from the host only afterwards, to
-                    # avoid seeding a shared resolver cache before the deny check.
+            } catch {
+                if (-not $Run -or $loopback) { throw }
+                # Later external trials are independent; a failed comparison
+                # must still make the whole case fail. Never run a rejected request.
+                $failures += "$trial/sandbox"
+                Write-Host "$label / sandbox: FAIL; $($_.Exception.Message)"
+            }
+            if ($attempted -and $protocol -eq 'Dns') {
+                # Resolve these exact names from the host only afterwards, to
+                # avoid seeding a shared resolver cache before the deny check.
+                try {
                     foreach ($name in @($parent, $child)) {
                         $addresses = @(Get-MxcDnsAddresses $name)
                         if ($addresses.IPAddressToString -notcontains $DnsIPv4) {
                             throw 'Host DNS control did not resolve the fresh name to its expected address.'
                         }
                     }
+                    Write-Host "$label / host resolver: PASS"
+                } catch {
+                    $failures += "$trial/host-resolver"
+                    Write-Host "$label / host resolver: FAIL; $($_.Exception.Message)"
                 }
             }
             if (-not $Run -and $mode -eq 'offline') { break }
         }
         if ($Run -and $protocol -eq 'Tcp' -and -not (Test-MxcTcp $endpoint.Address $endpoint.Port)) {
             throw 'The unrestricted host TCP recheck could not connect.'
+        }
+        if ($Run -and -not $loopback -and $protocol -eq 'Tcp') {
+            Write-Host "$Case / host-after: PASS"
+        }
+        if ($Run -and $protocol -eq 'UdpEcho') {
+            if (-not (Test-MxcUdpEcho $endpoint "$echoTag-host-after")) {
+                throw 'The host UDP recheck did not receive an echo.'
+            }
+            Write-Host "$Case / host-after: PASS"
+        }
+        if ($failures.Count -gt 0) {
+            throw "Required network trials failed: $($failures -join ', ')."
         }
     } finally {
         if ($udp) { $udp.Dispose() }

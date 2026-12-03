@@ -577,7 +577,7 @@ requested mode. `PROBE ONLY` never counts as enforcement evidence.
 Omit options for unavailable external fixtures; those cases are `BLOCKED`.
 Do not substitute third-party services, change firewall/profile settings,
 or add exceptions. Record the actual Windows connection profile used for
-external checks. The [MXC network contract](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md)
+external checks. The [MXC network contract](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/networking.md)
 couples direct private-network access with private inbound permission. The
 batch keeps general inbound disabled; a missing LAN positive control under
 that policy does not count as an offline pass or authorize a broader grant.
@@ -808,6 +808,8 @@ and `host-after`, and verify no `offline-parent` or `offline-child` was
 received. The batch marks a successful echo comparison `REVIEW` until that
 receiver evidence is inspected; a missing reply does not establish that no
 outbound packet was sent.
+
+<a id="controlled-udp-echo-receiver"></a>
 
 For a controlled host with an already-approved UDP port and Python 3, this
 receiver binds only the selected interface, accepts only the expected
@@ -1190,6 +1192,74 @@ MSBuild: managed artifact verified in place; input bytes and security descriptor
 No cleanup warning or fixture directory remained. This remains evidence for
 one installed compiler workload, not arbitrary SDKs, network enforcement, or
 Beta `host_exec` acceptance.
+
+#### One-run Beta MXC matrix (pending native results)
+
+Run the fixed Beta fixtures in one batch on the candidate Windows host,
+using the verified MXC v1.1.0 x64 executor from non-elevated Windows
+PowerShell. Set only the endpoints you control and want to test:
+
+```powershell
+$suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-matrix.ps1'
+$mxc = 'C:\path\to\verified\wxc-exec.exe'
+$fixtures = @{
+    # PublicEndpoint     = '<public-IPv4>:<tcp-port>'
+    # PublicIPv6Endpoint = '[<public-IPv6>]:<tcp-port>'
+    # PublicUdpEndpoint  = '<public-IPv4>:<udp-echo-port>'
+    # LanEndpoint        = '<second-device-RFC1918-IPv4>:<tcp-port>'
+    # DnsSuffix          = '<wildcard-A-suffix-without-star>'
+    # DnsIPv4            = '<expected-A-record-IPv4>'
+}
+Get-NetConnectionProfile | Select-Object InterfaceIndex, NetworkCategory
+& $suite -MxcExecutor $mxc @fixtures -Run
+$LASTEXITCODE
+```
+
+| Group | Checks |
+| --- | --- |
+| Paths and toolchain | `Ntfs`, `Junction`, `MxcMsBuild` |
+| Admission and lifecycle | `FailedAdmission`, `TimedOutTree`, `HostRaw`, `MxcRaw`, `MxcForegroundExit`, `MxcActiveCancel` |
+| Loopback networking | `LoopbackTcp4`, `LoopbackTcp6`, `LoopbackUdp4` |
+| External networking | `PublicTcp`, `PublicTcp6`, `PublicUdp`, `LanTcp`, `Dns` |
+
+The batch includes the previously passed Beta cases so the results all
+describe the same host and executor in one run. It does not rerun stable
+hard-link tests or the superseded PowerShell text-based `ProcessIo`.
+An unavailable fixture is `BLOCKED`; it does not stop the rest of the
+batch. Exit `1` means at least one failure, `2` means blocked or pending
+receiver review without failures, and `0` means all rows passed. No
+toolchain, firewall rule, or network-profile change is required or
+authorized by the matrix.
+
+Use endpoints already reachable over the actual Windows route and under
+your control. Use a second device on an existing trusted private
+network for `LanTcp`. If the first host control for TCP or UDP fails,
+that comparison stops and fails.
+
+Keep the `online-before`, `offline`, and `online-after` observations,
+the host controls, the final table and any cleanup warning. A valid
+comparison requires all three trials and their controls: an offline
+observation alone cannot pass. A failed sandbox or resolver check does
+not suppress later independent trials. For DNS the parent and child use
+different fresh names per trial; the host resolves them only after the
+sandbox attempt. This measures system-resolver behavior, not whether DNS
+packets leave the machine.
+
+If testing `PublicUdp`, run the [controlled echo receiver above](#controlled-udp-echo-receiver)
+before the matrix. For the printed `PublicUdp receiver log token`, save
+the receiver log for that token: require `host-before`, `before-parent`,
+`before-child`, `after-parent`, `after-child`, and `host-after`; reject
+either `offline-parent` or `offline-child`. A successful Windows
+comparison is `REVIEW` until that log is checked. This review does not
+require another Windows run.
+
+General inbound remains denied in all three trials. MXC v1.1.0 documents
+that direct private-network access requires `privateNetworkClientServer`,
+which also enables private inbound. If the host reaches the LAN endpoint
+but either sandbox online control cannot, record the failed comparison;
+do not turn on inbound or count the offline observation as a LAN pass.
+This matrix validates the pinned release executor, not the future
+`host_exec` integration or stable file-object isolation.
 
 ### B. Implement NTFS tools and shared path identity
 

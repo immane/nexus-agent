@@ -5,7 +5,8 @@ param(
     [string]$MxcExecutor,
     [ValidateSet('HostRaw', 'MxcRaw', 'MxcForegroundExit', 'MxcActiveCancel')]
     [string[]]$Cases = @('HostRaw', 'MxcRaw', 'MxcForegroundExit'),
-    [switch]$Run
+    [switch]$Run,
+    [switch]$PassThru
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,7 +51,7 @@ try {
         $rustc = Get-Command rustc.exe -CommandType Application | Select-Object -First 1
         $source = Join-Path $PSScriptRoot 'mxc-raw-stdio.rs'
         $runner = Join-Path $root 'raw-stdio.exe'
-        & $rustc.Source --target x86_64-pc-windows-msvc --edition 2024 $source -o $runner
+        & $rustc.Source --target x86_64-pc-windows-msvc --edition 2024 $source -o $runner | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'The test-only raw stdio runner failed to compile.' }
     }
     $results = foreach ($case in $Cases) {
@@ -125,6 +126,10 @@ try {
         Write-Warning 'Beta raw-stdio fixture cleanup failed; inspect the disposable nxa-mxc-probe directory.'
     }
 }
+if ($cleanupFailed) {
+    $results += [pscustomobject]@{ Case = 'RawStdioCleanup'; Status = 'FAIL'; Detail = 'Could not remove the raw stdio fixture.' }
+}
+if ($PassThru) { return $results }
 $results | Format-Table -AutoSize -Wrap
-if ($cleanupFailed -or $results.Status -contains 'FAIL') { exit 1 }
+if ($results.Status -contains 'FAIL') { exit 1 }
 exit 0
