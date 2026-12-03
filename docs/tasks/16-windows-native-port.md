@@ -1722,9 +1722,12 @@ Windows Runtime/MXC approval: runtime-revoked passed
 | `revoked_registration_invalidates_pending_approval` | Pass | outcome=Completed; calls=1; 104ms. |
 
 No cleanup warning or fixture directory remained. The bootstrap run is
-diagnostic evidence only; a normal Windows release build still requires a
-newer Rust toolchain with this feature stabilized, or removal of the unstable
-guard. This batch also does not enable Windows Beta `host_exec`.
+diagnostic evidence only. The follow-up removes the unstable match guard
+without changing the detector's call/result pairing. Re-run only
+`-RuntimeApproval` on native Windows with ordinary stable Cargo, without
+the diagnostic `RUSTC_BOOTSTRAP` or `RUSTFLAGS` overrides, to verify the
+normal build and execution path. This batch does not enable Windows Beta
+`host_exec`.
 
 ### B. Implement NTFS tools and shared path identity
 
@@ -2033,6 +2036,11 @@ opening an unguarded replacement window.
       intact when launching native programs; do not add an implicit shell.
 
 ### C. Bring up persistence and native frontend composition
+
+After the MXC network mapping is verified, prefer the existing
+Server → Web path for real frontend acceptance if Server can start
+natively on Windows. Record that baseline before the Server Bootstrap
+extraction in task 17.
 
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
