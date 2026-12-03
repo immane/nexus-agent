@@ -1320,7 +1320,7 @@ cleanup; the explicit-owner, broad-parent, hard-link, reserved-name,
 junction, listing, and 8.3 checks also passed. No fixture directories were
 left behind.
 
-**Private NTFS single writer (pending native results).**
+**Private NTFS single writer.**
 `PrivateDirectory::try_writer` holds an exclusive, non-inheritable NTFS
 handle to the private `NXA.LCK` file. The file is not removed on unlock:
 the handle owns the lock, not the existence of the name. A competing
@@ -1331,13 +1331,25 @@ the writer guard. This coordinates cooperating store writers; it does
 not exclude unrelated programs running as the same user from editing
 data files.
 
-Run the same non-elevated batch above once for this change. Expect 34
-tests (13 library, 21 NTFS). The three new tests check normal release,
-invalid lock objects, and cross-process refusal followed by reacquisition
-after TerminateProcess. Keep both `private writer:` lines and any cleanup
-errors. This is lock recovery only, not evidence of journal or snapshot
-durability. Existing-file updates, actual config/session integration, and
-restore/replay validation remain open.
+Run the same non-elevated batch above once for this change. The batch
+contains 34 tests (13 library, 21 NTFS). The three new tests check normal
+release, invalid lock objects, and cross-process refusal followed by
+reacquisition after TerminateProcess. Keep both `private writer:` lines and
+any cleanup errors.
+
+**Single-writer native result (2026-12-03).** At `1db11d2`, all 34 tests
+passed: 13 library and 21 NTFS, with 11 `replace::` cases skipped. Both
+writer lines appeared:
+
+```text
+private writer: competing process refused
+private writer: reacquired after termination
+```
+
+The normal-release and invalid-lock-object tests also passed. No cleanup
+errors or fixture directories remained. This is lock recovery only, not
+evidence of journal or snapshot durability. Existing-file updates, actual
+config/session integration, and restore/replay validation remain open.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
