@@ -1425,6 +1425,31 @@ five new windows-store cases passed:
 
 No cleanup errors or fixture directories remained.
 
+**Managed Windows initial session snapshots (pending native results).**
+`nxa-session::WindowsSessionSnapshots` binds the private Local AppData
+`sessions` area. It can publish one complete, bounded initial snapshot
+per validated session ID and load only a requested ID. It reuses the
+current snapshot format, validates the embedded identity and contiguous
+source history, and uses case-preserving ID encoding to avoid NTFS
+case-folding collisions. A competing writer or existing snapshot refuses
+publication, and unsafe or invalid files do not become missing history.
+
+The adapter returns inert history and rejects persisted intent/outcome
+records in this initial-only path. It does not implement `SessionStore`,
+replay operations, restore approvals, enumerate history, append journals,
+replace files, or promise crash durability. The old path-based Windows
+stores remain unavailable. Unix store behavior is unchanged.
+
+Run the non-elevated native batch once for this increment:
+
+```powershell
+cargo test -p nxa-session -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1 --skip replace::
+```
+
+Expect 47 tests: 9 `nxa-session` library tests (4 shared codec checks
+and 5 Windows snapshot cases) plus 38 Windows/NTFS checks. Session
+fixtures use synthetic history only; keep errors and cleanup output.
+
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
       ACLs on creation and replacement, and avoid unsafe reparse targets.
