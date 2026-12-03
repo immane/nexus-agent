@@ -12,5 +12,12 @@ mod fs_scope;
 mod fs_write;
 #[cfg(target_os = "linux")]
 mod linux_replacement_metadata;
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-exec-internal"
+))]
+mod windows_exec;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_project;

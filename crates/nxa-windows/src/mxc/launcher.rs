@@ -12,10 +12,16 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use super::NetworkPolicy;
 use super::admission::{MAX_PROBE_BYTES, validate_probe};
 
+#[cfg(feature = "mxc-internal")]
+mod internal;
+#[cfg(feature = "mxc-internal")]
+pub use internal::{InternalCompletion, InternalFailure, InternalOutput, run_internal};
 #[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
 mod smoke;
+#[cfg(any(test, feature = "mxc-internal"))]
+mod staging;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -36,7 +42,7 @@ pub fn probe_config(executor: &Path, config: &Path, network: NetworkPolicy) -> i
 
 enum Mode {
     Probe,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "mxc-internal"))]
     FixtureLaunch,
 }
 

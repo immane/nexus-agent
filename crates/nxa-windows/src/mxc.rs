@@ -8,6 +8,14 @@ mod launcher;
 mod request;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use launcher::probe_config;
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "mxc-internal"
+))]
+#[doc(hidden)]
+pub use launcher::{InternalCompletion, InternalFailure, InternalOutput, run_internal};
 pub use request::{NetworkPolicy, ProcessRequest};
 
 // The Windows command-line limit of 32,767 UTF-16 units includes the NUL.

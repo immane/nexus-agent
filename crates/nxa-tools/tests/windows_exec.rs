@@ -1,0 +1,256 @@
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use nxa_core::{
+    ApprovedScope, CallId, CancellationToken, EffectState, ExecutionStatus, M0_REVISION,
+    NormalizedArgs, RunId, ToolAccess, ToolCall, ToolContext, ToolId, ToolRegistration, TurnId,
+};
+use nxa_tools::windows_exec::{FixturePaths, fixture_host_exec};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+const HELD: &str = concat!(
+    "$ErrorActionPreference = 'Stop';",
+    "$d=[IO.Directory]::GetCurrentDirectory();",
+    "$lock=[IO.File]::Open((Join-Path $d 'active.lock'),'CreateNew','Write','None');",
+    "try { [IO.File]::WriteAllText((Join-Path $d 'ready'),'ready');",
+    "Start-Sleep -Seconds 30;[IO.File]::WriteAllText((Join-Path $d 'late'),'late') }",
+    "finally { $lock.Dispose() };exit 90"
+);
+
+#[test]
+#[ignore = "run through mxc-beta-probe.ps1 -HostExec"]
+fn exact_grant_and_active_context_required_before_staging() -> io::Result<()> {
+    let fixture = Fixture::new("exec-refused")?;
+    let call = fixture.call("exit 90");
+    let port = fixture.port(&call);
+    assert_eq!(port.access(), ToolAccess::Process);
+    assert_eq!(port.port().describe().id(), call.tool());
+    let token = CancellationToken::new();
+    let active = context(token.clone(), Instant::now() + Duration::from_secs(15));
+    let expired = context(token.clone(), Instant::now());
+    let no_scope = ToolContext::new(128, Duration::ZERO, false, ApprovedScope::new("").unwrap())
+        .unwrap()
+        .with_control(token.clone(), Instant::now() + Duration::from_secs(15));
+    let changed = fixture.call("exit 91");
+    for (candidate, ctx, expected) in [
+        (&changed, &active, ExecutionStatus::Denied),
+        (&call, &no_scope, ExecutionStatus::Denied),
+        (&call, &expired, ExecutionStatus::TimedOut),
+    ] {
+        let result = port.port().execute(candidate, ctx);
+        assert_eq!(result.status(), expected);
+        assert_eq!(result.effect(), EffectState::NotStarted);
+    }
+    token.cancel();
+    let result = port.port().execute(&call, &active);
+    assert_eq!(result.status(), ExecutionStatus::Cancelled);
+    assert_eq!(result.effect(), EffectState::NotStarted);
+    assert!(fs::read_dir(&fixture.staging)?.next().is_none());
+    eprintln!(
+        "Windows host_exec fixture: mismatched call, missing scope, expiry and early cancel refused"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "run through mxc-beta-probe.ps1 -HostExec"]
+fn approved_call_launches_and_reports_bounded_output() -> io::Result<()> {
+    let fixture = Fixture::new("exec-admitted")?;
+    let script = concat!(
+        "$ErrorActionPreference='Stop';$d=[IO.Directory]::GetCurrentDirectory();",
+        "$denied=$false;",
+        "try {[void][IO.File]::ReadAllText((Join-Path $d 'protected.txt'))}",
+        "catch [UnauthorizedAccessException] {$denied=$true};",
+        "if (!$denied) {exit 12};",
+        "[IO.File]::WriteAllText((Join-Path $d 'launched'), 'literal \"arg\" \\ marker');",
+        "[Console]::Out.Write('fixture: ' + ('x' * 2048));exit 0"
+    );
+    let call = fixture.call(script);
+    let port = fixture.port(&call);
+    let active = context(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(20),
+    );
+    let result = port.port().execute(&call, &active);
+    assert_eq!(
+        result.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        result.content()
+    );
+    assert!(result.content().starts_with("fixture: "));
+    assert!(result.is_truncated());
+    assert!(result.content().len() <= 128);
+    assert_eq!(
+        fs::read(fixture.checkout.join("launched"))?,
+        b"literal \"arg\" \\ marker"
+    );
+    assert_eq!(
+        fs::read(fixture.checkout.join("protected.txt"))?,
+        b"synthetic"
+    );
+    assert_eq!(
+        port.port().execute(&call, &active).status(),
+        ExecutionStatus::Denied
+    );
+    eprintln!(
+        "Windows host_exec fixture: locked request launched once; protected read denied; output bounded"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "run through mxc-beta-probe.ps1 -HostExec"]
+fn live_context_cancellation_reaches_executor() -> io::Result<()> {
+    let fixture = Fixture::new("exec-cancel")?;
+    let call = fixture.call(HELD);
+    let port = fixture.port(&call);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let token = CancellationToken::new();
+    let active = context(token.clone(), deadline);
+    let ready = fixture.checkout.join("ready");
+    let (result, observed) = thread::scope(|scope| {
+        let observer = scope.spawn(|| -> io::Result<bool> {
+            while Instant::now() < deadline {
+                if ready.try_exists()? {
+                    let error = reopen_lock(&fixture.checkout).unwrap_err();
+                    assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+                    token.cancel();
+                    return Ok(true);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(false)
+        });
+        (
+            port.port().execute(&call, &active),
+            observer.join().unwrap(),
+        )
+    });
+    assert!(observed?, "fixture never reached active state");
+    assert_eq!(
+        result.status(),
+        ExecutionStatus::Cancelled,
+        "{}",
+        result.content()
+    );
+    assert_eq!(result.effect(), EffectState::Unknown);
+    assert!(!fixture.checkout.join("late").try_exists()?);
+    drop(reopen_lock(&fixture.checkout)?);
+    eprintln!(
+        "Windows host_exec fixture: live token cancelled launch and released the fixture lock"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "run through mxc-beta-probe.ps1 -HostExec"]
+fn live_deadline_stops_the_workload() -> io::Result<()> {
+    let fixture = Fixture::new("exec-deadline")?;
+    let call = fixture.call(HELD);
+    let port = fixture.port(&call);
+    let active = context(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(12),
+    );
+    let result = port.port().execute(&call, &active);
+    assert_eq!(
+        result.status(),
+        ExecutionStatus::TimedOut,
+        "{}",
+        result.content()
+    );
+    assert_eq!(result.effect(), EffectState::Unknown);
+    assert_eq!(fs::read(fixture.checkout.join("ready"))?, b"ready");
+    assert!(!fixture.checkout.join("late").try_exists()?);
+    drop(reopen_lock(&fixture.checkout)?);
+    eprintln!(
+        "Windows host_exec fixture: live deadline stopped launch and released the fixture lock"
+    );
+    Ok(())
+}
+
+fn reopen_lock(checkout: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(checkout.join("active.lock"))
+}
+
+struct Fixture {
+    executor: PathBuf,
+    staging: PathBuf,
+    checkout: PathBuf,
+    program: String,
+}
+
+impl Fixture {
+    fn new(name: &str) -> io::Result<Self> {
+        let root = PathBuf::from(input("NXA_MXC_PROBE_ROOT")).join(name);
+        fs::create_dir(&root)?;
+        let checkout = root.join("checkout");
+        let staging = root.join("staging");
+        fs::create_dir(&checkout)?;
+        fs::create_dir(&staging)?;
+        fs::write(checkout.join("protected.txt"), b"synthetic")?;
+        Ok(Self {
+            executor: PathBuf::from(input("NXA_MXC_PROBE_EXECUTOR")),
+            staging,
+            checkout,
+            program: input("NXA_MXC_PROBE_POWERSHELL"),
+        })
+    }
+
+    fn call(&self, script: &str) -> ToolCall {
+        let args = serde_json::json!({"argv": [
+            self.program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script
+        ]});
+        ToolCall::new(
+            RunId::new("fixture-run").unwrap(),
+            TurnId::new("fixture-turn").unwrap(),
+            CallId::new("fixture-call").unwrap(),
+            ToolId::new("host_exec", M0_REVISION).unwrap(),
+            NormalizedArgs::new(args.to_string()).unwrap(),
+        )
+    }
+
+    fn port(&self, call: &ToolCall) -> ToolRegistration {
+        fixture_host_exec(
+            FixturePaths {
+                executor: self.executor.clone(),
+                staging: self.staging.clone(),
+                checkout: text(&self.checkout),
+                system_root: input("NXA_MXC_PROBE_WINDOWS"),
+                local_app_data: input("NXA_MXC_PROBE_LOCALAPPDATA"),
+                program: self.program.clone(),
+                program_directory: input("NXA_MXC_PROBE_POWERSHELL_DIR"),
+                denied_path: text(&self.checkout.join("protected.txt")),
+            },
+            call.clone(),
+            scope(),
+        )
+        .unwrap()
+    }
+}
+
+fn scope() -> ApprovedScope {
+    ApprovedScope::new("internal-fixture:one-exact-call").unwrap()
+}
+
+fn context(token: CancellationToken, deadline: Instant) -> ToolContext {
+    ToolContext::new(128, Duration::ZERO, false, scope())
+        .unwrap()
+        .with_control(token, deadline)
+}
+
+fn input(key: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| panic!("missing fixture input: {key}"))
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().expect("Unicode fixture path").to_owned()
+}

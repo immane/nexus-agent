@@ -4,6 +4,10 @@ version = "0.4.0-beta.2"
 edition = "2024"
 autotests = false
 
+[features]
+# Compile the Windows ToolPort for its internal native acceptance fixture.
+windows-exec-internal = ["nxa-windows/mxc-internal"]
+
 [[test]]
 name = "behavior"
 path = "tests/behavior.rs"

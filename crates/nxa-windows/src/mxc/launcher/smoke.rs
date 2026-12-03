@@ -1,18 +1,15 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::num::NonZeroU32;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-};
 
 use crate::mxc::{NetworkPolicy, ProcessRequest};
 use crate::ntfs::BoundRoot;
 
+use super::staging::stage_request;
 use super::{Mode, executor_command, probe_config, run_capture};
 
 const WORKLOAD: &str = r#"
@@ -106,38 +103,6 @@ fn same_locked_request_launch_smoke() -> io::Result<()> {
         "MXC launch smoke: locked request reused; streams at EOF; edit and denied read verified"
     );
     Ok(())
-}
-
-pub(super) fn stage_request(path: &Path, expected: &[u8]) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?
-        .write_all(expected)?;
-    // The disposable root/ancestors remain bound. Reopen without following a
-    // final reparse point and compare under a read-only sharing lock to close
-    // the create-to-reopen gap before giving the name to the executor.
-    let file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::Error::other(
-            "MXC fixture request is not a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    (&file)
-        .take(expected.len() as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes != expected {
-        return Err(io::Error::other(
-            "MXC fixture request changed before probing",
-        ));
-    }
-    Ok(file)
 }
 
 pub(super) fn contains_line(stream: &[u8], marker: &[u8]) -> bool {

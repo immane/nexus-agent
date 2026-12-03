@@ -86,6 +86,15 @@ mod windows_read;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use windows_project::project_read_tools;
 
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-exec-internal"
+))]
+#[doc(hidden)]
+pub mod windows_exec;
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod fs {
     pub use crate::windows_read::{

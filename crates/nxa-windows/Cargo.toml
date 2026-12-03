@@ -4,6 +4,10 @@ version = "0.4.0-beta.2"
 edition = "2024"
 publish = false
 
+[features]
+# Native transport for the opt-in internal host_exec fixture; no frontend uses it.
+mxc-internal = []
+
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
 # Serialize the pinned MXC request contract without adding the SDK.
 serde = { version = "1", features = ["derive"] }

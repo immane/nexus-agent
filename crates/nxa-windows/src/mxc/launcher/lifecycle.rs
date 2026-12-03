@@ -13,7 +13,8 @@ use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 use crate::mxc::{NetworkPolicy, ProcessRequest};
 use crate::ntfs::BoundRoot;
 
-use super::smoke::{contains_line, fixture_var, stage_request};
+use super::smoke::{contains_line, fixture_var};
+use super::staging::stage_request;
 use super::{Completion, Mode, executor_command, probe_config, run_controlled};
 
 const WORKLOAD: &str = include_str!("../../../tests/fixtures/mxc-rust-lifecycle-workload.ps1");

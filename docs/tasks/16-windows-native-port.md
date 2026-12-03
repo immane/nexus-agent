@@ -1524,6 +1524,39 @@ not rerun the launch smoke or external networking. This tests the Rust
 controller with the pinned release executor, not frontend/runtime
 cancellation, structured stdin, or `host_exec` tool registration.
 
+#### Internal Windows `host_exec` ToolPort fixture
+
+Compile the internal fixture and run its Windows cases in one batch:
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -HostExec
+```
+
+The non-default feature enables one offline process-classified
+`host_exec` registration for a synthetic, host-selected call. It matches
+the complete expected `ToolCall` and scope supplied by the fixture before
+staging anything. The fixture witness is not the runtime's approval
+mechanism and cannot establish approval or read-only behavior in a real
+session. No frontend, default tool registration, or plugin uses it.
+
+The transport binds the checkout and staging directories on fixed NTFS,
+refuses staging and executable directories inside the writable checkout,
+and holds the request under a read-sharing lock across probe and launch.
+It rechecks the live context before launch, observes cancellation/deadline
+while running, and reports uncertain effects for interruptions. Only
+bounded stdout is returned at the ToolPort boundary; stderr is not
+surfaced or used to classify an exit as an MXC timeout. The outer fixture
+owns cleanup of the disposable request directory.
+
+The batch covers refusal before staging (mismatched call, empty scope,
+expired deadline, or cancellation), one accepted native launch with
+literal arguments, a protected read denial and bounded output, plus
+live cancellation and a live host deadline. Keep the four result lines
+and any cleanup failure. There is no need to rerun earlier matrix rows.
+Production protection inventory, private staging, supported network
+mapping, and real runtime approval/launch acceptance remain required
+before enabling Windows Beta `host_exec`.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
