@@ -13,6 +13,8 @@ mod private;
 pub use directory::{
     DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
 };
+#[cfg(feature = "mxc-internal")]
+pub(crate) use private::EphemeralFile;
 pub use private::{PrivateDirectory, PrivateWriter};
 
 use std::fs::{File, OpenOptions};

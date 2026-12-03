@@ -10,18 +10,18 @@ use nxa_core::{
     ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
 use nxa_windows::mxc::{
-    InternalCompletion, InternalFailure, NetworkPolicy, ProcessRequest, run_internal,
+    InternalCompletion, InternalFailure, InternalStaging, NetworkPolicy, ProcessRequest,
+    run_internal,
 };
 use serde_json::Value;
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}},"required":["argv"],"additionalProperties":false}"#;
 
-/// Host-selected fixture locations. The staging directory must be empty,
-/// disposable, and outside the checkout. The host owns cleanup and must
-/// hold the previously verified MXC installation.
+/// Host-selected fixture locations and the checkout-bound private request
+/// store. The host must hold the previously verified MXC installation.
 pub struct FixturePaths {
     pub executor: PathBuf,
-    pub staging: PathBuf,
+    pub staging: InternalStaging,
     pub checkout: String,
     pub system_root: String,
     pub local_app_data: String,
@@ -71,7 +71,9 @@ impl ToolPort for FixtureExec {
 impl FixtureExec {
     fn run(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
         use ExecutionStatus::{Cancelled, Denied, Failed, Succeeded, TimedOut};
-        use InternalFailure::{CancelledBeforeLaunch, DeadlineBeforeLaunch, Refused, Unconfirmed};
+        use InternalFailure::{
+            CancelledBeforeLaunch, CleanupUnconfirmed, DeadlineBeforeLaunch, Refused, Unconfirmed,
+        };
 
         if context.scope().as_str().is_empty()
             || context.scope() != &self.expected_scope
@@ -152,6 +154,12 @@ impl FixtureExec {
                 not_started(TimedOut, "command deadline exceeded before launch")
             }
             Err(Refused) => not_started(Denied, "MXC could not admit the fixture policy"),
+            Err(CleanupUnconfirmed {
+                launch_attempted: false,
+            }) => not_started(Failed, "private MXC request cleanup could not be confirmed"),
+            Err(CleanupUnconfirmed {
+                launch_attempted: true,
+            }) => uncertain(Failed, "private MXC request cleanup could not be confirmed"),
             Err(Unconfirmed) => {
                 uncertain(Failed, "command outcome or cleanup could not be confirmed")
             }

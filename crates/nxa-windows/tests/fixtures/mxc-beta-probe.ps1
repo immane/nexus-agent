@@ -5,11 +5,12 @@ param(
     [string]$MxcExecutor,
     [switch]$LaunchSmoke,
     [switch]$LaunchLifecycle,
-    [switch]$HostExec
+    [switch]$HostExec,
+    [switch]$PrivateStaging
 )
 
 $ErrorActionPreference = 'Stop'
-if (@($LaunchSmoke, $LaunchLifecycle, $HostExec).Where({ $_ }).Count -gt 1) {
+if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging).Where({ $_ }).Count -gt 1) {
     throw 'Select one launch fixture group.'
 }
 . (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
@@ -62,10 +63,17 @@ try {
             Write-Host 'Launch lifecycle: the verified MXC executor may emit required host lifecycle diagnostics.'
             & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::launcher::lifecycle:: -- --ignored --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'The native MXC launch lifecycle batch failed.' }
-        } elseif ($HostExec) {
+        } elseif ($HostExec -or $PrivateStaging) {
             Write-Host 'Internal host_exec: the verified MXC executor may emit required host lifecycle diagnostics.'
+            $stagingCode = 0
+            if ($PrivateStaging) {
+                & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --features mxc-internal --locked --lib mxc::launcher::internal::tests::private_stage_ -- --ignored --nocapture --test-threads=1
+                $stagingCode = $LASTEXITCODE
+            }
             & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_exec:: -- --ignored --nocapture --test-threads=1
-            if ($LASTEXITCODE -ne 0) { throw 'The native Windows host_exec fixture batch failed.' }
+            if ($LASTEXITCODE -ne 0 -or $stagingCode -ne 0) {
+                throw 'The native Windows private staging or host_exec fixture batch failed.'
+            }
         } else {
             & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::
             if ($LASTEXITCODE -ne 0) { throw 'The native MXC argument or request tests failed.' }

@@ -37,6 +37,11 @@ use super::{
     open_at_with_security, split_child,
 };
 
+#[cfg(feature = "mxc-internal")]
+mod ephemeral;
+#[cfg(feature = "mxc-internal")]
+pub(crate) use ephemeral::EphemeralFile;
+
 // The canonical 8.3 spelling needs no automatic short-name alias.
 const WRITER_LOCK: &str = "NXA.LCK";
 

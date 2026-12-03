@@ -15,7 +15,9 @@ pub use launcher::probe_config;
     feature = "mxc-internal"
 ))]
 #[doc(hidden)]
-pub use launcher::{InternalCompletion, InternalFailure, InternalOutput, run_internal};
+pub use launcher::{
+    InternalCompletion, InternalFailure, InternalOutput, InternalStaging, run_internal,
+};
 pub use request::{NetworkPolicy, ProcessRequest};
 
 // The Windows command-line limit of 32,767 UTF-16 units includes the NUL.

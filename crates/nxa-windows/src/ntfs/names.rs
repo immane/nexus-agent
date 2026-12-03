@@ -88,7 +88,7 @@ fn strip_bound_prefix<'a>(path: &'a Path, base: &Path) -> io::Result<&'a Path> {
     path.strip_prefix(base).map_err(|_| changed_name())
 }
 
-fn normalized_name(file: &File, volume_format: u32) -> io::Result<PathBuf> {
+pub(super) fn normalized_name(file: &File, volume_format: u32) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 512];
     // A held directory chain does not make a file's name immutable. At
     // most one retry allows for a conventional long path, not racing names.

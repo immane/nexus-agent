@@ -10,6 +10,7 @@ use nxa_core::{
     NormalizedArgs, RunId, ToolAccess, ToolCall, ToolContext, ToolId, ToolRegistration, TurnId,
 };
 use nxa_tools::windows_exec::{FixturePaths, fixture_host_exec};
+use nxa_windows::mxc::InternalStaging;
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 const HELD: &str = concat!(
@@ -49,7 +50,7 @@ fn exact_grant_and_active_context_required_before_staging() -> io::Result<()> {
     let result = port.port().execute(&call, &active);
     assert_eq!(result.status(), ExecutionStatus::Cancelled);
     assert_eq!(result.effect(), EffectState::NotStarted);
-    assert!(fs::read_dir(&fixture.staging)?.next().is_none());
+    fixture.assert_no_requests()?;
     eprintln!(
         "Windows host_exec fixture: mismatched call, missing scope, expiry and early cancel refused"
     );
@@ -60,16 +61,25 @@ fn exact_grant_and_active_context_required_before_staging() -> io::Result<()> {
 #[ignore = "run through mxc-beta-probe.ps1 -HostExec"]
 fn approved_call_launches_and_reports_bounded_output() -> io::Result<()> {
     let fixture = Fixture::new("exec-admitted")?;
-    let script = concat!(
-        "$ErrorActionPreference='Stop';$d=[IO.Directory]::GetCurrentDirectory();",
-        "$denied=$false;",
-        "try {[void][IO.File]::ReadAllText((Join-Path $d 'protected.txt'))}",
-        "catch [UnauthorizedAccessException] {$denied=$true};",
-        "if (!$denied) {exit 12};",
-        "[IO.File]::WriteAllText((Join-Path $d 'launched'), 'literal \"arg\" \\ marker');",
-        "[Console]::Out.Write('fixture: ' + ('x' * 2048));exit 0"
+    let staging = text(&fixture.app_data.join(r"nxa\mxc")).replace('\'', "''");
+    let check_staging = format!(
+        "$ErrorActionPreference='Stop';try {{[void][IO.Directory]::GetFiles('{staging}');exit 13}}\
+         catch [UnauthorizedAccessException] {{}};"
     );
-    let call = fixture.call(script);
+    let script = [
+        check_staging.as_str(),
+        concat!(
+            "$d=[IO.Directory]::GetCurrentDirectory();",
+            "$denied=$false;",
+            "try {[void][IO.File]::ReadAllText((Join-Path $d 'protected.txt'))}",
+            "catch [UnauthorizedAccessException] {$denied=$true};",
+            "if (!$denied) {exit 12};",
+            "[IO.File]::WriteAllText((Join-Path $d 'launched'), 'literal \"arg\" \\ marker');",
+            "[Console]::Out.Write('fixture: ' + ('x' * 2048));exit 0"
+        ),
+    ]
+    .concat();
+    let call = fixture.call(&script);
     let port = fixture.port(&call);
     let active = context(
         CancellationToken::new(),
@@ -97,9 +107,33 @@ fn approved_call_launches_and_reports_bounded_output() -> io::Result<()> {
         port.port().execute(&call, &active).status(),
         ExecutionStatus::Denied
     );
+    fixture.assert_no_requests()?;
     eprintln!(
-        "Windows host_exec fixture: locked request launched once; protected read denied; output bounded"
+        "Windows host_exec fixture: protected read and staging listing denied; output bounded; no request left"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "run through mxc-beta-probe.ps1 -PrivateStaging or -HostExec"]
+fn nonzero_exit_removes_the_private_request() -> io::Result<()> {
+    let fixture = Fixture::new("exec-nonzero")?;
+    let call = fixture.call("exit 17");
+    let port = fixture.port(&call);
+    let active = context(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(20),
+    );
+    let result = port.port().execute(&call, &active);
+    assert_eq!(
+        result.status(),
+        ExecutionStatus::Failed,
+        "{}",
+        result.content()
+    );
+    assert_eq!(result.evidence(), nxa_core::Evidence::HostObserved);
+    fixture.assert_no_requests()?;
+    eprintln!("Windows host_exec fixture: nonzero workload exit left no private request");
     Ok(())
 }
 
@@ -141,6 +175,7 @@ fn live_context_cancellation_reaches_executor() -> io::Result<()> {
     assert_eq!(result.effect(), EffectState::Unknown);
     assert!(!fixture.checkout.join("late").try_exists()?);
     drop(reopen_lock(&fixture.checkout)?);
+    fixture.assert_no_requests()?;
     eprintln!(
         "Windows host_exec fixture: live token cancelled launch and released the fixture lock"
     );
@@ -168,6 +203,7 @@ fn live_deadline_stops_the_workload() -> io::Result<()> {
     assert_eq!(fs::read(fixture.checkout.join("ready"))?, b"ready");
     assert!(!fixture.checkout.join("late").try_exists()?);
     drop(reopen_lock(&fixture.checkout)?);
+    fixture.assert_no_requests()?;
     eprintln!(
         "Windows host_exec fixture: live deadline stopped launch and released the fixture lock"
     );
@@ -183,7 +219,7 @@ fn reopen_lock(checkout: &Path) -> io::Result<fs::File> {
 
 struct Fixture {
     executor: PathBuf,
-    staging: PathBuf,
+    app_data: PathBuf,
     checkout: PathBuf,
     program: String,
 }
@@ -193,13 +229,13 @@ impl Fixture {
         let root = PathBuf::from(input("NXA_MXC_PROBE_ROOT")).join(name);
         fs::create_dir(&root)?;
         let checkout = root.join("checkout");
-        let staging = root.join("staging");
+        let app_data = root.join("application-data");
         fs::create_dir(&checkout)?;
-        fs::create_dir(&staging)?;
+        fs::create_dir(&app_data)?;
         fs::write(checkout.join("protected.txt"), b"synthetic")?;
         Ok(Self {
             executor: PathBuf::from(input("NXA_MXC_PROBE_EXECUTOR")),
-            staging,
+            app_data,
             checkout,
             program: input("NXA_MXC_PROBE_POWERSHELL"),
         })
@@ -222,7 +258,7 @@ impl Fixture {
         fixture_host_exec(
             FixturePaths {
                 executor: self.executor.clone(),
-                staging: self.staging.clone(),
+                staging: InternalStaging::open_fixture(&self.checkout, &self.app_data).unwrap(),
                 checkout: text(&self.checkout),
                 system_root: input("NXA_MXC_PROBE_WINDOWS"),
                 local_app_data: input("NXA_MXC_PROBE_LOCALAPPDATA"),
@@ -234,6 +270,15 @@ impl Fixture {
             scope(),
         )
         .unwrap()
+    }
+
+    fn assert_no_requests(&self) -> io::Result<()> {
+        assert!(
+            fs::read_dir(self.app_data.join(r"nxa\mxc"))?
+                .next()
+                .is_none()
+        );
+        Ok(())
     }
 }
 

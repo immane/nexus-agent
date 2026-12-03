@@ -1545,8 +1545,9 @@ and holds the request under a read-sharing lock across probe and launch.
 It rechecks the live context before launch, observes cancellation/deadline
 while running, and reports uncertain effects for interruptions. Only
 bounded stdout is returned at the ToolPort boundary; stderr is not
-surfaced or used to classify an exit as an MXC timeout. The outer fixture
-owns cleanup of the disposable request directory.
+surfaced or used to classify an exit as an MXC timeout. In this initial
+fixture, the outer harness owned cleanup of the disposable request
+directory; the private staging follow-up below replaces that handoff.
 
 The batch covers refusal before staging (mismatched call, empty scope,
 expired deadline, or cancellation), one accepted native launch with
@@ -1579,6 +1580,46 @@ refusals occurred before staging. Live cancellation and deadline cases
 released the fixture lock. No cleanup warning or fixture directory remained.
 This remains a test-only ToolPort fixture, not real runtime approval, default
 registration, production staging, or Beta `host_exec` acceptance.
+
+#### Private Windows MXC request staging
+
+Request storage selects the fixed `nxa\mxc` area under the current user's
+Local AppData, using the existing owner-only NTFS directory and checkout
+overlap checks. The fixture uses the identical layout below a synthetic
+Local AppData parent. Neither tool arguments nor a caller-selected
+request filename can choose the handoff location.
+
+Each bounded JSON request gets a fresh exclusively created, owner-only
+file. A single handle writes, flushes, verifies, and holds it across
+probe and launch without allowing another writer, rename, or delete.
+The pinned executor opens it for reading with compatible sharing. The
+staging area itself is denied to the workload, and read-only tool
+directories cannot reopen a descendant of that deny. The host grants no
+new checkout permissions and does not fall back to a temp or project path.
+
+The file is marked delete-on-close at creation. The launcher closes it
+on all ordinary outcomes, then verifies absence relative to the still
+bound private directory. It reports a cleanup failure rather than
+claiming success; a reader may delay removal until its own handle closes.
+No stale file is reused or removed by name. This provides handle-lifetime
+cleanup, including process termination, not secure erasure, protection
+against privileged or independent same-user activity, or a crash/power-loss
+durability claim. The empty private area remains available for later calls.
+
+Run the new Windows checks in one batch (no external network fixtures):
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -PrivateStaging
+```
+
+The batch checks original private placement and refusal of overlap,
+unprotected areas, and junctions; distinct requests and blocked
+replacement; held-reader cleanup reporting; abrupt termination of the
+owning fixture process; and cleanup after a refused native probe. The
+internal `host_exec` group then exercises the same store through launch,
+nonzero exit, cancellation, and deadline, with the staging listing denied
+inside the workload. This establishes request-storage behavior, not
+runtime approval or permission to expose Windows Beta `host_exec`.
 
 ### B. Implement NTFS tools and shared path identity
 

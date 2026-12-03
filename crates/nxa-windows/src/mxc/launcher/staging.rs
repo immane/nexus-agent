@@ -1,5 +1,7 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(test)]
+use std::io::{Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -7,6 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
 };
 
+#[cfg(test)]
 pub(super) fn stage_request(path: &Path, expected: &[u8]) -> io::Result<File> {
     OpenOptions::new()
         .write(true)

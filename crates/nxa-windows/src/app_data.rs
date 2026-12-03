@@ -26,6 +26,8 @@ pub enum AppDataArea {
     Sessions,
     Logs,
     WebView,
+    #[cfg(feature = "mxc-internal")]
+    MxcRequests,
 }
 
 impl AppDataArea {
@@ -35,6 +37,8 @@ impl AppDataArea {
             Self::Sessions => "sessions",
             Self::Logs => "logs",
             Self::WebView => "webview",
+            #[cfg(feature = "mxc-internal")]
+            Self::MxcRequests => "mxc",
         }
     }
 }
@@ -49,7 +53,7 @@ impl AppData {
         Self::open_at(&known_local_app_data()?, project)
     }
 
-    fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
+    pub(crate) fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
         let project = BoundRoot::open(project)?;
         let base = BoundRoot::open(local_app_data)?;
         if base.has_ancestor(project.identity())? {
