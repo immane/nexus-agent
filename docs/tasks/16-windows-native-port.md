@@ -1425,7 +1425,7 @@ five new windows-store cases passed:
 
 No cleanup errors or fixture directories remained.
 
-**Managed Windows initial session snapshots (pending native results).**
+**Managed Windows initial session snapshots.**
 `nxa-session::WindowsSessionSnapshots` binds the private Local AppData
 `sessions` area. It can publish one complete, bounded initial snapshot
 per validated session ID and load only a requested ID. It reuses the
@@ -1446,9 +1446,17 @@ Run the non-elevated native batch once for this increment:
 cargo test -p nxa-session -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1 --skip replace::
 ```
 
-Expect 47 tests: 9 `nxa-session` library tests (4 shared codec checks
-and 5 Windows snapshot cases) plus 38 Windows/NTFS checks. Session
+The batch contains 47 tests: 9 `nxa-session` library tests (4 shared codec
+checks and 5 Windows snapshot cases) plus 38 Windows/NTFS checks. Session
 fixtures use synthetic history only; keep errors and cleanup output.
+
+**Initial session snapshot native result (2026-12-03).** At `fed746d`, all
+47 tests passed: 9 `nxa-session` library tests, 17 `nxa-windows` library
+tests, and 21 NTFS tests, with 11 `replace::` cases skipped. The five
+Windows snapshot cases passed, including busy-writer and oversized-snapshot
+refusal, ordered inert reopen without replacement, selected-load filtering,
+wrong-identity and operation-record refusal, and old path-based store
+unavailability. No cleanup errors or fixture directories remained.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
