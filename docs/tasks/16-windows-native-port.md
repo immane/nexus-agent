@@ -1078,7 +1078,7 @@ inherited control completed the access opens but the published DACL did not
 match the original. The other replacement cases were not rerun at `1a377d8`.
 No fixture directories were left behind.
 
-**Inherited-DACL breakdown (pending native results).** Rerun just the
+**Inherited-DACL breakdown (`3d13e69`, operator-reported).** Rerun just the
 inherited case without elevation or fixture ACL changes:
 
 ```powershell
@@ -1098,6 +1098,23 @@ to descriptor or ACL metadata. Equal multisets with different order are
 not evidence of equivalent permissions. The raw comparison still gates
 the test, and none of these diagnostics establishes effective access or
 an identity-bound replacement.
+
+The inherited case still failed raw DACL equality. All four sampled
+target/stage access opens passed. The original, stage, and backup DACL
+snapshots were byte-identical. In the published snapshot:
+
+- The descriptor control changed from `0x8004` to `0x8404`, adding
+  `SE_DACL_AUTO_INHERITED` (`0x0400`).
+- The ACL revision (`2`), size (`88` bytes), and count (`3` ACEs) matched.
+  Every ACE stayed at the same index with the same type, size, and body,
+  but its flags changed from `0x00` to `0x10` (`INHERITED_ACE`).
+- The original creation time and named-stream contents were preserved.
+
+This localizes the observed difference to inheritance metadata, not the
+ACE bodies. It does not establish equivalent behavior after a parent
+DACL change. Keep the strict comparison and do not rerun the same
+fixture without a new question to answer; the destination-identity gap
+is independent of the metadata result.
 
 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 reopens the target by name, and its documented failures can leave partial
