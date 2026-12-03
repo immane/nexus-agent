@@ -997,7 +997,7 @@ paths. No ACLs on existing files are changed. This is not a crash recovery
 protocol: an interrupted process can leave a staging entry, and a later
 cancellation does not undo a published file.
 
-**Directory listing and actual names (pending native results).** A
+**Directory listing and actual names.** A
 directory scan uses its own handle and cursor, and accepts a limit from
 1 to 4096. Filtered reparse points, reserved staging names, and unsupported
 name spellings still consume the scan budget; only `.` and `..` do not.
@@ -1032,6 +1032,27 @@ filesystem settings to make the probe pass. The known replacement
 diagnostics are explicitly excluded; no AppContainer, MXC, elevated
 shell, or network endpoints are needed.
 
+**Listing batch result (2026-12-03).** A non-elevated Windows 11 25H2 build
+`26200.9711` host at commit `729b81b` ran the command: 5 parser tests and
+18 NTFS tests, with 17 passing and 6 failing; 11 `replace::` cases were
+skipped. The 9 existing NTFS regression cases and the three `actual_path`
+tests passed. Six listing cases failed at the same step:
+
+```text
+reopen bound NTFS directory for listing: Access is denied. (os error 5)
+```
+
+- `listing::enumeration_crosses_native_page_boundaries`
+- `listing::enumeration_is_bounded_and_restarts_on_each_call`
+- `listing::filtered_entries_consume_budget_but_do_not_expose_reparse_or_staging_names`
+- `listing::lists_actual_spelling_and_entry_kind_in_root_and_subdirectory`
+- `listing::long_path_resolves_and_lists_with_a_grown_name_buffer`
+- `listing::short_name_alias_if_available_resolves_to_the_long_name`
+
+No `8.3 control` line was emitted. The short-name case failed at the reopen
+step before reaching either `8.3 control: PASS` or `8.3 control: BLOCKED`.
+No fixture directories were left behind.
+
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
 `26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:
 3 path unit tests and 9 NTFS integration tests passed. The fixtures covered
@@ -1039,9 +1060,10 @@ Unicode handle-bound reads, live ancestor bindings, junction rejection,
 read-only and aliased replacement refusal, complete staged publication,
 late-name collision refusal, admission-denial cleanup, and preservation of
 existing entries and outside hard links. No fixture directories were left
-behind. Directory listing, actual-name policy, stale-match replacement, and
-replacement metadata preservation are not implemented. This slice is not
-wired into tool dispatch and does not change the `host_exec` gate.
+behind. At that commit, directory listing and actual-name policy were not
+implemented; stale-match replacement and replacement metadata preservation
+remain unimplemented. This slice is not wired into tool dispatch and does
+not change the `host_exec` gate.
 
 **Existing-file replacement: test-only comparison.** The 11 `replace::`
 cases use temporary files, with one explicitly different DACL and named
