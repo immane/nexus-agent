@@ -1458,7 +1458,7 @@ refusal, ordered inert reopen without replacement, selected-load filtering,
 wrong-identity and operation-record refusal, and old path-based store
 unavailability. No cleanup errors or fixture directories remained.
 
-**Managed Windows source-only journal (pending native results).**
+**Managed Windows source-only journal.**
 `WindowsSessionSnapshots::append_sources` adds bounded contiguous
 `source_batch` lines to the selected session's private journal. First
 publication is no-clobber. Later appends validate existing bytes on a
@@ -1476,11 +1476,20 @@ line fixture checks recovery semantics, not power-loss durability; native
 success does not establish crash-durable acknowledgement.
 
 Run the same non-elevated `nxa-session` / `nxa-windows` batch above once.
-Expect 53 tests (13 session library, 19 Windows library, 21 NTFS), with
-the same 11 `replace::` exclusions. The six new cases cover handle-bound
-append and stale/unsafe target refusal, selected history reopen and
-writer contention, incomplete and invalid complete records, and orphan
-refusal. All writes use disposable synthetic fixtures.
+The batch contains 53 tests (13 session library, 19 Windows library,
+21 NTFS), with the same 11 `replace::` exclusions. The six new cases cover
+handle-bound append and stale/unsafe target refusal, selected history
+reopen and writer contention, incomplete and invalid complete records,
+and orphan refusal. All writes use disposable synthetic fixtures.
+
+**Source journal native result (2026-12-03).** At `2fa27be`, all 53 tests
+passed. The new session journal cases covered append/reopen without
+rewriting the initial snapshot, incomplete-tail reporting without further
+appends, corrupt complete lines and non-source records, and orphan-journal
+refusal. The new private-NTFS cases covered byte-checked append with stable
+file identity and refusal of shared opens and hard links. No cleanup errors
+or fixture directories remained. This remains source-history recovery, not
+power-loss durability.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
