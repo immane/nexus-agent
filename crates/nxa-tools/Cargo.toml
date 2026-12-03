@@ -19,4 +19,13 @@ nxa-validation = { path = "../nxa-validation" }
 # JSON for reading the admitted tool arguments. No schema framework is added
 # here; schemas are validated at registration.
 serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.5", features = ["event", "fs", "process"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+nxa-windows = { path = "../nxa-windows" }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+# Detect an optional 8.3 alias in a disposable fixture without changing settings.
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

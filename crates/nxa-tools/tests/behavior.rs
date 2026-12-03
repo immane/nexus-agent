@@ -1,9 +1,16 @@
 //! Behavioral integration tests share one executable to avoid repeated linking.
 
+#[cfg(unix)]
 mod exec_sandbox;
+#[cfg(unix)]
 mod fs_patch;
+#[cfg(unix)]
 mod fs_read_tools;
+#[cfg(unix)]
 mod fs_scope;
+#[cfg(unix)]
 mod fs_write;
 #[cfg(target_os = "linux")]
 mod linux_replacement_metadata;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod windows_project;

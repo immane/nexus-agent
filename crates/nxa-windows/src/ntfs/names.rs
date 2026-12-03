@@ -6,16 +6,54 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_NONE,
+    FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_GUID, VOLUME_NAME_NONE,
 };
 
-use super::{file_identity, open_regular_file, split_child};
+use super::{BoundRoot, FileIdentity, file_identity, open_metadata_entry, split_child};
 
 const MAX_PATH_BUFFER: usize = 32_768;
 
+pub(super) fn root_path(file: &File) -> io::Result<PathBuf> {
+    normalized_name(file, VOLUME_NAME_GUID)
+}
+
+impl BoundRoot {
+    /// Inspect an entry without reading its data or following reparse points.
+    /// Missing entries return `None`; an uninspectable entry is an error.
+    pub fn inspect_entry(&self, path: &Path) -> io::Result<Option<(FileIdentity, PathBuf)>> {
+        let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+        let (leaf, parents) = split_child(&wide)?;
+        let directories = match self.open_parents(&parents) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            result => result?,
+        };
+        inspect_child(self.parent(&[]), self.parent(&directories), leaf)
+    }
+}
+
+pub(super) fn inspect_child(
+    root: &File,
+    parent: &File,
+    leaf: &[u16],
+) -> io::Result<Option<(FileIdentity, PathBuf)>> {
+    let entry = match open_metadata_entry(parent, leaf) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let actual = actual_child_path(root, parent, &entry)?;
+    Ok(Some((file_identity(&entry)?, actual)))
+}
+
 pub(super) fn actual_child_path(root: &File, parent: &File, child: &File) -> io::Result<PathBuf> {
-    let parent_path = normalized_name(parent)?;
-    let child_path = match normalized_name(child) {
+    let parent_path = normalized_name(parent, VOLUME_NAME_NONE)?;
+    let child_path = match normalized_name(child, VOLUME_NAME_NONE) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed_name()),
         result => result?,
     };
@@ -25,7 +63,7 @@ pub(super) fn actual_child_path(root: &File, parent: &File, child: &File) -> io:
     if !components.is_empty() {
         return Err(changed_name());
     }
-    let current = match open_regular_file(parent, &leaf) {
+    let current = match open_metadata_entry(parent, &leaf) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed_name()),
         result => result?,
     };
@@ -36,7 +74,7 @@ pub(super) fn actual_child_path(root: &File, parent: &File, child: &File) -> io:
     let root_path = if std::ptr::eq(root, parent) {
         parent_path
     } else {
-        normalized_name(root)?
+        normalized_name(root, VOLUME_NAME_NONE)?
     };
     let relative = strip_bound_prefix(&child_path, &root_path)?;
     // Recheck the true spelling, not just the caller's alias, for reserved
@@ -50,7 +88,7 @@ fn strip_bound_prefix<'a>(path: &'a Path, base: &Path) -> io::Result<&'a Path> {
     path.strip_prefix(base).map_err(|_| changed_name())
 }
 
-fn normalized_name(file: &File) -> io::Result<PathBuf> {
+fn normalized_name(file: &File, volume_format: u32) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 512];
     // A held directory chain does not make a file's name immutable. At
     // most one retry allows for a conventional long path, not racing names.
@@ -61,7 +99,7 @@ fn normalized_name(file: &File) -> io::Result<PathBuf> {
                 file.as_raw_handle(),
                 buffer.as_mut_ptr(),
                 buffer.len() as u32,
-                FILE_NAME_NORMALIZED | VOLUME_NAME_NONE,
+                FILE_NAME_NORMALIZED | volume_format,
             )
         } as usize;
         if length == 0 {

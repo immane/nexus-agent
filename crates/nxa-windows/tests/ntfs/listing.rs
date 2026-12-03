@@ -252,3 +252,51 @@ fn short_name_alias_if_available_resolves_to_the_long_name() -> io::Result<()> {
     eprintln!("8.3 listing: PASS (returned the long name only)");
     Ok(())
 }
+
+#[test]
+fn metadata_inspection_reports_actual_paths_from_bound_handles() -> io::Result<()> {
+    let fixture = Fixture::create()?;
+    let directory = fixture.0.join("Mixed Name");
+    fs::create_dir(&directory)?;
+    fs::write(directory.join("Entry.TXT"), b"fixture")?;
+    let root = BoundRoot::open(&fixture.0)?;
+    assert!(
+        root.actual_path()?
+            .to_string_lossy()
+            .starts_with(r"\\?\Volume{")
+    );
+    let bound_directory = root.open_directory(Path::new("mixed name"))?;
+    assert_eq!(bound_directory.actual_path()?.as_os_str(), "Mixed Name");
+    let leaf = Path::new(r"Mixed Name\Entry.TXT");
+    let direct = root.inspect_entry(Path::new("mixed name/entry.txt"))?;
+    let bound = bound_directory.inspect_entry(OsStr::new("entry.txt"))?;
+    let file = root.open_file(leaf)?;
+    assert_eq!(direct, Some((file.stamp()?.identity(), leaf.to_owned())));
+    assert_eq!(direct, bound);
+    assert!(
+        bound_directory
+            .inspect_entry(OsStr::new(r"..\Entry.TXT"))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn metadata_inspection_distinguishes_absence_from_reparse_refusal() -> io::Result<()> {
+    let fixture = Fixture::create()?;
+    let project = fixture.0.join("project");
+    fs::create_dir(&project)?;
+    fs::create_dir(fixture.0.join("outside"))?;
+    make_junction(&project)?;
+    let root = BoundRoot::open(&project)?;
+    for path in [".env", r".config\gh"] {
+        assert_eq!(root.inspect_entry(Path::new(path))?, None);
+    }
+    let directory = root.open_directory(Path::new(""))?;
+    let denied = root.inspect_entry(Path::new("junction")).unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    let denied = directory.inspect_entry(OsStr::new("junction")).unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    fs::remove_dir(project.join("junction"))?;
+    Ok(())
+}

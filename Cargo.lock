@@ -338,8 +338,10 @@ dependencies = [
  "nxa-core",
  "nxa-permissions",
  "nxa-validation",
+ "nxa-windows",
  "rustix",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -9,10 +9,12 @@ mod create;
 mod directory;
 mod names;
 
-pub use directory::{DirectoryEntry, DirectoryListing};
+pub use directory::{
+    DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
+};
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
@@ -96,6 +98,11 @@ impl BoundRoot {
 
     pub fn identity(&self) -> FileIdentity {
         self.identity
+    }
+
+    /// The bound root's normalized volume-GUID path, from its handle.
+    pub fn actual_path(&self) -> io::Result<PathBuf> {
+        names::root_path(self.parent(&[]))
     }
 
     /// Open the unnamed data stream of a regular file by a literal path
@@ -189,6 +196,12 @@ impl Read for OpenedFile {
     }
 }
 
+impl Seek for OpenedFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
 /// A point-in-time observation, not a lock or a proof of unchanged contents.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileStamp {
@@ -206,12 +219,16 @@ impl FileStamp {
         self.identity
     }
 
+    /// A conservative read policy can refuse files that may have other names.
+    pub fn has_single_link(self) -> bool {
+        self.links == 1 && !self.delete_pending
+    }
+
     /// Reject objects that fail the initial replacement checks. This is not
     /// permission to commit: a writer must still revalidate the name and stamp
     /// at commit and handle security descriptors and other metadata.
     pub fn validate_replaceable(self) -> io::Result<Self> {
-        if self.links != 1 || self.delete_pending || self.attributes & FILE_ATTRIBUTE_READONLY != 0
-        {
+        if !self.has_single_link() || self.attributes & FILE_ATTRIBUTE_READONLY != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "NTFS replacement requires one live link and no read-only attribute",
@@ -256,6 +273,21 @@ fn open_regular_file(parent: &File, component: &[u16]) -> io::Result<File> {
         FILE_NON_DIRECTORY_FILE,
     )?;
     check_opened_type(file, false)
+}
+
+fn open_metadata_entry(parent: &File, component: &[u16]) -> io::Result<File> {
+    let file = open_at(
+        parent,
+        component,
+        0, // open_at adds read-attributes and synchronize.
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_OPEN,
+        0,
+    )?;
+    if basic_info(&file)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(unsupported_entry());
+    }
+    Ok(file)
 }
 
 fn check_opened_type(file: File, directory: bool) -> io::Result<File> {

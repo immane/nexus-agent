@@ -1,10 +1,10 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::{offset_of, size_of_val};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -16,9 +16,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{BoundRoot, check_status, file_identity, open_directory, split_child};
+use super::{
+    BoundRoot, FileIdentity, check_status, file_identity, names, open_directory, split_child,
+};
 
-const MAX_SCAN_ENTRIES: usize = 4096;
+pub const MAX_DIRECTORY_SCAN_ENTRIES: usize = 4096;
 const PAGE_WORDS: usize = 2048;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,23 +45,27 @@ impl BoundRoot {
     /// The result is not a snapshot. Callers still filter protected locations
     /// and revalidate names and objects before using them.
     pub fn list_directory(&self, path: &Path, scan_limit: usize) -> io::Result<DirectoryListing> {
-        if !(1..=MAX_SCAN_ENTRIES).contains(&scan_limit) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "NTFS directory scan limit must be between 1 and 4096",
-            ));
-        }
+        check_limit(scan_limit)?;
+        self.open_directory(path)?.list(scan_limit)
+    }
+
+    /// Bind a directory for listing. Its actual name can be checked before
+    /// scanning and after scanning through the same bound object.
+    pub fn open_directory(&self, path: &Path) -> io::Result<OpenedDirectory<'_>> {
         let wide: Vec<_> = path.as_os_str().encode_wide().collect();
-        let chain;
-        let (parent, name, scope) = if wide.is_empty() {
+        let (leaf, ancestors) = if wide.is_empty() {
+            (None, Vec::new())
+        } else {
+            let (name, parents) = split_child(&wide)?;
+            (Some(name), self.open_parents(&parents)?)
+        };
+        let (parent, name, scope) = if let Some(name) = leaf {
+            (self.parent(&ancestors), name, "child")
+        } else {
             let [.., parent, _] = self.directories.as_ref() else {
                 unreachable!("the bound root retains its parent");
             };
             (parent, self.root_name.as_ref(), "root")
-        } else {
-            let (name, parents) = split_child(&wide)?;
-            chain = self.open_parents(&parents)?;
-            (self.parent(&chain), name, "child")
         };
         // Request listing access on a fresh open relative to the retained
         // parent. Ancestors need traverse only and do not share the cursor.
@@ -69,19 +75,82 @@ impl BoundRoot {
                 format!("open bound NTFS {scope} directory for listing: {error}"),
             )
         })?;
-        if wide.is_empty() && file_identity(&directory)? != self.identity {
+        let identity = file_identity(&directory)?;
+        if leaf.is_none() && identity != self.identity {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "NTFS root name changed before directory listing",
             ));
         }
-        scan(&directory, scan_limit).map_err(|error| {
+        Ok(OpenedDirectory {
+            directory,
+            identity,
+            ancestors,
+            root: self,
+            is_root: leaf.is_none(),
+        })
+    }
+}
+
+/// A listing handle with a private cursor and the complete bound ancestry.
+pub struct OpenedDirectory<'a> {
+    directory: File,
+    identity: FileIdentity,
+    ancestors: Vec<File>,
+    root: &'a BoundRoot,
+    is_root: bool,
+}
+
+impl OpenedDirectory<'_> {
+    pub fn identity(&self) -> FileIdentity {
+        self.identity
+    }
+
+    /// Normalized name relative to the root (an empty path for the root).
+    pub fn actual_path(&self) -> io::Result<PathBuf> {
+        if self.is_root {
+            return Ok(PathBuf::new());
+        }
+        names::actual_child_path(
+            self.root.parent(&[]),
+            self.root.parent(&self.ancestors),
+            &self.directory,
+        )
+    }
+
+    /// Inspect one immediate child through this listing handle.
+    pub fn inspect_entry(&self, name: &OsStr) -> io::Result<Option<(FileIdentity, PathBuf)>> {
+        let wide: Vec<_> = name.encode_wide().collect();
+        let (leaf, parents) = split_child(&wide)?;
+        if !parents.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one NTFS entry name",
+            ));
+        }
+        names::inspect_child(self.root.parent(&[]), &self.directory, leaf)
+    }
+
+    /// Starts the bounded scan over on this handle.
+    pub fn list(&mut self, scan_limit: usize) -> io::Result<DirectoryListing> {
+        check_limit(scan_limit)?;
+        scan(&self.directory, scan_limit).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("enumerate bound NTFS directory: {error}"),
             )
         })
     }
+}
+
+fn check_limit(scan_limit: usize) -> io::Result<()> {
+    if !(1..=MAX_DIRECTORY_SCAN_ENTRIES).contains(&scan_limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NTFS directory scan limit must be between 1 and 4096",
+        ));
+    }
+    Ok(())
 }
 
 fn scan(directory: &File, limit: usize) -> io::Result<DirectoryListing> {

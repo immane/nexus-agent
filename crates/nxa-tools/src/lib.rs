@@ -1,18 +1,20 @@
 //! `nxa-tools`: real tool executors behind narrow filesystem jails.
 //!
-//! This crate owns the real [`nxa_core::ToolPort`] implementations:
-//! [`ScopedReader`] (`host_read`), [`ScopedLister`] (`host_list`),
-//! [`ScopedSearcher`] (`host_search`), [`ScopedWriter`] (`host_write`), and
-//! [`ScopedPatcher`] (`host_patch`), and [`SandboxedExecutor`] (`host_exec`,
+//! This crate owns the real [`nxa_core::ToolPort`] implementations. On Unix:
+//! `ScopedReader` (`host_read`), `ScopedLister` (`host_list`),
+//! `ScopedSearcher` (`host_search`), `ScopedWriter` (`host_write`),
+//! `ScopedPatcher` (`host_patch`), and `SandboxedExecutor` (`host_exec`,
 //! OS-sandboxed argv), all at the M0 revision. Strict adapters use one jail;
-//! [`strict_tools`] and [`development_tools`] provide the shared host
-//! compositions used by frontends. [`development_file_tools`] accepts exact
+//! `strict_tools` and `development_tools` provide the shared host
+//! compositions used by frontends. `development_file_tools` accepts exact
 //! canonical runtime scopes for external paths too. Runtime policy decides
 //! approvals, not the adapters.
 //! `host_exec` runs only behind an available mandatory
 //! platform sandbox and never falls back to an unsandboxed process.
+//! Windows x64 MSVC currently exposes only project-local `host_read` and
+//! `host_list` via [`project_read_tools`]; no frontend is composed here.
 //!
-//! # Jail model
+//! # Unix jail model
 //!
 //! - The root is canonicalized and bound to a directory descriptor at
 //!   construction (symlinks in the root itself are resolved there).
@@ -45,21 +47,48 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
 mod development;
+#[cfg(unix)]
 mod exec;
+#[cfg(unix)]
 mod fs_access;
+#[cfg(unix)]
 mod ownership;
+#[cfg(unix)]
 mod project_image;
+#[cfg(unix)]
 pub mod skills;
+#[cfg(unix)]
 pub use development::{
     LOCAL_TOOL_COUNT, development_file_tools, development_file_tools_with_settings,
     development_tools, development_tools_with_ownership, development_tools_with_settings,
     project_read_tools, strict_tools, strict_tools_with_settings,
 };
+#[cfg(unix)]
 pub mod fs;
 
+#[cfg(unix)]
 pub use exec::SandboxedExecutor;
+#[cfg(unix)]
 pub use fs::{ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter};
+#[cfg(unix)]
 pub use ownership::{EditProject, MutationOwnership};
+#[cfg(unix)]
 pub use project_image::ProjectImageReader;
+#[cfg(unix)]
 pub mod plugins;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod windows_project;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod windows_read;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use windows_project::project_read_tools;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub mod fs {
+    pub use crate::windows_read::{
+        HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, valid_read_arguments,
+    };
+}

@@ -1085,6 +1085,46 @@ The root and nested host listing positive controls passed, and all six
 previously failing listing cases now pass. No fixture directories were left
 behind.
 
+**Windows project read registration (pending native results).**
+`nxa-tools::project_read_tools` registers only `host_read` and `host_list`
+for the Windows x64 MSVC target. It is callable at the tool-registration
+boundary but is not wired into the desktop app, server, or TUI. Reads and
+listings accept only supported project-relative paths; `.` lists the root.
+Windows owns its paging and validation implementation; the Unix file
+tools keep their existing implementation, including Linux builds in WSL.
+The configured project and `USERPROFILE` must bind to fixed NTFS
+directories. Each call rebinds and checks their file IDs and normalized
+volume paths; the registration itself does not hold a directory open.
+
+Before returning data, the adapters check the handle-derived spellings
+and object IDs against the known project and profile credential paths.
+A known path that cannot be inspected without following a reparse point
+fails the call closed. Reads refuse multiply-linked files and recheck the
+opened file's name and stamp before returning a bounded UTF-8 page.
+Listings inspect each returned entry through the bound listing handle,
+omit inaccessible or protected entries, and cap the scan by the smaller
+of the configured limit and 4,096. The file system can still change after
+the final observation; this is not a snapshot or a sandbox.
+
+Run the native primitive regressions and tool-port tests in one batch,
+without rerunning the previously classified replacement or sandbox cases:
+
+```powershell
+cargo test -p nxa-windows -p nxa-tools --target x86_64-pc-windows-msvc --locked --lib --test ntfs --test behavior -- --nocapture --test-threads=1 --skip replace::
+```
+
+The tool tests use fresh disposable directories and a child-only synthetic
+`USERPROFILE`, not the operator's credential files. Expect 34 tests across
+both packages (5 path, 21 NTFS, 8 tool-port) and keep the complete output.
+The batch covers registration/classification, byte paging and output
+limits, reserved stage names, protected names and aliases, a project
+inside a protected home directory, junctions, same-name file replacement
+and project/profile replacement, malformed input, cancellation, and
+deadlines. The short-name case first verifies that the primitive opens the
+protected alias and recovers its long name, then checks tool denial.
+`protected 8.3 alias: BLOCKED` means no distinct alias was available on
+that volume; do not change host settings to make it pass.
+
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
 `26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:
 3 path unit tests and 9 NTFS integration tests passed. The fixtures covered
@@ -1092,10 +1132,10 @@ Unicode handle-bound reads, live ancestor bindings, junction rejection,
 read-only and aliased replacement refusal, complete staged publication,
 late-name collision refusal, admission-denial cleanup, and preservation of
 existing entries and outside hard links. No fixture directories were left
-behind. At that commit, directory listing and actual-name policy were not
-implemented; stale-match replacement and replacement metadata preservation
-remain unimplemented. This slice is not wired into tool dispatch and does
-not change the `host_exec` gate.
+behind. That baseline predates directory listing, actual-name policy, and
+tool dispatch. Stale-match
+replacement and replacement metadata preservation remain unimplemented.
+This does not change the `host_exec` gate.
 
 **Existing-file replacement: test-only comparison.** The 11 `replace::`
 cases use temporary files, with one explicitly different DACL and named
