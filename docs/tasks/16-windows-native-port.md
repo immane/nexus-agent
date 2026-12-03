@@ -1422,6 +1422,21 @@ fall back, or bypass bounded execution and cleanup.
 policy, and lifecycle through the eventual adapter before exposing the
 Beta tool. Leave Unix, `nxa-core`, and `nxa-runtime` behavior unchanged.
 
+**Probe-only native result (2026-12-04).** At `e9b4253`, the probe test build
+failed with `E0282`/`E0283` at `private.rs:504` because the SID byte cast was
+ambiguous after adding `serde_json`. `fc2316e` made the comparison explicit.
+The probe then passed on the Windows 26H2 build `26300.9974` host with MXC
+v1.1.0 x64: 10 launcher/request/admission unit tests and 1 integration test
+passed. The integration reported:
+
+```text
+MXC admission: supported request accepted; workload not started
+MXC admission: incompatible request refused; workload not started
+```
+
+Exit code was `0`; no cleanup warning or fixture directory remained. This
+remains probe-only admission, not the actual workload launch path.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
