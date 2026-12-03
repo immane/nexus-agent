@@ -6,6 +6,10 @@
 //! and a hard link opened for reading may have names outside the root.
 
 mod create;
+mod directory;
+mod names;
+
+pub use directory::{DirectoryEntry, DirectoryListing};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -13,7 +17,7 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{from_mut, null, null_mut};
 use std::sync::Arc;
 
@@ -141,6 +145,15 @@ pub struct OpenedFile {
 }
 
 impl OpenedFile {
+    /// Recover the actual on-disk spelling of the opened path relative to
+    /// the bound root. Fails if the current name cannot be matched to the
+    /// held parent. This observation is not an authorization or a lock.
+    pub fn actual_path(&self) -> io::Result<PathBuf> {
+        let root = self._root.last().expect("volume handle is retained");
+        let parent = self._directories.last().unwrap_or(root);
+        names::actual_child_path(root, parent, &self.file)
+    }
+
     /// Read identity, link count and change indicators from this handle,
     /// not by reopening the requested path.
     pub fn stamp(&self) -> io::Result<FileStamp> {

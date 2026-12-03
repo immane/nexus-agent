@@ -35,23 +35,25 @@ pub(crate) fn relative(path: &[u16]) -> io::Result<Vec<&[u16]>> {
     path.split(|unit| is_separator(*unit))
         .enumerate()
         .map(|(index, component)| {
-            if index >= MAX_COMPONENTS
-                || component.is_empty()
-                || component.len() > MAX_COMPONENT_UNITS
-                || matches!(component.last(), Some(32 | 46))
-                || component.iter().any(|&unit| {
-                    matches!(
-                        u8::try_from(unit),
-                        Ok(0..=31 | b'"' | b'*' | b':' | b'<' | b'>' | b'?' | b'|')
-                    )
-                })
-                || is_reserved_device(component)
-            {
+            if index >= MAX_COMPONENTS || !valid_component(component) {
                 return Err(invalid());
             }
             Ok(component)
         })
         .collect()
+}
+
+pub(crate) fn valid_component(component: &[u16]) -> bool {
+    !component.is_empty()
+        && component.len() <= MAX_COMPONENT_UNITS
+        && !matches!(component.last(), Some(32 | 46))
+        && !component.iter().any(|&unit| {
+            matches!(
+                u8::try_from(unit),
+                Ok(0..=31 | b'"' | b'*' | b'/' | b':' | b'<' | b'>' | b'?' | b'\\' | b'|')
+            )
+        })
+        && !is_reserved_device(component)
 }
 
 fn is_separator(unit: u16) -> bool {

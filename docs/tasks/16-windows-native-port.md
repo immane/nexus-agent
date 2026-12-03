@@ -997,16 +997,40 @@ paths. No ACLs on existing files are changed. This is not a crash recovery
 protocol: an interrupted process can leave a staging entry, and a later
 cancellation does not undo a published file.
 
-Run the disposable fixtures on a native x64 Windows host with a fixed NTFS
-temporary directory (not reached through a junction):
+**Directory listing and actual names (pending native results).** A
+directory scan uses its own handle and cursor, and accepts a limit from
+1 to 4096. Filtered reparse points, reserved staging names, and unsupported
+name spellings still consume the scan budget; only `.` and `..` do not.
+`truncated` means at least one additional raw entry was observed. The
+listing is not a concurrent snapshot or a protected-path filter.
+
+The actual-name query uses the opened file's normalized NTFS name and
+checks the name against the retained parent and root. It reopens the
+reported leaf relative to that parent and compares file identity, so a
+detected name swap is refused. It preserves path spelling rather than
+folding case or treating two hard links as one directory entry. The
+result is an observation, not a lock or a policy decision.
+
+Run the two test targets in one invocation, on native x64 Windows with
+a fixed NTFS temporary directory not reached through a junction:
 
 ```powershell
-cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1 --skip replace::
 ```
 
-The batch runs three path unit tests and 20 NTFS integration tests,
-including the 11 replacement diagnostics below. No AppContainer or
-MXC runs, elevated shell, or network endpoints are needed.
+| Group | Cases covered in this batch |
+| --- | --- |
+| Parser checks (5) | Three path syntax cases and two directory page decoding cases, including malformed extents. |
+| Listing (4) | Root/subdirectory, empty directory, exact limit vs. truncation, independent cursors, multiple native pages, and filtered entries still consuming the budget. |
+| Actual names (5) | Case and Unicode, different hard-link names with one file ID, an old handle after a cross-parent move, a path exceeding the initial name buffer, and an observed 8.3 alias. |
+| Existing NTFS regression (9) | Handle-bound reading, junction and hard-link checks, no-clobber creation, a late collision, and admission-denial cleanup. |
+
+Keep the complete per-test output. `8.3 control: BLOCKED` means that the
+volume did not give the fixture a distinct short name; it is not evidence
+that short-name resolution passed. Do not enable short names or change
+filesystem settings to make the probe pass. The known replacement
+diagnostics are explicitly excluded; no AppContainer, MXC, elevated
+shell, or network endpoints are needed.
 
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
 `26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:

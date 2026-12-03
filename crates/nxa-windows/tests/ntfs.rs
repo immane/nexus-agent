@@ -1,5 +1,7 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[path = "ntfs/listing.rs"]
+mod listing;
 #[path = "ntfs/replace.rs"]
 mod replace;
 
@@ -154,15 +156,7 @@ fn refuses_junctions_in_root_and_in_relative_walk() -> io::Result<()> {
     fs::create_dir(&project)?;
     fs::create_dir_all(outside.join("nested"))?;
     fs::write(outside.join(r"nested\sentinel.txt"), b"outside checkout")?;
-    let system = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| io::Error::other("test requires an absolute SystemRoot"))?;
-    let status = Command::new(system.join(r"System32\cmd.exe"))
-        .args(["/d", "/c", "mklink", "/j", "junction", r"..\outside"])
-        .current_dir(&project)
-        .status()?;
-    assert!(status.success(), "fixture junction creation failed");
+    make_junction(&project)?;
     let junction = project.join("junction");
 
     let target = r"nested\sentinel.txt";
@@ -183,6 +177,19 @@ fn refuses_junctions_in_root_and_in_relative_walk() -> io::Result<()> {
     assert!(root.create_new(redirected, b"write", || Ok(())).is_err());
     assert!(!outside.join(r"nested\new.txt").try_exists()?);
     fs::remove_dir(&junction)?;
+    Ok(())
+}
+
+fn make_junction(project: &Path) -> io::Result<()> {
+    let system = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("test requires an absolute SystemRoot"))?;
+    let status = Command::new(system.join(r"System32\cmd.exe"))
+        .args(["/d", "/c", "mklink", "/j", "junction", r"..\outside"])
+        .current_dir(project)
+        .status()?;
+    assert!(status.success(), "fixture junction creation failed");
     Ok(())
 }
 
