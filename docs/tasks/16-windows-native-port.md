@@ -1437,6 +1437,29 @@ MXC admission: incompatible request refused; workload not started
 Exit code was `0`; no cleanup warning or fixture directory remained. This
 remains probe-only admission, not the actual workload launch path.
 
+#### Beta MXC launcher: same-request launch smoke
+
+Run only the new smoke on the non-elevated Windows host:
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -LaunchSmoke
+```
+
+The wrapper verifies and holds the same pinned executor used in earlier
+tests. In a disposable NTFS fixture, Rust writes a fresh request outside
+the writable checkout, reopens it without following a final reparse point,
+and compares the exact bytes while holding a read-only sharing lock.
+A second write open must fail. The same config is kept locked across
+the request probe and the actual launch. The probe must leave the tracked
+file untouched; the launch must edit it in place, deny a protected file
+read, return exit 0, and preserve independent stdout/stderr markers and
+EOF within the bounded capture. The wrapper checks the original ACLs and
+removes the fixture.
+
+This launch branch is test-only and executes one fixed offline workload.
+It does not expose `host_exec`, rerun the network matrix, or establish
+production path grants, active cancellation, or descendant cleanup.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for

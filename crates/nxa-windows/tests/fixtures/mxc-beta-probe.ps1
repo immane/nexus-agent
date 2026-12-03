@@ -1,8 +1,9 @@
-# Native probe-only validation of the Rust launch boundary.
+# Native probe-only validation, or the separate fixed Rust launch smoke.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [string]$MxcExecutor
+    [string]$MxcExecutor,
+    [switch]$LaunchSmoke
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,10 +30,35 @@ try {
             $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $inputs[$name], 'Process')
         }
-        & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::
-        if ($LASTEXITCODE -ne 0) { throw 'The native MXC argument or request tests failed.' }
-        & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test mxc_probe -- --ignored --nocapture
-        if ($LASTEXITCODE -ne 0) { throw 'The native MXC admission fixture failed.' }
+        if ($LaunchSmoke) {
+            $checkout = Join-Path $root 'launch-checkout'
+            [void][IO.Directory]::CreateDirectory($checkout)
+            $tracked = Join-Path $checkout 'tracked.txt'
+            $protected = Join-Path $checkout 'protected.txt'
+            [IO.File]::WriteAllText($tracked, 'original')
+            [IO.File]::WriteAllText($protected, 'synthetic sentinel')
+            $before = @{}
+            foreach ($path in @($root, $checkout, $tracked, $protected)) {
+                $before[$path] = (Get-Acl -LiteralPath $path).Sddl
+            }
+            Write-Host 'Launch smoke: the verified MXC executor may emit required host lifecycle diagnostics.'
+            try {
+                & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib same_locked_request_launch_smoke -- --ignored --nocapture
+                if ($LASTEXITCODE -ne 0) { throw 'The native MXC launch smoke failed.' }
+            } finally {
+                foreach ($path in $before.Keys) {
+                    if ((Get-Acl -LiteralPath $path).Sddl -cne $before[$path]) {
+                        throw 'The MXC launch smoke changed a fixture security descriptor.'
+                    }
+                }
+                Write-Host 'Launch smoke: original security descriptors unchanged.'
+            }
+        } else {
+            & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::
+            if ($LASTEXITCODE -ne 0) { throw 'The native MXC argument or request tests failed.' }
+            & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test mxc_probe -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'The native MXC admission fixture failed.' }
+        }
     } finally {
         foreach ($name in $previous.Keys) {
             [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')

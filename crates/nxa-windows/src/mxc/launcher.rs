@@ -1,7 +1,7 @@
 use std::io::{self, Read};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::ptr::null_mut;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,6 +11,9 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use super::NetworkPolicy;
 use super::admission::{MAX_PROBE_BYTES, validate_probe};
+
+#[cfg(test)]
+mod smoke;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -23,6 +26,18 @@ const POLL: Duration = Duration::from_millis(10);
 /// Success is compatibility evidence, not launch authorization. No workload
 /// is started by this API.
 pub fn probe_config(executor: &Path, config: &Path, network: NetworkPolicy) -> io::Result<()> {
+    let mut command = executor_command(executor, config, Mode::Probe)?;
+    let output = run_capture(&mut command, PROBE_TIMEOUT)?;
+    validate_probe(output.status.success(), &output.stdout, network)
+}
+
+enum Mode {
+    Probe,
+    #[cfg(test)]
+    LaunchSmoke,
+}
+
+fn executor_command(executor: &Path, config: &Path, mode: Mode) -> io::Result<Command> {
     let executable = executor
         .to_str()
         .filter(|_| {
@@ -43,9 +58,12 @@ pub fn probe_config(executor: &Path, config: &Path, network: NetworkPolicy) -> i
     super::request::validate_policy_path(config_text)?;
 
     let mut command = Command::new(executor);
+    if matches!(mode, Mode::Probe) {
+        command.arg("--probe");
+    }
     command
         .current_dir(executor.parent().expect("validated absolute executable"))
-        .args(["--probe", "--config"])
+        .arg("--config")
         .arg(config)
         .env_clear()
         .stdin(Stdio::null())
@@ -56,20 +74,32 @@ pub fn probe_config(executor: &Path, config: &Path, network: NetworkPolicy) -> i
             command.env(key, value);
         }
     }
+    Ok(command)
+}
+
+struct Output {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    // Capture both streams through EOF; production probe diagnostics stay private.
+    #[cfg(test)]
+    stderr: Vec<u8>,
+}
+
+fn run_capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     let mut child = command.spawn()?;
-    let result = capture_probe(&mut child, network);
+    let result = capture(&mut child, timeout);
     if result.is_err() {
-        stop_probe(&mut child)?;
+        stop_executor(&mut child)?;
     }
     result
 }
 
-fn capture_probe(child: &mut Child, network: NetworkPolicy) -> io::Result<()> {
-    let stdout = child.stdout.take().expect("piped probe stdout");
-    let stderr = child.stderr.take().expect("piped probe stderr");
+fn capture(child: &mut Child, timeout: Duration) -> io::Result<Output> {
+    let stdout = child.stdout.take().expect("piped MXC stdout");
+    let stderr = child.stderr.take().expect("piped MXC stderr");
     let mut stdout = Capture::new(stdout);
     let mut stderr = Capture::new(stderr);
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         stdout.read_available()?;
         stderr.read_available()?;
@@ -77,13 +107,18 @@ fn capture_probe(child: &mut Child, network: NetworkPolicy) -> io::Result<()> {
             && stdout.eof
             && stderr.eof
         {
-            return validate_probe(status.success(), &stdout.bytes, network);
+            return Ok(Output {
+                status,
+                stdout: stdout.bytes,
+                #[cfg(test)]
+                stderr: stderr.bytes,
+            });
         }
-        sleep_until(deadline, "MXC probe exit or pipe EOF not confirmed")?;
+        sleep_until(deadline, "MXC executor exit or pipe EOF not confirmed")?;
     }
 }
 
-fn stop_probe(child: &mut Child) -> io::Result<()> {
+fn stop_executor(child: &mut Child) -> io::Result<()> {
     if child.try_wait()?.is_none() {
         if let Err(error) = child.kill()
             && child.try_wait()?.is_none()
@@ -92,7 +127,7 @@ fn stop_probe(child: &mut Child) -> io::Result<()> {
         }
         let deadline = Instant::now() + CLEANUP_TIMEOUT;
         while child.try_wait()?.is_none() {
-            sleep_until(deadline, "MXC probe cleanup not confirmed")?;
+            sleep_until(deadline, "MXC executor cleanup not confirmed")?;
         }
     }
     Ok(())
@@ -149,7 +184,7 @@ impl<R: Read + AsRawHandle> Capture<R> {
         if available as usize > MAX_PROBE_BYTES - self.bytes.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "MXC probe stream exceeded its limit",
+                "MXC executor stream exceeded its limit",
             ));
         }
         if available > 0 {
