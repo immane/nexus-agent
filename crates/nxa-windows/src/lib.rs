@@ -1,2 +1,11 @@
-//! Windows platform work. The AppContainer candidate is currently a test-only
-//! experiment; no application backend is available yet.
+//! Native Windows platform primitives. The AppContainer command sandbox
+//! remains a test-only experiment.
+
+#[cfg(any(
+    test,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+mod path;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub mod ntfs;

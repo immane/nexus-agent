@@ -903,9 +903,10 @@ granted cwd / child (diagnostic only): exit 1034: approved Git HEAD read denied;
 The pre-granted control passed with parent and child `Exited(0)`. The I/O,
 active-cancel, and timeout cases passed; the timeout run read 131,076 bytes
 on both pipes and the earlier 11-byte stderr excess did not recur. The
-original-ACL failure remains tied to the checkout working directory; the
-diagnostic pre-granted working-directory trials still could not read Git HEAD
-or write the tracked file.
+original-ACL checkout denied Git HEAD reads and tracked-file writes even
+when launched from the pre-granted working directory. The nested launch
+failure from the checkout is a separate observation, not an explanation for
+the file access denials.
 
 Loopback policy is unchanged. Another identical run would not provide an
 online positive control for a backend that cannot reach the host. Do not
@@ -928,12 +929,87 @@ instead of substituting weaker policy. A dedicated sandbox identity with
 administrator-approved provisioning is a separate option, not an automatic
 fallback.
 
+#### Candidate decision after the focused follow-up
+
+As of 2026-12-03, no reviewed, documented backend meets the current Windows
+`host_exec` contract. The existing checkout, native host toolchain, original
+ACLs, protected-path reads, scoped writes, and online/offline networking
+are joint requirements. A passing row from one backend cannot compensate
+for a missing boundary in another.
+
+| Candidate | Disposition |
+| --- | --- |
+| AppContainer with the tested grants | Keep as a reference for file-object security and job lifecycle. The original-ACL checkout failed even from an authorized working directory; online host loopback also failed its positive controls. Do not grant permissions over the existing tree to turn this into a pass. |
+| MXC ProcessContainer / PSEC | Best fit for the existing checkout and native tools, but v1.1.0 allowed hard-link write opens on an outside object. The [published policy](https://github.com/microsoft/mxc/blob/v1.1.0/docs/schema.md#filesystem-policy) describes path rules, not an enforced object-aware write boundary. Do not spend another native run on the same policy unless the OS or backend supplies a new applicable enforcement capability. |
+| [MXC IsolationSession](https://github.com/microsoft/mxc/blob/v1.1.0/docs/development/architecture/backends/isolation-session/state-aware-rust.md#cross-cutting-policy-honor-matrix) | Rejects all filesystem policy fields and requires unrestricted networking. A separate Windows session alone cannot provide scoped checkout access or offline mode. |
+| [MXC Windows Sandbox](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/windows-sandbox/windows-sandbox.md#policy-support) | Maps a real directory read-write, but rejects a deny inside that share (including a protected `.env`), and supports network blocking only. Native [Windows Sandbox mapped folders](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file#mapped-folders) also document only folder-wide read/write or read-only mapping; the guest is not the host toolchain or host loopback. Do not assume a VM protects an outside object reachable through a writable share. |
+| [Win32 app isolation consent](https://github.com/microsoft/win32-app-isolation/blob/main/consent.md) | The documented broker is driven by app/user consent; prompted consent persists until revoked. The reviewed contract does not establish grants bound to one approved call that cover native tool descendants, protected exclusions inside the project, and object-scoped writes. Not a drop-in replacement for nxa approvals. |
+| [File-system minifilter](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/filter-manager-concepts) with an independently enforced network/process boundary | A different class of enforcement that could cover file objects without changing project ACLs. It is not a candidate implementation yet: kernel code, privileged deployment, [driver signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs), interoperability, and process/file identity review require explicit approval. A filter alone does not supply networking or process isolation. |
+
+For the existing product scope, prioritize a supported object-aware
+ProcessContainer/PSEC policy, if Microsoft makes one available. A launch-time
+hard-link scan is not a substitute: it does not hold the write boundary
+throughout execution, and NTFS applies a
+[file security descriptor to every hard-link name of the object](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createhardlinkw#remarks).
+Moving the project to a private volume, staging a copy, or brokering only
+nxa's own file tools does not make arbitrary commands safe on the original
+checkout.
+
+**Reopen native command validation only for a concrete new capability.**
+First verify that the pinned backend and Windows build can enforce the
+requested policy and fail closed if the capability is missing. Then batch
+the original-ACL checkout, outside-object writes through direct and alias
+names (including aliases introduced during execution), protected reads,
+namespace operations, and parent/child positive controls. Verify any
+approved external `write_dir` separately. Only a candidate that passes
+that boundary proceeds to the full network, I/O and lifecycle checks.
+Until then keep `host_exec` disconnected; handle-bound file tools may be
+developed separately but do not unblock release. No driver, optional Windows
+feature, firewall exception, project ACL change, or new WSL dependency is
+approved by this review.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
 scope and Helper reservations; string normalization or a prefix check alone
 is not sufficient. Handle or explicitly refuse unsupported path types rather
 than inferring Unix behavior from a translated path.
+
+The initial `nxa-windows::ntfs` slice binds a fixed local NTFS root and
+opens regular files read-only by walking literal components relative to
+live directory handles (at most 256 components per path). It rejects
+reparse points, stream syntax, absolute child paths, and device paths.
+Handle snapshots provide volume/file identity, link count, and change
+indicators; replacement preflight rejects
+anything other than a single live, non-read-only link. Directory handles
+deny delete sharing while held. Keep bindings short-lived; they do not
+prevent independent content edits, implement protected-path decisions,
+or make a checked stamp sufficient to commit a replacement.
+
+New files can be published without overwriting an existing name. The
+primitive creates an exclusive staging file in the bound parent, writes
+and flushes it, and then checks the caller's commit admission before
+renaming by handle without replacement. Existing names, including aliases,
+are left alone; a target created after staging wins. Cleanup uses only the
+staging handle and reports unconfirmed cleanup. Short names of the form
+`N` + seven hex digits + `.NXA` are reserved for staging in bound child
+paths. No ACLs on existing files are changed. This is not a crash recovery
+protocol: an interrupted process can leave a staging entry, and a later
+cancellation does not undo a published file.
+
+Run the disposable fixtures on a native x64 Windows host with a fixed NTFS
+temporary directory (not reached through a junction):
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs
+```
+
+The same command covers handle-bound reading, junction and hard-link
+checks, new-file publication, late name collisions, and admission denial
+cleanup. Native verification is pending. Directory listing, actual-name
+policy, stale-match replacement, and replacement metadata preservation
+are not implemented. This slice is not wired into tool dispatch and does
+not change the `host_exec` gate.
 
 - [ ] Bring up bounded read/list/search, project-image access, and scoped
       Skills. Test spaces, Unicode, long paths, drive boundaries, case aliases,

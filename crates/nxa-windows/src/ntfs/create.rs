@@ -1,0 +1,180 @@
+use std::fs::File;
+use std::io::{self, Write};
+use std::mem::{offset_of, size_of_val};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+use std::ptr::{from_ref, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CREATE, FILE_DISPOSITION_INFORMATION, FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE,
+    FILE_RENAME_INFORMATION, FileDispositionInformation, FileRenameInformation,
+    NtSetInformationFile,
+};
+use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::DELETE;
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+use crate::path::MAX_COMPONENT_UNITS;
+
+use super::{BoundRoot, FileIdentity, check_status, file_stamp, open_at, split_child};
+
+static NEXT_STAGE: AtomicU32 = AtomicU32::new(0);
+
+impl BoundRoot {
+    /// Publish a new regular file without truncating or replacing an entry.
+    ///
+    /// The parent must already exist. Callers must authorize the target name
+    /// (including on-disk aliases) and bound the input size before calling.
+    /// `admit` is the last check before publication; an error, including
+    /// cancellation or revocation, prevents the rename. A successful return
+    /// identifies the object committed by the rename, not a subsequent lookup.
+    /// This is not a crash-recovery or durable-directory guarantee.
+    pub fn create_new(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        admit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<FileIdentity> {
+        let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+        let (name, parents) = split_child(&wide)?;
+        let directories = self.open_parents(&parents)?;
+        let mut stage = Stage::create(self.parent(&directories))?;
+        let result = (|| {
+            stage.file.write_all(contents)?;
+            stage.file.sync_all()?;
+            let identity = file_stamp(&stage.file)?.validate_replaceable()?.identity();
+            admit()?;
+            rename_new(&stage.file, name)?;
+            stage.cleanup_pending = false;
+            Ok(identity)
+        })();
+        match result {
+            Err(error) => Err(stage.discard(error)),
+            ok => ok,
+        }
+    }
+}
+
+struct Stage {
+    file: File,
+    cleanup_pending: bool,
+}
+
+impl Stage {
+    fn create(parent: &File) -> io::Result<Self> {
+        for _ in 0..32 {
+            let id = (std::process::id()
+                .rotate_left(13)
+                .wrapping_add(NEXT_STAGE.fetch_add(1, Ordering::Relaxed)))
+                & 0x0fff_ffff;
+            let name: Vec<_> = format!("N{id:07X}.NXA").encode_utf16().collect();
+            // FILE_CREATE is exclusive by name. Keep data and delete
+            // sharing disabled until publish or cleanup completes.
+            match open_at(
+                parent,
+                &name,
+                GENERIC_WRITE | DELETE,
+                0,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE,
+            ) {
+                Ok(file) => {
+                    return Ok(Self {
+                        file,
+                        cleanup_pending: true,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "NTFS staging name space exhausted",
+        ))
+    }
+
+    fn discard(mut self, error: io::Error) -> io::Error {
+        let cleanup = disposition(&self.file);
+        self.cleanup_pending = false; // The cleanup attempt is reported below.
+        match cleanup {
+            Ok(()) => error,
+            Err(cleanup) => io::Error::new(
+                error.kind(),
+                format!("{error}; NTFS staging cleanup not confirmed: {cleanup}"),
+            ),
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // The ordinary error path reports failures; this covers unwinding.
+        if self.cleanup_pending {
+            let _ = disposition(&self.file);
+        }
+    }
+}
+
+fn disposition(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+    // SAFETY: FileDispositionInformation consumes FILE_DISPOSITION_INFORMATION.
+    unsafe { set_information(file, FileDispositionInformation, &info) }
+}
+
+#[repr(C)]
+struct RenameInfo {
+    flags: u32,
+    root_directory: HANDLE,
+    name_length: u32,
+    name: [u16; MAX_COMPONENT_UNITS + 1],
+}
+
+const _: () = {
+    assert!(offset_of!(RenameInfo, flags) == offset_of!(FILE_RENAME_INFORMATION, Anonymous));
+    assert!(
+        offset_of!(RenameInfo, root_directory)
+            == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
+    );
+    assert!(
+        offset_of!(RenameInfo, name_length) == offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
+    );
+    assert!(offset_of!(RenameInfo, name) == offset_of!(FILE_RENAME_INFORMATION, FileName));
+};
+
+fn rename_new(file: &File, name: &[u16]) -> io::Result<()> {
+    let mut info = RenameInfo {
+        flags: 0, // ReplaceIfExists = FALSE.
+        root_directory: null_mut(),
+        name_length: size_of_val(name) as u32,
+        name: [0; MAX_COMPONENT_UNITS + 1],
+    };
+    info.name[..name.len()].copy_from_slice(name);
+    // SAFETY: RenameInfo has the matching native layout and a full name
+    // buffer. Null root and a single component rename inside the stage's
+    // own directory, not relative to process cwd.
+    unsafe { set_information(file, FileRenameInformation, &info) }
+}
+
+// Class and payload must match, and file must have been opened synchronously.
+unsafe fn set_information<T>(
+    file: &File,
+    class: FILE_INFORMATION_CLASS,
+    info: &T,
+) -> io::Result<()> {
+    let mut result = IO_STATUS_BLOCK::default();
+    // SAFETY: caller guarantees the payload matches the class and the
+    // synchronous handle means these buffers live until completion.
+    let status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut result,
+            from_ref(info).cast(),
+            size_of_val(info) as u32,
+            class,
+        )
+    };
+    check_status(status)
+}
