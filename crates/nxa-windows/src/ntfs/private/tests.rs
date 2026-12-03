@@ -49,6 +49,15 @@ fn assert_denied<T>(result: io::Result<T>) {
 }
 
 #[test]
+fn creation_descriptor_reports_an_explicit_owner() -> io::Result<()> {
+    let descriptor = SecurityDescriptor::current_user()?;
+    descriptor.explicit_owner()?;
+    let no_owner = SecurityDescriptor::from_sddl("D:P(A;;FA;;;SY)")?;
+    assert_denied(no_owner.explicit_owner());
+    Ok(())
+}
+
+#[test]
 fn private_creation_does_not_inherit_broad_parent_rules() -> io::Result<()> {
     let temp = Fixture::new()?;
     let base = BoundRoot::open(&temp.0)?;
@@ -131,12 +140,16 @@ fn collision_keeps_original_and_cleans_the_private_stage() -> io::Result<()> {
     let temp = Fixture::new()?;
     let path = temp.0.join("private");
     let first = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    eprintln!("private collision: initial directory bound");
     let other = PrivateDirectory::open_or_create(&temp.0, OsStr::new("Private"))?;
+    eprintln!("private collision: case alias rebound");
     first.create_new(OsStr::new("state.json"), b"original bytes")?;
+    eprintln!("private collision: first file published");
     let error = other
         .create_new(OsStr::new("STATE.JSON"), b"refused bytes")
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    eprintln!("private collision: conflicting publication refused");
     assert_eq!(
         first.read(OsStr::new("state.json"), 32)?.unwrap(),
         b"original bytes"

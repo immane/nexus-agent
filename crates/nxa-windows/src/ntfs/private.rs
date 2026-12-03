@@ -217,6 +217,23 @@ impl SecurityDescriptor {
     pub(super) fn as_ptr(&self) -> *const SECURITY_DESCRIPTOR {
         self.0.0.as_ptr().cast()
     }
+
+    fn explicit_owner(&self) -> io::Result<PSID> {
+        let mut owner = null_mut();
+        let mut defaulted = 0;
+        // SAFETY: this descriptor stays live and both required outputs are
+        // writable. The returned SID is borrowed from this descriptor.
+        if unsafe {
+            GetSecurityDescriptorOwner(self.as_ptr().cast_mut().cast(), &mut owner, &mut defaulted)
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if owner.is_null() || defaulted != 0 {
+            return Err(not_private());
+        }
+        Ok(owner)
+    }
 }
 
 fn current_user_sid_text() -> io::Result<String> {
@@ -267,20 +284,7 @@ fn current_user_sid_text() -> io::Result<String> {
 }
 
 fn verify_descriptor(file: &File, expected: &SecurityDescriptor) -> io::Result<()> {
-    let mut expected_owner: PSID = null_mut();
-    // SAFETY: the expected descriptor and output slot are live.
-    if unsafe {
-        GetSecurityDescriptorOwner(
-            expected.as_ptr().cast_mut().cast(),
-            &mut expected_owner,
-            null_mut(),
-        )
-    } == 0
-        || expected_owner.is_null()
-    {
-        return Err(not_private());
-    }
-
+    let expected_owner = expected.explicit_owner()?;
     let mut descriptor = null_mut();
     let mut owner = null_mut();
     let mut acl = null_mut();

@@ -1298,9 +1298,18 @@ one non-elevated PowerShell batch:
 cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1 --skip replace::
 ```
 
-Expect 28 tests: 7 library tests (3 path plus 4 new private-storage cases)
-and 21 NTFS regressions. Keep any creation/validation errors and cleanup
-diagnostics.
+At `67137f0`, the Windows library process crashed in the private-storage
+collision test with `0xc0000005` (also reproduced in isolation). The batch
+did not reach the NTFS integration target. The operator removed both
+leftover disposable fixtures. Review found that the private owner query
+passed null for the required `GetSecurityDescriptorOwner` defaulted-owner
+output. The follow-up supplies both output slots, tests the owner query
+directly, and logs collision milestones without recording fixture paths or
+data. Native verification of the fix is pending.
+
+Expect 31 tests: 10 library tests (3 path, 2 directory parser, 5 private
+storage) and 21 NTFS regressions. Keep any creation/validation errors and
+cleanup diagnostics.
 The ACL and namespace controls affect only disposable synthetic fixtures;
 the command does not run sandbox or replacement experiments.
 
