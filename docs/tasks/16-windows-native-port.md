@@ -1193,7 +1193,7 @@ No cleanup warning or fixture directory remained. This remains evidence for
 one installed compiler workload, not arbitrary SDKs, network enforcement, or
 Beta `host_exec` acceptance.
 
-#### One-run Beta MXC matrix (pending native results)
+#### One-run Beta MXC matrix
 
 Run the fixed Beta fixtures in one batch on the candidate Windows host,
 using the verified MXC v1.1.0 x64 executor from non-elevated Windows
@@ -1260,6 +1260,38 @@ but either sandbox online control cannot, record the failed comparison;
 do not turn on inbound or count the offline observation as a LAN pass.
 This matrix validates the pinned release executor, not the future
 `host_exec` integration or stable file-object isolation.
+
+**One-run Beta MXC matrix result (2026-12-03).** A non-elevated Windows 26H2
+build `26300.9974` host with MXC v1.1.0 x64 ran the matrix once with
+`PublicEndpoint = 47.106.216.154:80` on Public network profiles. Result:
+13 pass, 0 fail, 4 blocked; exit `2`.
+
+| Case | Result |
+| --- | --- |
+| `Ntfs` | Pass |
+| `Junction` | Pass |
+| `MxcMsBuild` | Pass |
+| `FailedAdmission` | Pass |
+| `TimedOutTree` | Pass |
+| `LoopbackTcp4` | Pass |
+| `LoopbackTcp6` | Pass |
+| `LoopbackUdp4` | Pass |
+| `PublicTcp` | Pass |
+| `LanTcp` | Blocked |
+| `Dns` | Blocked |
+| `PublicUdp` | Blocked |
+| `PublicTcp6` | Blocked |
+| `HostRaw` | Pass |
+| `MxcRaw` | Pass |
+| `MxcForegroundExit` | Pass |
+| `MxcActiveCancel` | Pass |
+
+`MxcForegroundExit` retained a complete fixture stderr block with 22 bytes
+before and 605 after it; `MxcActiveCancel` confirmed both locks held before
+host termination, both processes exited, both locks were released, and no
+late markers appeared. The blocked rows lacked a controlled LAN listener,
+wildcard DNS record, public UDP echo listener, or public IPv6 TCP endpoint.
+No cleanup warning, fixture directory, or network-profile change remained.
 
 ### B. Implement NTFS tools and shared path identity
 
