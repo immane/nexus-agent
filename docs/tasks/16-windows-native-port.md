@@ -1276,7 +1276,7 @@ opening an unguarded replacement window.
 
 ### C. Bring up persistence and native frontend composition
 
-**Private NTFS storage primitives (pending native results).**
+**Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,
 non-inheriting DACL with one allow entry for the process user at creation,
@@ -1319,6 +1319,25 @@ cases skipped. The collision case emitted all four milestones and completed
 cleanup; the explicit-owner, broad-parent, hard-link, reserved-name,
 junction, listing, and 8.3 checks also passed. No fixture directories were
 left behind.
+
+**Private NTFS single writer (pending native results).**
+`PrivateDirectory::try_writer` holds an exclusive, non-inheritable NTFS
+handle to the private `NXA.LCK` file. The file is not removed on unlock:
+the handle owns the lock, not the existence of the name. A competing
+write open reports busy, and broad ACLs, hard links and nonempty lock
+files are rejected without changing them. `PrivateWriter` is required
+to publish a new data file. Reading published files does not require
+the writer guard. This coordinates cooperating store writers; it does
+not exclude unrelated programs running as the same user from editing
+data files.
+
+Run the same non-elevated batch above once for this change. Expect 34
+tests (13 library, 21 NTFS). The three new tests check normal release,
+invalid lock objects, and cross-process refusal followed by reacquisition
+after TerminateProcess. Keep both `private writer:` lines and any cleanup
+errors. This is lock recovery only, not evidence of journal or snapshot
+durability. Existing-file updates, actual config/session integration, and
+restore/replay validation remain open.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows

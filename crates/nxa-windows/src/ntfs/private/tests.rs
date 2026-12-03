@@ -1,9 +1,10 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_DATA;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
 
@@ -78,7 +79,7 @@ fn private_creation_does_not_inherit_broad_parent_rules() -> io::Result<()> {
     let leaf = OsStr::new("synthetic.json");
     let private = PrivateDirectory::open_or_create(&directory, name)?;
     assert_eq!(private.read(leaf, 16)?, None);
-    private.create_new(leaf, b"fixture")?;
+    private.try_writer()?.create_new(leaf, b"fixture")?;
     drop(private);
 
     let private = PrivateDirectory::open_or_create(&directory, name)?;
@@ -123,7 +124,6 @@ fn refuses_existing_broad_directory_and_file_without_repair() -> io::Result<()> 
         FILE_NON_DIRECTORY_FILE,
         Some(&permissive),
     )?;
-    use std::io::Write;
     file.write_all(b"synthetic existing file")?;
     drop(file);
     assert_denied(dir.read(name, 128));
@@ -143,9 +143,12 @@ fn collision_keeps_original_and_cleans_the_private_stage() -> io::Result<()> {
     eprintln!("private collision: initial directory bound");
     let other = PrivateDirectory::open_or_create(&temp.0, OsStr::new("Private"))?;
     eprintln!("private collision: case alias rebound");
-    first.create_new(OsStr::new("state.json"), b"original bytes")?;
+    first
+        .try_writer()?
+        .create_new(OsStr::new("state.json"), b"original bytes")?;
     eprintln!("private collision: first file published");
     let error = other
+        .try_writer()?
         .create_new(OsStr::new("STATE.JSON"), b"refused bytes")
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
@@ -154,10 +157,11 @@ fn collision_keeps_original_and_cleans_the_private_stage() -> io::Result<()> {
         first.read(OsStr::new("state.json"), 32)?.unwrap(),
         b"original bytes"
     );
-    let names: Vec<_> = fs::read_dir(path)?
+    let mut names: Vec<_> = fs::read_dir(path)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<io::Result<_>>()?;
-    assert_eq!(names, [OsStr::new("state.json")]);
+    names.sort_unstable();
+    assert_eq!(names, [OsStr::new(WRITER_LOCK), OsStr::new("state.json")]);
     Ok(())
 }
 
@@ -166,13 +170,15 @@ fn rejects_hard_links_reserved_names_and_junctions() -> io::Result<()> {
     let temp = Fixture::new()?;
     let dir = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
     let original = OsStr::new("orig.json");
-    dir.create_new(original, b"synthetic bytes")?;
+    let mut writer = dir.try_writer()?;
+    writer.create_new(original, b"synthetic bytes")?;
     let private = temp.0.join("private");
     fs::hard_link(private.join(original), private.join("alias.json"))?;
     assert_denied(dir.read(original, 64));
     assert_denied(dir.read(OsStr::new("alias.json"), 64));
     assert!(
-        dir.create_new(OsStr::new(r"..\out.json"), b"refused")
+        writer
+            .create_new(OsStr::new(r"..\out.json"), b"refused")
             .is_err()
     );
     assert!(dir.read(OsStr::new("N0000001.NXA"), 64).is_err());
@@ -195,4 +201,156 @@ fn rejects_hard_links_reserved_names_and_junctions() -> io::Result<()> {
     );
     fs::remove_dir(temp.0.join("junction"))?;
     Ok(())
+}
+
+#[test]
+fn writer_is_exclusive_until_dropped_and_keeps_one_lock_object() -> io::Result<()> {
+    let temp = Fixture::new()?;
+    let dir = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    let alias = PrivateDirectory::open_or_create(&temp.0, OsStr::new("Private"))?;
+    let mut writer = dir.try_writer()?;
+    let lock_id = file_stamp(&writer._lock)?.identity();
+    assert_busy(alias.try_writer());
+    let separate = PrivateDirectory::open_or_create(&temp.0, OsStr::new("separate"))?;
+    let _separate_writer = separate.try_writer()?;
+    assert_eq!(
+        dir.read(OsStr::new("nxa.lck"), 16).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        writer
+            .create_new(OsStr::new("nxa.lck"), b"not payload")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    writer.create_new(OsStr::new("state.json"), b"synthetic")?;
+    assert_eq!(
+        alias.read(OsStr::new("state.json"), 16)?.as_deref(),
+        Some(b"synthetic".as_slice())
+    );
+    drop(writer);
+    let next = alias.try_writer()?;
+    assert_eq!(file_stamp(&next._lock)?.identity(), lock_id);
+    Ok(())
+}
+
+#[test]
+fn writer_refuses_open_or_modified_lock_objects() -> io::Result<()> {
+    let temp = Fixture::new()?;
+    let path = temp.0.join("private").join(WRITER_LOCK);
+    let dir = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    let broad = open_at_with_security(
+        &dir.directory,
+        &component(OsStr::new(WRITER_LOCK))?,
+        FILE_READ_DATA,
+        FILE_SHARE_READ,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+        Some(&permissive()?),
+    )?;
+    // Even an open reader that is not using this lock API blocks an
+    // exclusive data open. Once closed, the broad ACL is itself refused.
+    assert_busy(dir.try_writer());
+    drop(broad);
+    assert_denied(dir.try_writer());
+    assert_eq!(fs::metadata(&path)?.len(), 0);
+    fs::remove_file(&path)?;
+
+    drop(dir.try_writer()?);
+    let alias = path.with_file_name("alias.lck");
+    fs::hard_link(&path, &alias)?;
+    assert_denied(dir.try_writer());
+    fs::remove_file(alias)?;
+    fs::write(&path, b"synthetic nonempty lock")?;
+    assert_denied(dir.try_writer());
+    assert_eq!(fs::read(path)?, b"synthetic nonempty lock");
+    Ok(())
+}
+
+const CHILD_FIXTURE: &str = "NXA_TEST_PRIVATE_WRITER_CHILD";
+const CHILD_READY: &str = "private writer child acquired lock";
+
+#[test]
+fn writer_is_released_when_the_holding_process_is_terminated() -> io::Result<()> {
+    if let Some(path) = std::env::var_os(CHILD_FIXTURE) {
+        let path = PathBuf::from(path);
+        if path.parent() != Some(std::env::temp_dir().as_path())
+            || !path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.starts_with("nxa-private-"))
+        {
+            return Err(io::Error::other("invalid private writer fixture path"));
+        }
+        let dir = PrivateDirectory::open_or_create(&path, OsStr::new("private"))?;
+        let _writer = dir.try_writer()?;
+        println!("{CHILD_READY}");
+        io::stdout().flush()?;
+        // Hold the handle until termination or until the parent closes the
+        // pipe on error/exit. No files or machine settings are modified here.
+        io::stdin().read_exact(&mut [0])?;
+        return Ok(());
+    }
+
+    let temp = Fixture::new()?;
+    let mut child = WriterChild(
+        Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "ntfs::private::tests::writer_is_released_when_the_holding_process_is_terminated",
+                "--nocapture",
+            ])
+            .env(CHILD_FIXTURE, &temp.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let stdout = child.0.stdout.take().expect("child stdout is piped");
+    let (send, ready) = mpsc::sync_channel(1);
+    let log = std::thread::spawn(move || -> io::Result<()> {
+        for line in BufReader::new(stdout).lines() {
+            let line = line?;
+            if line.ends_with(CHILD_READY) {
+                let _ = send.try_send(());
+            }
+        }
+        Ok(())
+    });
+    ready
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(|_| io::Error::other("private writer child never became ready"))?;
+
+    let dir = PrivateDirectory::open_or_create(&temp.0, OsStr::new("Private"))?;
+    assert_busy(dir.try_writer());
+    assert!(child.0.try_wait()?.is_none(), "writer child exited early");
+    eprintln!("private writer: competing process refused");
+    child.0.kill()?;
+    assert!(!child.0.wait()?.success());
+    log.join().expect("writer child log thread")?;
+
+    let mut writer = dir.try_writer()?;
+    writer.create_new(OsStr::new("after.json"), b"synthetic bytes")?;
+    assert_eq!(
+        dir.read(OsStr::new("after.json"), 32)?.as_deref(),
+        Some(b"synthetic bytes".as_slice())
+    );
+    eprintln!("private writer: reacquired after termination");
+    Ok(())
+}
+
+struct WriterChild(Child);
+
+impl Drop for WriterChild {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn assert_busy(result: io::Result<PrivateWriter<'_>>) {
+    let error = result.err().expect("expected a competing writer refusal");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
 }

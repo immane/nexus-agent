@@ -13,7 +13,7 @@ mod private;
 pub use directory::{
     DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
 };
-pub use private::PrivateDirectory;
+pub use private::{PrivateDirectory, PrivateWriter};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};

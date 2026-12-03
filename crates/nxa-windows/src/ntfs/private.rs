@@ -10,9 +10,9 @@ use std::path::Path;
 use std::ptr::{NonNull, null_mut};
 
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
 };
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -24,7 +24,8 @@ use windows_sys::Win32::Security::{
     SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL,
+    FILE_ALL_ACCESS, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+    FILE_WRITE_DATA, READ_CONTROL,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -33,6 +34,9 @@ use super::create::Stage;
 use super::{
     BoundRoot, check_opened_type, file_stamp, open_at, open_at_with_security, split_child,
 };
+
+// The canonical 8.3 spelling needs no automatic short-name alias.
+const WRITER_LOCK: &str = "NXA.LCK";
 
 /// An app-owned NTFS directory with an explicit, protected current-user DACL.
 ///
@@ -91,7 +95,7 @@ impl PrivateDirectory {
 
     /// Read a bounded private regular file. Only a missing leaf yields `None`.
     pub fn read(&self, name: &OsStr, limit: usize) -> io::Result<Option<Vec<u8>>> {
-        let name = component(name)?;
+        let name = data_component(name)?;
         let security = SecurityDescriptor::current_user()?;
         verify_descriptor(&self.directory, &security)?;
         let file = match open_at(
@@ -128,21 +132,73 @@ impl PrivateDirectory {
         Ok(Some(bytes))
     }
 
-    /// Stage an owner-only file, flush it and publish without replacing any
-    /// existing name. This does not promise crash durability of the rename.
-    pub fn create_new(&self, name: &OsStr, contents: &[u8]) -> io::Result<()> {
-        let name = component(name)?;
+    /// Try to acquire the store's exclusive writer handle without waiting
+    /// for a competing holder. The empty lock file persists; closing the
+    /// handle releases ownership without removing or replacing the file.
+    pub fn try_writer(&self) -> io::Result<PrivateWriter<'_>> {
         let security = SecurityDescriptor::current_user()?;
         verify_descriptor(&self.directory, &security)?;
-        let stage = Stage::create(&self.directory, Some(&security))?;
+        let leaf = component(OsStr::new(WRITER_LOCK))?;
+        let lock = open_at_with_security(
+            &self.directory,
+            &leaf,
+            FILE_READ_DATA | FILE_WRITE_DATA | READ_CONTROL,
+            0, // Require data access with no sharing, including no delete.
+            FILE_OPEN_IF,
+            FILE_NON_DIRECTORY_FILE,
+            Some(&security),
+        )
+        .map_err(|error| {
+            if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+                io::Error::new(io::ErrorKind::WouldBlock, "private NTFS writer is busy")
+            } else {
+                error
+            }
+        })?;
+        verify_descriptor(&lock, &security)?;
+        let stamp = file_stamp(&lock)?;
+        if !stamp.has_single_link() || stamp.size != 0 {
+            return Err(not_private());
+        }
+        Ok(PrivateWriter {
+            store: self,
+            _lock: lock,
+        })
+    }
+}
+
+/// Exclusive writer for cooperating users of a private directory. It is not
+/// a lock on individual data files against unrelated same-user programs.
+pub struct PrivateWriter<'a> {
+    store: &'a PrivateDirectory,
+    _lock: File,
+}
+
+impl PrivateWriter<'_> {
+    /// Stage an owner-only file, flush it and publish without replacing any
+    /// existing name. This does not promise crash durability of the rename.
+    pub fn create_new(&mut self, name: &OsStr, contents: &[u8]) -> io::Result<()> {
+        let name = data_component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        let directory = &self.store.directory;
+        verify_descriptor(directory, &security)?;
+        let stage = Stage::create(directory, Some(&security))?;
         if let Err(error) = verify_descriptor(&stage.file, &security) {
             return Err(stage.discard(error));
         }
-        stage.publish(&name, contents, || {
-            verify_descriptor(&self.directory, &security)
-        })?;
+        stage.publish(&name, contents, || verify_descriptor(directory, &security))?;
         Ok(())
     }
+}
+
+fn data_component(name: &OsStr) -> io::Result<Vec<u16>> {
+    if name.eq_ignore_ascii_case(WRITER_LOCK) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "private NTFS writer lock name is reserved",
+        ));
+    }
+    component(name)
 }
 
 fn component(name: &OsStr) -> io::Result<Vec<u16>> {
