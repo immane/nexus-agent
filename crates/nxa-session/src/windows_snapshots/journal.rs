@@ -6,7 +6,7 @@ use nxa_core::{AgentError, SessionId, SourceRecord};
 
 use super::{
     MAX_SOURCE_RECORDS, MAX_STORE_BYTES, RecoveredSession, WindowsSessionSnapshots, capacity_error,
-    decode_snapshot, snapshot_name, source_record_value, store_error,
+    decode_snapshot, snapshot_stem, source_record_value, store_error,
 };
 use crate::{
     OPERATIONS_FORMAT_REVISION, SnapshotBudget, check_keys, field, number, parse_source_record,
@@ -42,6 +42,11 @@ impl WindowsSessionSnapshots {
             if self.read_journal(session)?.is_some() {
                 return Err(store_error(
                     "Windows session source journal has no initial snapshot",
+                ));
+            }
+            if self.read_operation_journal(session)?.is_some() {
+                return Err(store_error(
+                    "Windows operation journal has no initial snapshot",
                 ));
             }
             return Ok(None);
@@ -113,10 +118,7 @@ impl WindowsSessionSnapshots {
 }
 
 pub(super) fn journal_name(session: &SessionId) -> String {
-    let mut file = snapshot_name(session);
-    file.truncate(file.len() - ".json".len());
-    file.push_str(".sources.jsonl");
-    file
+    format!("{}.sources.jsonl", snapshot_stem(session))
 }
 
 fn encode_batch(records: &[SourceRecord]) -> Result<Vec<u8>, AgentError> {

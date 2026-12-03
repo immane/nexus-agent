@@ -12,10 +12,10 @@ use super::*;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new() -> io::Result<Self> {
+    pub(super) fn new() -> io::Result<Self> {
         for _ in 0..32 {
             let path = std::env::temp_dir().join(format!(
                 "nxa-win-sessions-{}-{}",
@@ -31,7 +31,7 @@ impl Fixture {
         Err(io::ErrorKind::AlreadyExists.into())
     }
 
-    fn store(&self) -> io::Result<WindowsSessionSnapshots> {
+    pub(super) fn store(&self) -> io::Result<WindowsSessionSnapshots> {
         Ok(WindowsSessionSnapshots {
             directory: PrivateDirectory::open_or_create(&self.0, OsStr::new("sessions"))?,
         })
@@ -50,7 +50,7 @@ impl Drop for Fixture {
     }
 }
 
-fn checkpoint(id: &str, logical_revision: u64) -> SessionCheckpoint {
+pub(super) fn checkpoint(id: &str, logical_revision: u64) -> SessionCheckpoint {
     SessionCheckpoint::new(
         SessionId::new(id).unwrap(),
         STORE_FORMAT_REVISION,

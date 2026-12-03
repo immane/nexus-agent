@@ -32,8 +32,11 @@ snapshot explicitly. It uses the shared snapshot codec, returns only the
 checkpoint and ordered source history, and refuses operation records.
 Its separate source-only journal admits bounded, ordered batches and
 explicit recovery reports an incomplete final line without repairing it.
-It is not a runtime store and does not provide operation journaling,
-automatic saves, indexing, replacement, or crash-durable acknowledgement.
+A separate operation evidence journal can pair historical intents and
+outcomes; restored evidence omits the stored approval scope and
+arguments, and unmatched intents remain unconfirmed. Neither journal is
+a runtime store: automatic saves, dispatch admission, indexing,
+replacement, and crash-durable acknowledgements are not provided.
 
 Semantic operations include bounded/paged session metadata listing, loading a selected session, saving a versioned checkpoint, recording tool intent, and recording tool outcome. Actual method signatures and physical layout remain open.
 

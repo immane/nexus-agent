@@ -14,12 +14,14 @@ use super::{
 };
 
 mod journal;
+mod operations;
 pub use journal::WindowsSessionRecovery;
+pub use operations::{WindowsOperationRecovery, WindowsRecordedCall};
 
 /// Host-managed initial session snapshots in the private Windows sessions
-/// area, with a separate source-only journal. This is not a runtime
-/// `SessionStore`: it has no operation intents/outcomes, index, snapshot
-/// replacement, or crash-durable acknowledgement.
+/// area, with separate source and operation journals. This is not a runtime
+/// `SessionStore`: it does not admit operations, index sessions, replace
+/// snapshots, or acknowledge crash durability.
 pub struct WindowsSessionSnapshots {
     directory: PrivateDirectory,
 }
@@ -68,8 +70,9 @@ impl WindowsSessionSnapshots {
         // The strict decoder also checks parser limits, including node count.
         decode_snapshot(session, &bytes)?;
         let mut writer = self.writer()?;
-        if self.read_journal(session)?.is_some() {
-            return Err(store_error("Windows session already has a source journal"));
+        if self.read_journal(session)?.is_some() || self.read_operation_journal(session)?.is_some()
+        {
+            return Err(store_error("Windows session already has a journal"));
         }
         let leaf = snapshot_name(session);
         writer
@@ -109,6 +112,10 @@ impl WindowsSessionSnapshots {
 }
 
 fn snapshot_name(session: &SessionId) -> String {
+    format!("{}.json", snapshot_stem(session))
+}
+
+fn snapshot_stem(session: &SessionId) -> String {
     // Lowercase hex preserves case-sensitive IDs on a case-folding
     // filesystem. Keep this initial-only namespace distinct from Unix
     // snapshots and their mutable operation journals.
@@ -117,7 +124,7 @@ fn snapshot_name(session: &SessionId) -> String {
         .bytes()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("initial-{encoded}.json")
+    format!("initial-{encoded}")
 }
 
 fn check_sources(session: &SessionId, sources: &[SourceRecord]) -> Result<(), AgentError> {

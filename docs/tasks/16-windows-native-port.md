@@ -1491,6 +1491,30 @@ file identity and refusal of shared opens and hard links. No cleanup errors
 or fixture directories remained. This remains source-history recovery, not
 power-loss durability.
 
+**Managed Windows operation evidence journal (pending native results).**
+`WindowsSessionSnapshots` records typed tool intents and outcomes in a
+separate private operation journal. Records are bound to the selected
+session and correlated by run/call identity. Identical records do not
+rewrite the journal; conflicts and outcomes without a preceding intent
+are refused. A bounded outcome is reserved for each pending intent.
+Recovery returns tool identity and observed outcomes, without exposing
+historical arguments or approval scope through this API. An unmatched
+intent has unconfirmed effects; an incomplete final line blocks further
+writes to this journal, is reported explicitly, and is never repaired
+automatically.
+
+This is inert audit evidence, not a runtime `SessionStore` or a
+durability receipt for dispatch. It does not replay operation records,
+restore grants, or publish a new checkpoint. The independent source
+journal and initial snapshot format are unchanged.
+
+Run the same non-elevated `nxa-session` / `nxa-windows` batch above once.
+Expect 58 tests (18 session library, 19 Windows library, 21 NTFS), with
+11 `replace::` cases excluded. Five new operation cases exercise evidence
+and uncertainty, duplicate/conflict handling, writer contention,
+incomplete and invalid records, cross-session refusal, and outcome
+capacity. All writes use disposable synthetic fixtures.
+
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
       ACLs on creation and replacement, and avoid unsafe reparse targets.
