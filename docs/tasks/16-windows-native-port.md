@@ -1385,6 +1385,33 @@ Lazy app-area binding, overlap refusal in both directions, and redirected
 root/area refusal also passed. No cleanup errors or fixture directories
 remained.
 
+**Managed Windows provider configuration (pending native results).**
+`nxa-config::WindowsConfigStore` binds the private Local AppData `config`
+area for a selected project and owns its `config.json` document. It uses
+the existing provider/model JSON parser, revisions, and size limit.
+Only an absent file is treated as missing; invalid documents and unsafe
+entries return errors. Initialization uses the private writer guard and
+no-clobber publication; saving over an existing document is not enabled.
+
+Windows path-based saves (including sidecars) and stored-secret file
+operations fail closed; environment references still resolve on demand.
+Explicit path-based provider configuration reads remain available for
+read-only use. There is no implicit path-based default on Windows; a
+future frontend must opt into the managed store. No CLI, server, TUI,
+stored-credential, or session integration is implied.
+
+Run both affected Windows packages once from the checkout:
+
+```powershell
+cargo test -p nxa-config -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1 --skip replace::
+```
+
+The five new `store::windows_store::tests` cases use only disposable
+synthetic configuration and cover first save and reopen, refusal to
+overwrite, parser and byte limits, writer contention, hard links, and
+legacy path refusal. The 38 NTFS library/integration regressions remain
+in the batch. No real credentials or configured profiles are used.
+
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
       ACLs on creation and replacement, and avoid unsafe reparse targets.

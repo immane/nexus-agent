@@ -118,6 +118,12 @@ A frontend or plugin cannot change host policy by emitting content. Loading an o
 
 The current TUI owns one mutable user-config document per process and serializes its recent-model updates and saves through that owner. Saves use atomic replacement, but this is not a cross-process merge or lock: if multiple processes update the same file, the last successful rename wins and an earlier process's changes may be lost. This policy does not promise reconciliation with edits made by another process while the TUI is running.
 
+The initial native Windows host adapter uses the same provider/model
+document under the private Local AppData configuration area. It supports
+load and first publication only; existing-file updates and the
+stored-credential file are not enabled. It is not yet wired into a
+frontend. This does not change the Unix configuration behavior.
+
 The shared revision-2 user config may also contain `container_images`, an object
 with optional `gateway` and `workload` local Docker image references. References
 are validated as bounded nonempty strings, not as immutable digests, because

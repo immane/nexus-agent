@@ -222,6 +222,7 @@ fn resolve_path_matches_the_injected_precedence_over_the_real_environment() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn default_path_reads_the_real_environment_deterministically() {
     let resolved = default_path();
