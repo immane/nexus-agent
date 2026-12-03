@@ -1621,6 +1621,48 @@ nonzero exit, cancellation, and deadline, with the staging listing denied
 inside the workload. This establishes request-storage behavior, not
 runtime approval or permission to expose Windows Beta `host_exec`.
 
+**Private staging native result at `7afae42`.** The `-PrivateStaging`
+batch passed all ten cases (five private staging tests and five internal
+`host_exec` cases), with exit `0`. Native MXC read the pinned request,
+the workload could not list the staging area, and no request remained
+after launch, native probe rejection, a nonzero exit, cancellation, or
+a deadline. Terminating the fixture owner removed its request; a held
+reader correctly prevented acknowledging cleanup. Overlapping,
+unprotected, and junction-backed staging locations were refused. No
+cleanup warning or temporary fixture directory remained.
+
+#### Windows MXC known-path protection inventory
+
+The internal Windows ToolPort uses the shared project and profile
+environment-file names and profile credential names. It binds those
+two fixed NTFS roots at construction. Before staging each request it
+collects existing protected entries without following reparse points,
+uses their handle-reported spelling, and holds their entries and
+ancestors without delete sharing. The normalized checkout name is the
+writable root. If an approved checkout or read-only tool directory is
+at or below a protected object, its grant is refused. The inventory
+checks name/identity and missing entries again after the MXC probe,
+before launch; new matches visible at that check fail closed.
+
+Missing paths are not sent as MXC denies. This is the Beta known-path
+boundary, not a live watch, hard-link object isolation, or a guarantee
+about alternative names that MXC treats independently. It does not
+change Windows file-tool behavior or register commands on any frontend.
+
+Run the inventory cases and the actual offline ToolPort check in one
+native batch, without re-running external networks or lifecycle fixtures:
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -Protection
+```
+
+The host-only tests cover actual names and retained identity, matches
+created during the probe window, stale roots, protected grant overlap,
+and reparse refusal. The launch case checks that the in-sandbox program
+cannot open project/profile environment files and synthetic profile
+credentials for read or write, while its allowed project write
+succeeds and the host sees unchanged sentinel bytes.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for

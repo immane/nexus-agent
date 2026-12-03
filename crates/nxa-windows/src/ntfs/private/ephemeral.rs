@@ -7,7 +7,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_SHARE_READ, READ_CONTROL, VOLUME_NAME_DOS,
+    DELETE, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_SHARE_READ, READ_CONTROL,
 };
 
 use super::{PrivateDirectory, SecurityDescriptor, data_component, not_private, verify_descriptor};
@@ -24,12 +24,7 @@ pub(crate) struct EphemeralFile<'a> {
 
 impl PrivateDirectory {
     pub(crate) fn dos_path(&self) -> io::Result<PathBuf> {
-        let path = names::normalized_name(&self.directory, VOLUME_NAME_DOS)?;
-        let text = path.to_str().ok_or_else(not_private)?;
-        let dos = text.strip_prefix(r"\\?\").ok_or_else(not_private)?;
-        let wide: Vec<_> = dos.encode_utf16().collect();
-        crate::path::absolute(&wide)?;
-        Ok(PathBuf::from(dos))
+        names::dos_path(&self.directory)
     }
 
     pub(crate) fn create_ephemeral(&self, name: &OsStr) -> io::Result<EphemeralFile<'_>> {

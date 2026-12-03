@@ -16,7 +16,8 @@ pub use launcher::probe_config;
 ))]
 #[doc(hidden)]
 pub use launcher::{
-    InternalCompletion, InternalFailure, InternalOutput, InternalStaging, run_internal,
+    InternalCompletion, InternalFailure, InternalOutput, InternalProtection, InternalStaging,
+    run_internal,
 };
 pub use request::{NetworkPolicy, ProcessRequest};
 

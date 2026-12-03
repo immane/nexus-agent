@@ -11,6 +11,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::{BoundRoot, FileIdentity, file_identity, open_metadata_entry, split_child};
 
+#[cfg(feature = "mxc-internal")]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    VOLUME_NAME_DOS,
+};
+
 const MAX_PATH_BUFFER: usize = 32_768;
 
 pub(super) fn root_path(file: &File) -> io::Result<PathBuf> {
@@ -36,6 +42,65 @@ impl BoundRoot {
         };
         inspect_child(self.parent(&[]), self.parent(&directories), leaf)
     }
+}
+
+#[cfg(feature = "mxc-internal")]
+impl BoundRoot {
+    /// Ordinary drive-letter spelling for a name-based MXC handoff.
+    pub(crate) fn dos_path(&self) -> io::Result<PathBuf> {
+        dos_path(self.parent(&[]))
+    }
+
+    pub(crate) fn hold_entry(&self, path: &Path) -> io::Result<Option<HeldEntry>> {
+        let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+        let (leaf, parents) = split_child(&wide)?;
+        let directories = match self.open_parents(&parents) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        let parent = self.parent(&directories);
+        // Attribute-only access does not participate in sharing checks.
+        // Request a data handle (list access for a directory), without
+        // delete sharing, but never read protected data through it.
+        let entry = match super::open_at(
+            parent,
+            leaf,
+            FILE_READ_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
+            0,
+        ) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        if super::basic_info(&entry)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(super::unsupported_entry());
+        }
+        Ok(Some(HeldEntry {
+            identity: file_identity(&entry)?,
+            relative: actual_child_path(self.parent(&[]), parent, &entry)?,
+            _entry: entry,
+            _parents: directories,
+        }))
+    }
+}
+
+#[cfg(feature = "mxc-internal")]
+pub(crate) struct HeldEntry {
+    pub(crate) identity: FileIdentity,
+    pub(crate) relative: PathBuf,
+    _entry: File,
+    _parents: Vec<File>,
+}
+
+#[cfg(feature = "mxc-internal")]
+pub(super) fn dos_path(file: &File) -> io::Result<PathBuf> {
+    let path = normalized_name(file, VOLUME_NAME_DOS)?;
+    let text = path.to_str().ok_or_else(changed_name)?;
+    let dos = text.strip_prefix(r"\\?\").ok_or_else(changed_name)?;
+    let wide: Vec<_> = dos.encode_utf16().collect();
+    crate::path::absolute(&wide)?;
+    Ok(PathBuf::from(dos))
 }
 
 pub(super) fn inspect_child(

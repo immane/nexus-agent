@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nxa_core::{
-    AgentError, ApprovedScope, EffectState, Evidence, ExecutionStatus, M0_REVISION, ToolCall,
-    ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
+    AgentError, ApprovedScope, EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION,
+    RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration,
+    ToolSpec,
 };
+use nxa_permissions::{HOME_CREDENTIAL_PATHS, ROOT_ENV_PATHS};
 use nxa_windows::mxc::{
-    InternalCompletion, InternalFailure, InternalStaging, NetworkPolicy, ProcessRequest,
-    run_internal,
+    InternalCompletion, InternalFailure, InternalProtection, InternalStaging, NetworkPolicy,
+    ProcessRequest, run_internal,
 };
 use serde_json::Value;
 
@@ -23,11 +25,11 @@ pub struct FixturePaths {
     pub executor: PathBuf,
     pub staging: InternalStaging,
     pub checkout: String,
+    pub profile: PathBuf,
     pub system_root: String,
     pub local_app_data: String,
     pub program: String,
     pub program_directory: String,
-    pub denied_path: String,
 }
 
 /// Register one host-selected test call only. Matching this fixture witness
@@ -39,8 +41,28 @@ pub fn fixture_host_exec(
 ) -> Result<ToolRegistration, AgentError> {
     let id = ToolId::new("host_exec", M0_REVISION).expect("static tool identity");
     let spec = ToolSpec::new(id, "Internal Windows MXC offline command fixture.", SCHEMA)?;
+    let home_names: Vec<_> = ROOT_ENV_PATHS
+        .iter()
+        .chain(HOME_CREDENTIAL_PATHS)
+        .copied()
+        .collect();
+    let protection = InternalProtection::bind(
+        std::path::Path::new(&paths.checkout),
+        &paths.profile,
+        ROOT_ENV_PATHS,
+        &home_names,
+    )
+    .map_err(|_| {
+        AgentError::new(
+            ErrorCategory::PermissionDenied,
+            "Windows command protection roots cannot be bound",
+            RetryGuidance::DoNotRetry,
+        )
+        .expect("static error")
+    })?;
     Ok(ToolRegistration::process(Arc::new(FixtureExec {
         paths,
+        protection,
         expected_call,
         expected_scope,
         used: AtomicBool::new(false),
@@ -50,6 +72,7 @@ pub fn fixture_host_exec(
 
 struct FixtureExec {
     paths: FixturePaths,
+    protection: InternalProtection,
     expected_call: ToolCall,
     expected_scope: ApprovedScope,
     used: AtomicBool,
@@ -121,13 +144,14 @@ impl FixtureExec {
             system_root: &self.paths.system_root,
             local_app_data: &self.paths.local_app_data,
             read_only_paths: &[&self.paths.program_directory],
-            denied_paths: &[&self.paths.denied_path],
+            denied_paths: &[],
             network: NetworkPolicy::Offline,
             timeout_ms: NonZeroU32::new(60_000).unwrap(),
         };
         match run_internal(
             &self.paths.executor,
             &self.paths.staging,
+            &self.protection,
             &request,
             deadline,
             || context.is_cancelled(),

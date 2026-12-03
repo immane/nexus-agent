@@ -18,6 +18,10 @@ mod internal;
 pub use internal::{
     InternalCompletion, InternalFailure, InternalOutput, InternalStaging, run_internal,
 };
+#[cfg(feature = "mxc-internal")]
+mod protection;
+#[cfg(feature = "mxc-internal")]
+pub use protection::InternalProtection;
 #[cfg(test)]
 mod lifecycle;
 #[cfg(test)]

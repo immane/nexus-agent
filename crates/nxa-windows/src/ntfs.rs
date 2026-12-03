@@ -14,6 +14,8 @@ pub use directory::{
     DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
 };
 #[cfg(feature = "mxc-internal")]
+pub(crate) use names::HeldEntry;
+#[cfg(feature = "mxc-internal")]
 pub(crate) use private::EphemeralFile;
 pub use private::{PrivateDirectory, PrivateWriter};
 

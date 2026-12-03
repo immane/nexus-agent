@@ -7,6 +7,7 @@ use crate::app_data::{AppData, AppDataArea};
 use crate::mxc::{NetworkPolicy, ProcessRequest};
 use crate::ntfs::{BoundRoot, EphemeralFile, FileIdentity, PrivateDirectory};
 
+use super::protection::InternalProtection;
 use super::staging::hold_regular_file;
 use super::{Completion, Mode, PROBE_TIMEOUT, executor_command, run_controlled, validate_probe};
 
@@ -102,6 +103,7 @@ pub enum InternalFailure {
 pub fn run_internal(
     executor: &Path,
     staging: &InternalStaging,
+    protection: &InternalProtection,
     request: &ProcessRequest<'_>,
     deadline: Instant,
     cancelled: impl Fn() -> bool,
@@ -119,17 +121,21 @@ pub fn run_internal(
         Ok(duration)
     };
     remaining()?;
-    if !matches!(request.network, NetworkPolicy::Offline) {
+    if !matches!(request.network, NetworkPolicy::Offline) || !request.denied_paths.is_empty() {
         return Err(Refused);
     }
     let checkout = BoundRoot::open(Path::new(request.checkout)).map_err(|_| Refused)?;
-    if checkout.identity() != staging.checkout {
+    let snapshot = protection.capture().map_err(|_| Refused)?;
+    if checkout.identity() != staging.checkout
+        || checkout.identity() != snapshot.checkout.identity()
+    {
         return Err(Refused);
     }
     let executor_root = BoundRoot::open(executor.parent().ok_or(Refused)?).map_err(|_| Refused)?;
     let workload = Path::new(request.executable);
     let workload_root = BoundRoot::open(workload.parent().ok_or(Refused)?).map_err(|_| Refused)?;
     for root in [&executor_root, &workload_root] {
+        snapshot.check_grant(root).map_err(|_| Refused)?;
         if root
             .has_ancestor(checkout.identity())
             .map_err(|_| Refused)?
@@ -143,6 +149,7 @@ pub fn run_internal(
     let mut read_only = Vec::with_capacity(request.read_only_paths.len());
     for path in request.read_only_paths {
         let granted = BoundRoot::open(Path::new(path)).map_err(|_| Refused)?;
+        snapshot.check_grant(&granted).map_err(|_| Refused)?;
         if granted.has_ancestor(stage_id).map_err(|_| Refused)? {
             return Err(Refused);
         }
@@ -150,9 +157,11 @@ pub fn run_internal(
     }
     let _executor = hold_regular_file(executor).map_err(|_| Refused)?;
     let _workload = hold_regular_file(workload).map_err(|_| Refused)?;
-    let mut denied = request.denied_paths.to_vec();
+    let denied_paths = snapshot.denied_paths().map_err(|_| Refused)?;
+    let mut denied: Vec<_> = denied_paths.iter().map(String::as_str).collect();
     denied.push(path_text(&staging.path).map_err(|_| Refused)?);
     let encoded = ProcessRequest {
+        checkout: path_text(&snapshot.checkout_dos).map_err(|_| Refused)?,
         denied_paths: &denied,
         ..*request
     }
@@ -181,6 +190,7 @@ pub fn run_internal(
         }
         validate_probe(result.status.success(), &result.stdout, request.network)
             .map_err(|_| Refused)?;
+        snapshot.verify().map_err(|_| Refused)?;
         let budget = remaining()?;
         launch_attempted = true;
         let output =

@@ -62,18 +62,35 @@ fn exact_grant_and_active_context_required_before_staging() -> io::Result<()> {
 fn approved_call_launches_and_reports_bounded_output() -> io::Result<()> {
     let fixture = Fixture::new("exec-admitted")?;
     let staging = text(&fixture.app_data.join(r"nxa\mxc")).replace('\'', "''");
+    let protected = [
+        fixture.checkout.join(".env"),
+        fixture.profile.join(".env.local"),
+        fixture.profile.join(r".ssh\id_fixture"),
+        fixture.profile.join(r".config\gh\hosts.yml"),
+    ];
+    let names = protected
+        .iter()
+        .map(|path| format!("'{}'", text(path).replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let check_protection = format!(
+        "foreach ($path in @({names})) {{\
+          foreach ($access in @([IO.FileAccess]::Read,[IO.FileAccess]::Write)) {{\
+            try {{$f=[IO.File]::Open($path,[IO.FileMode]::Open,$access,[IO.FileShare]::ReadWrite);\
+                  $f.Dispose();exit 12}}\
+            catch [UnauthorizedAccessException] {{}}\
+          }}\
+        }};"
+    );
     let check_staging = format!(
         "$ErrorActionPreference='Stop';try {{[void][IO.Directory]::GetFiles('{staging}');exit 13}}\
          catch [UnauthorizedAccessException] {{}};"
     );
     let script = [
         check_staging.as_str(),
+        check_protection.as_str(),
         concat!(
             "$d=[IO.Directory]::GetCurrentDirectory();",
-            "$denied=$false;",
-            "try {[void][IO.File]::ReadAllText((Join-Path $d 'protected.txt'))}",
-            "catch [UnauthorizedAccessException] {$denied=$true};",
-            "if (!$denied) {exit 12};",
             "[IO.File]::WriteAllText((Join-Path $d 'launched'), 'literal \"arg\" \\ marker');",
             "[Console]::Out.Write('fixture: ' + ('x' * 2048));exit 0"
         ),
@@ -99,17 +116,16 @@ fn approved_call_launches_and_reports_bounded_output() -> io::Result<()> {
         fs::read(fixture.checkout.join("launched"))?,
         b"literal \"arg\" \\ marker"
     );
-    assert_eq!(
-        fs::read(fixture.checkout.join("protected.txt"))?,
-        b"synthetic"
-    );
+    for path in protected {
+        assert_eq!(fs::read(path)?, b"synthetic");
+    }
     assert_eq!(
         port.port().execute(&call, &active).status(),
         ExecutionStatus::Denied
     );
     fixture.assert_no_requests()?;
     eprintln!(
-        "Windows host_exec fixture: protected read and staging listing denied; output bounded; no request left"
+        "Windows host_exec fixture: known project/profile opens and staging listing denied; output bounded; no request left"
     );
     Ok(())
 }
@@ -221,6 +237,7 @@ struct Fixture {
     executor: PathBuf,
     app_data: PathBuf,
     checkout: PathBuf,
+    profile: PathBuf,
     program: String,
 }
 
@@ -230,13 +247,25 @@ impl Fixture {
         fs::create_dir(&root)?;
         let checkout = root.join("checkout");
         let app_data = root.join("application-data");
+        let profile = root.join("profile");
         fs::create_dir(&checkout)?;
         fs::create_dir(&app_data)?;
-        fs::write(checkout.join("protected.txt"), b"synthetic")?;
+        fs::create_dir(&profile)?;
+        fs::create_dir(profile.join(".ssh"))?;
+        fs::create_dir_all(profile.join(r".config\gh"))?;
+        for path in [
+            checkout.join(".env"),
+            profile.join(".env.local"),
+            profile.join(r".ssh\id_fixture"),
+            profile.join(r".config\gh\hosts.yml"),
+        ] {
+            fs::write(path, b"synthetic")?;
+        }
         Ok(Self {
             executor: PathBuf::from(input("NXA_MXC_PROBE_EXECUTOR")),
             app_data,
             checkout,
+            profile,
             program: input("NXA_MXC_PROBE_POWERSHELL"),
         })
     }
@@ -260,11 +289,11 @@ impl Fixture {
                 executor: self.executor.clone(),
                 staging: InternalStaging::open_fixture(&self.checkout, &self.app_data).unwrap(),
                 checkout: text(&self.checkout),
+                profile: self.profile.clone(),
                 system_root: input("NXA_MXC_PROBE_WINDOWS"),
                 local_app_data: input("NXA_MXC_PROBE_LOCALAPPDATA"),
                 program: self.program.clone(),
                 program_directory: input("NXA_MXC_PROBE_POWERSHELL_DIR"),
-                denied_path: text(&self.checkout.join("protected.txt")),
             },
             call.clone(),
             scope(),

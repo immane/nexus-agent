@@ -6,11 +6,12 @@ param(
     [switch]$LaunchSmoke,
     [switch]$LaunchLifecycle,
     [switch]$HostExec,
-    [switch]$PrivateStaging
+    [switch]$PrivateStaging,
+    [switch]$Protection
 )
 
 $ErrorActionPreference = 'Stop'
-if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging).Where({ $_ }).Count -gt 1) {
+if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging, $Protection).Where({ $_ }).Count -gt 1) {
     throw 'Select one launch fixture group.'
 }
 . (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
@@ -63,6 +64,14 @@ try {
             Write-Host 'Launch lifecycle: the verified MXC executor may emit required host lifecycle diagnostics.'
             & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::launcher::lifecycle:: -- --ignored --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'The native MXC launch lifecycle batch failed.' }
+        } elseif ($Protection) {
+            Write-Host 'Windows protection inventory: the verified MXC executor may emit required host lifecycle diagnostics.'
+            & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --features mxc-internal --locked --lib mxc::launcher::protection::tests:: -- --ignored --nocapture --test-threads=1
+            $protectionCode = $LASTEXITCODE
+            & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_exec::approved_call_launches_and_reports_bounded_output -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0 -or $protectionCode -ne 0) {
+                throw 'The Windows protection inventory batch failed.'
+            }
         } elseif ($HostExec -or $PrivateStaging) {
             Write-Host 'Internal host_exec: the verified MXC executor may emit required host lifecycle diagnostics.'
             $stagingCode = 0
