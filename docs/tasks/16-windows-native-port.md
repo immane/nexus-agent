@@ -1701,6 +1701,31 @@ This batch does not repeat protection, private staging, or network
 matrices. It does not enable Windows Beta `host_exec`; production tool
 composition and supported network mapping are still separate gates.
 
+**Runtime approval native result (2026-12-04).** The standard command did not
+compile with the installed Rust `1.94.0 stable`: `nxa-context/src/lib.rs:74`
+still uses an experimental `if let` guard (`E0658`). A diagnostic run with
+`RUSTC_BOOTSTRAP=1` and `-Zcrate-attr=feature(if_let_guard)`, without source
+changes, passed all four cases in 1.85s with exit `0`:
+
+```text
+Windows Runtime/MXC approval: runtime-approved passed
+Windows Runtime/MXC approval: runtime-cancelled passed
+Windows Runtime/MXC approval: runtime-denied passed
+Windows Runtime/MXC approval: runtime-revoked passed
+```
+
+| Case | Result | Evidence |
+| --- | --- | --- |
+| `approval_dispatches_only_the_bound_call_once` | Pass | calls=1; turns=2; 854ms. |
+| `cancellation_of_approved_run_reaches_active_mxc` | Pass | outcome=Cancelled; calls=1; 820ms. |
+| `denied_approval_never_dispatches` | Pass | outcome=Completed; calls=1; 1ms. |
+| `revoked_registration_invalidates_pending_approval` | Pass | outcome=Completed; calls=1; 104ms. |
+
+No cleanup warning or fixture directory remained. The bootstrap run is
+diagnostic evidence only; a normal Windows release build still requires a
+newer Rust toolchain with this feature stabilized, or removal of the unstable
+guard. This batch also does not enable Windows Beta `host_exec`.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
