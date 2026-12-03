@@ -1037,6 +1037,21 @@ control fails, the differential is inconclusive. Keep all three rows
 and any cleanup warning. This batch does not establish the wider Beta
 path-policy, network or cancellation acceptance gates.
 
+**Beta raw-stdio result (2026-12-03).** A non-elevated Windows 26H2 build
+`26300.9974` host with MXC v1.1.0 x64 ran the differential:
+
+| Row | Result | Evidence |
+| --- | --- | --- |
+| `HostRaw` | Pass | Exit 0; stdin `(110, -1)`; stdout 65561; stderr 65544; both EOF. |
+| `MxcRaw` | Pass | Exit 0; stdin `(110, -1)`; stdout 65561; stderr 65544; both EOF. |
+| `MxcForegroundExit` | **Fail** | Exit 0; stdin `(110, -1)`; stdout 65561; stderr **66171**; both EOF. |
+
+The foreground-exit row failed because stderr was 627 bytes longer than the
+expected 65544, so the exact-content comparison failed; stdin, stdout, exit
+status and EOF matched. The extra content was not retained, so its source is
+not established. No cleanup warning or fixture directory remained. This does
+not establish the wider Beta path-policy, network, or cancellation gates.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
