@@ -1001,16 +1001,16 @@ Run the disposable fixtures on a native x64 Windows host with a fixed NTFS
 temporary directory (not reached through a junction):
 
 ```powershell
-cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test ntfs -- --nocapture --test-threads=1
 ```
 
-The same command covers handle-bound reading, junction and hard-link
-checks, new-file publication, late name collisions, and admission denial
-cleanup.
+The batch runs three path unit tests and 18 NTFS integration tests,
+including the nine replacement diagnostics below. No AppContainer or
+MXC runs, elevated shell, or network endpoints are needed.
 
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
-`26200.9711` host at commit `f10f44d` ran the command: 3 path unit tests and
-9 NTFS integration tests passed, with no failures. The fixtures covered
+`26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:
+3 path unit tests and 9 NTFS integration tests passed. The fixtures covered
 Unicode handle-bound reads, live ancestor bindings, junction rejection,
 read-only and aliased replacement refusal, complete staged publication,
 late-name collision refusal, admission-denial cleanup, and preservation of
@@ -1018,6 +1018,37 @@ existing entries and outside hard links. No fixture directories were left
 behind. Directory listing, actual-name policy, stale-match replacement, and
 replacement metadata preservation are not implemented. This slice is not
 wired into tool dispatch and does not change the `host_exec` gate.
+
+**Existing-file replacement: test-only comparison.** The nine `replace::`
+cases use temporary files, with one explicitly different DACL and named
+stream as metadata controls.
+
+| Test group | What it verifies |
+| --- | --- |
+| Strict `ReplaceFileW` with a backup | Whether the replacement inherits the distinct DACL, creation time, and named-stream bytes, and whether the final and backup names have the expected file IDs and contents. This does not verify all security and NTFS metadata. |
+| Target opened without delete sharing | Whether both `ReplaceFileW` and `FileRenameInformationEx` refuse to replace the guarded object and leave target, stage, and stream unchanged. |
+| Target opened with delete sharing | Whether a POSIX-style rename can publish over an open target and leave the held handle reading the old object. |
+| Target name changes after observation | With the original handle still denying write opens but permitting delete sharing, a controlled rename and recreation changes the target name's file ID. Each replacement API is called against that name in its own fixture. A passing diagnostic shows that it replaced the new object, **not** that it enforced an expected-object check. |
+| Exact-match precommit checks | Changed bytes at the same ID, size, and last-write time are rejected independently of identical bytes at a different file ID. Both are denied before admission. |
+| Admission revoked | A matching target reaches the test admission callback while the target guard still denies competing writes. The callback denies the operation. The stage is deleted by handle and the target ID, bytes, DACL and named stream are unchanged. |
+
+[ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
+reopens the target by name, and its documented failures can leave partial
+namespace or metadata changes. Do not retry blindly. A
+[handle-based superseding rename](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+binds the stage, not the identity of the target. Calling either after a
+separate name check is not an atomic conditional replacement. Writing
+through the original handle would retain its identity, but would expose
+partial bytes on a failed in-place write. Do not substitute that for
+staged publication or adopt [transactional NTFS](https://learn.microsoft.com/en-us/windows/win32/fileio/deprecation-of-txf)
+as a new dependency.
+
+The three precommit fixtures discard the stage by handle and never call a
+replacement API. They demonstrate safe refusal, **not** a conditional
+commit. Native comparison results are pending; keep existing-file
+replacement and patch out of tool dispatch until a design can both
+preserve supported metadata and reject stale targets at commit without
+opening an unguarded replacement window.
 
 - [ ] Bring up bounded read/list/search, project-image access, and scoped
       Skills. Test spaces, Unicode, long paths, drive boundaries, case aliases,
