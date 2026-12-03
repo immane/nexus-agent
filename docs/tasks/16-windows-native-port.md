@@ -1557,6 +1557,29 @@ Production protection inventory, private staging, supported network
 mapping, and real runtime approval/launch acceptance remain required
 before enabling Windows Beta `host_exec`.
 
+**Internal host_exec native result (2026-12-04).** At `83e9117`, the fixture
+passed 4 of 4 cases in 13.72s with exit `0`:
+
+```text
+Windows host_exec fixture: locked request launched once;
+protected read denied; output bounded
+
+Windows host_exec fixture: mismatched call, missing scope,
+expiry and early cancel refused
+
+Windows host_exec fixture: live token cancelled launch
+and released the fixture lock
+
+Windows host_exec fixture: live deadline stopped launch
+and released the fixture lock
+```
+
+The accepted launch used the complete expected synthetic call and scope;
+refusals occurred before staging. Live cancellation and deadline cases
+released the fixture lock. No cleanup warning or fixture directory remained.
+This remains a test-only ToolPort fixture, not real runtime approval, default
+registration, production staging, or Beta `host_exec` acceptance.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
