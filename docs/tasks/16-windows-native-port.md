@@ -1053,7 +1053,7 @@ No `8.3 control` line was emitted. The short-name case failed at the reopen
 step before reaching either `8.3 control: PASS` or `8.3 control: BLOCKED`.
 No fixture directories were left behind.
 
-**Listing follow-up (pending native results).** The listing handle now
+**Listing follow-up result (2026-12-03).** The listing handle now
 requests `FILE_LIST_DIRECTORY` when opened from a retained parent
 directory handle, rather than asking `ReOpenFile` to change the access of
 a traverse-only handle. For a root scan, the new handle must match the
@@ -1069,6 +1069,21 @@ The long-path test logs name resolution before it lists; the 8.3 test
 reports alias resolution separately from directory listing and still
 checks the long name listing when a short alias is absent. Keep both
 8.3 lines and any root/child open or enumeration errors.
+
+A non-elevated Windows 11 25H2 build `26200.9711` host at commit `9e91e7f`
+ran the command: 5 parser tests and 19 NTFS tests, all 24 passed; 11
+`replace::` cases were skipped. No root or nested directory open errors and
+no enumeration errors occurred. The long-path actual-name check passed, and
+the short-name case reported:
+
+```text
+8.3 control: PASS (alias resolved to the long name)
+8.3 listing: PASS (returned the long name only)
+```
+
+The root and nested host listing positive controls passed, and all six
+previously failing listing cases now pass. No fixture directories were left
+behind.
 
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
 `26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:
