@@ -13,10 +13,13 @@ use super::NetworkPolicy;
 use super::admission::{MAX_PROBE_BYTES, validate_probe};
 
 #[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
 mod smoke;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
 
 /// Run only the pinned executor's detection-only `--probe --config` mode.
@@ -34,7 +37,7 @@ pub fn probe_config(executor: &Path, config: &Path, network: NetworkPolicy) -> i
 enum Mode {
     Probe,
     #[cfg(test)]
-    LaunchSmoke,
+    FixtureLaunch,
 }
 
 fn executor_command(executor: &Path, config: &Path, mode: Mode) -> io::Result<Command> {
@@ -80,41 +83,90 @@ fn executor_command(executor: &Path, config: &Path, mode: Mode) -> io::Result<Co
 struct Output {
     status: ExitStatus,
     stdout: Vec<u8>,
+    completion: Completion,
     // Capture both streams through EOF; production probe diagnostics stay private.
     #[cfg(test)]
     stderr: Vec<u8>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Completion {
+    Exited,
+    Cancelled,
+    HostDeadline,
+}
+
 fn run_capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
+    let output = run_controlled(command, timeout, |_, _| Ok(false))?;
+    if output.completion != Completion::Exited {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "MXC executor exceeded its deadline",
+        ));
+    }
+    Ok(output)
+}
+
+fn run_controlled(
+    command: &mut Command,
+    timeout: Duration,
+    cancel_requested: impl FnMut(&[u8], &[u8]) -> io::Result<bool>,
+) -> io::Result<Output> {
     let mut child = command.spawn()?;
-    let result = capture(&mut child, timeout);
+    let result = capture(&mut child, timeout, cancel_requested);
     if result.is_err() {
         stop_executor(&mut child)?;
     }
     result
 }
 
-fn capture(child: &mut Child, timeout: Duration) -> io::Result<Output> {
+fn capture(
+    child: &mut Child,
+    timeout: Duration,
+    mut cancel_requested: impl FnMut(&[u8], &[u8]) -> io::Result<bool>,
+) -> io::Result<Output> {
     let stdout = child.stdout.take().expect("piped MXC stdout");
     let stderr = child.stderr.take().expect("piped MXC stderr");
     let mut stdout = Capture::new(stdout);
     let mut stderr = Capture::new(stderr);
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
+    let mut completion = Completion::Exited;
     loop {
         stdout.read_available()?;
         stderr.read_available()?;
-        if let Some(status) = child.try_wait()?
+        let status = child.try_wait()?;
+        if let Some(status) = status
             && stdout.eof
             && stderr.eof
         {
             return Ok(Output {
                 status,
                 stdout: stdout.bytes,
+                completion,
                 #[cfg(test)]
                 stderr: stderr.bytes,
             });
         }
-        sleep_until(deadline, "MXC executor exit or pipe EOF not confirmed")?;
+        if Instant::now() >= deadline {
+            if completion != Completion::Exited || status.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "MXC executor exit or pipe EOF not confirmed",
+                ));
+            }
+            child.kill()?;
+            completion = Completion::HostDeadline;
+            deadline = Instant::now() + STOP_DRAIN_TIMEOUT;
+        } else if completion == Completion::Exited
+            && status.is_none()
+            && cancel_requested(&stdout.bytes, &stderr.bytes)?
+        {
+            // Terminate only the executor owned by this call, never a workload PID.
+            child.kill()?;
+            completion = Completion::Cancelled;
+            deadline = Instant::now() + STOP_DRAIN_TIMEOUT;
+        }
+        thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
     }
 }
 

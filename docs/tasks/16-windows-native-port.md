@@ -1460,6 +1460,47 @@ This launch branch is test-only and executes one fixed offline workload.
 It does not expose `host_exec`, rerun the network matrix, or establish
 production path grants, active cancellation, or descendant cleanup.
 
+**Same-request native result at `b77a4cf`.** The standalone
+`-LaunchSmoke` run passed (`1` passed, `0` failed; exit `0`). The locked
+request was reused across probe and launch. Both streams reached EOF;
+the tracked file was edited in place and the protected read was denied.
+The original security descriptors were unchanged. There were no cleanup
+warnings or remaining fixture directories. The network matrix was not
+rerun. This establishes fixed-workload launch, not `host_exec` acceptance.
+
+#### Beta MXC launcher: one-run lifecycle follow-up
+
+Run the four new fixed offline cases together from a non-elevated
+Windows PowerShell with the same verified executor:
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -LaunchLifecycle
+```
+
+| Case | Required ending |
+| --- | --- |
+| `foreground` | The host allows normal foreground exit after observing the live child. The executor exits zero and removes the descendant. |
+| `cancel` | The Rust host explicitly terminates its executor after readiness; neither timeout may be the reason for termination. |
+| `mxc-timeout` | MXC exits nonzero with the fixture timeout diagnostic before the Rust host deadline. |
+| `host-deadline` | The Rust watchdog terminates its executor before the MXC timeout. |
+
+Each case uses a fresh NTFS fixture and keeps the same request locked
+from probe through launch. Before allowing a stop, the host must see
+readiness on both streams, observe both workload processes alive and
+verify both exclusive locks are held. It retains synchronization-only
+process handles so the post-stop checks do not depend on reused PIDs.
+Pass requires both stream EOFs, both process handles signaled, both
+locks reopenable, and no natural-exit marker. Only the owned executor
+is ever terminated by the host. Cancellation and watchdog requests
+get a bounded five-second exit/EOF window; uncertain cleanup fails.
+
+Keep the four `MXC lifecycle ...` results and any cleanup failure. The
+batch does not rerun the earlier launch smoke or external networking.
+It tests the Rust controller with the pinned release executor, not
+frontend/runtime cancellation, structured stdin, or `host_exec` tool
+registration. The fixture's timeout diagnostic is not a general
+product timeout-classification contract.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for

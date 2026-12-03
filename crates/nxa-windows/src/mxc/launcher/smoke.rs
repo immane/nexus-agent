@@ -82,7 +82,7 @@ fn same_locked_request_launch_smoke() -> io::Result<()> {
         b"original",
         "the probe ran the workload"
     );
-    let mut command = executor_command(&executor, &config, Mode::LaunchSmoke)?;
+    let mut command = executor_command(&executor, &config, Mode::FixtureLaunch)?;
     let output = run_capture(&mut command, Duration::from_secs(15))?;
     assert!(
         output.status.success(),
@@ -108,7 +108,7 @@ fn same_locked_request_launch_smoke() -> io::Result<()> {
     Ok(())
 }
 
-fn stage_request(path: &Path, expected: &[u8]) -> io::Result<File> {
+pub(super) fn stage_request(path: &Path, expected: &[u8]) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -140,12 +140,12 @@ fn stage_request(path: &Path, expected: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
-fn contains_line(stream: &[u8], marker: &[u8]) -> bool {
+pub(super) fn contains_line(stream: &[u8], marker: &[u8]) -> bool {
     stream
         .split(|&byte| byte == b'\n')
         .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == marker)
 }
 
-fn fixture_var(key: &str) -> String {
+pub(super) fn fixture_var(key: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| panic!("missing fixture input: {key}"))
 }

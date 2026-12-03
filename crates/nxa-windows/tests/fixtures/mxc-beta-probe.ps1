@@ -1,17 +1,19 @@
-# Native probe-only validation, or the separate fixed Rust launch smoke.
+# Native probe, fixed launch smoke, or fixed Rust lifecycle batch.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$MxcExecutor,
-    [switch]$LaunchSmoke
+    [switch]$LaunchSmoke,
+    [switch]$LaunchLifecycle
 )
 
 $ErrorActionPreference = 'Stop'
+if ($LaunchSmoke -and $LaunchLifecycle) { throw 'Select one launch fixture group.' }
 . (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
 $executor = Get-Item -LiteralPath $MxcExecutor
 if ($executor -isnot [IO.FileInfo]) { throw 'Expected a verified MXC executor file.' }
 # Keep the same file protected against write and delete while the hash is
-# verified and the probe-only fixture runs. Use a trusted installation path.
+# verified and the selected fixture runs. Use a trusted installation path.
 $held = [IO.File]::Open($executor.FullName, 'Open', 'Read', 'Read')
 try {
     $testHost = Get-MxcTestHost $executor.FullName
@@ -53,6 +55,10 @@ try {
                 }
                 Write-Host 'Launch smoke: original security descriptors unchanged.'
             }
+        } elseif ($LaunchLifecycle) {
+            Write-Host 'Launch lifecycle: the verified MXC executor may emit required host lifecycle diagnostics.'
+            & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::launcher::lifecycle:: -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'The native MXC launch lifecycle batch failed.' }
         } else {
             & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib mxc::
             if ($LASTEXITCODE -ne 0) { throw 'The native MXC argument or request tests failed.' }
