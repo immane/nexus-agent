@@ -1002,6 +1002,41 @@ settled hard-link tests. No driver, optional Windows feature, firewall
 exception, project ACL change, or new WSL dependency is approved by this
 review.
 
+#### Beta raw-stdio and foreground-exit differential
+
+This fixed-fixture follow-up tests the unresolved stdin issue and normal
+foreground exit with a live descendant. It does not rerun the settled
+hard-link or sandbox timeout cases and does not register `host_exec`.
+The test uses the hash-checked MXC v1.1.0 release executable, not a direct
+SDK integration. All workloads are fixture scripts in a disposable NTFS
+directory; the host control is a separate test, never an execution fallback.
+
+Run once in a non-elevated PowerShell on the supported Windows host. Use
+an already available verified `wxc-exec.exe`; the script uses the existing
+MSVC Rust toolchain to compile its temporary host-only pipe runner.
+
+```powershell
+$suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-stdio.ps1'
+& $suite -MxcExecutor 'C:\path\to\verified\wxc-exec.exe' -Run
+```
+
+| Row | Required result |
+| --- | --- |
+| `HostRaw` | Fixed direct Windows PowerShell control reads exactly `110` then EOF (`-1`); both 64 KiB payloads arrive intact on their separate streams and reach EOF. |
+| `MxcRaw` | The same I/O passes through MXC after the request probe confirms `base-container` without ACL augmentation. |
+| `MxcForegroundExit` | The same I/O passes, and a child confirmed live and holding an exclusive file lock is gone after normal foreground exit, with the lock released and no late marker. |
+
+The runner writes `b"n"` directly through the pipe (no text encoding or
+preamble), bounds captured output, drains both streams concurrently, and
+prints only lengths, the fixture byte/EOF observation and exit state. If
+`HostRaw` and `MxcRaw` pass, the old `239, 187` observation is consistent
+with the removed PowerShell text transport. If `HostRaw` passes and
+`MxcRaw` fails, isolate the verified executor/SDK forwarding next; the
+result does not on its own locate the fault inside the SDK. If the host
+control fails, the differential is inconclusive. Keep all three rows
+and any cleanup warning. This batch does not establish the wider Beta
+path-policy, network or cancellation acceptance gates.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
