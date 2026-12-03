@@ -1,0 +1,131 @@
+//! Windows application-data placement, independent of frontend composition.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+
+use crate::ntfs::{BoundRoot, PrivateDirectory};
+use crate::path::MAX_PATH_UNITS;
+
+const APP_ROOT: &str = "nxa";
+
+/// Private per-user state outside the selected project's directory tree.
+pub struct AppData {
+    root: PrivateDirectory,
+}
+
+/// Fixed host-owned areas. No project or model string chooses their names.
+#[derive(Clone, Copy)]
+pub enum AppDataArea {
+    Config,
+    Sessions,
+    Logs,
+    WebView,
+}
+
+impl AppDataArea {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Sessions => "sessions",
+            Self::Logs => "logs",
+            Self::WebView => "webview",
+        }
+    }
+}
+
+impl AppData {
+    /// Bind or create `nxa` under the current user's Local AppData known
+    /// folder. No fallback to the workspace or a temporary directory.
+    ///
+    /// Call again when selecting another project. A project must not contain
+    /// the app-data root or be located inside it.
+    pub fn open_for_project(project: &Path) -> io::Result<Self> {
+        Self::open_at(&known_local_app_data()?, project)
+    }
+
+    fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
+        let project = BoundRoot::open(project)?;
+        let base = BoundRoot::open(local_app_data)?;
+        if base.has_ancestor(project.identity())? {
+            return Err(project_overlap());
+        }
+        // The project holds its entire ancestor chain open without delete
+        // sharing. If nxa is an ancestor, it already exists and cannot be
+        // swapped out between inspection and private binding.
+        if let Some((id, _)) = base.inspect_entry(Path::new(APP_ROOT))?
+            && project.has_ancestor(id)?
+        {
+            return Err(project_overlap());
+        }
+        let root = PrivateDirectory::open_under(&base, OsStr::new(APP_ROOT))?;
+        if project.has_ancestor(root.identity()?)? {
+            return Err(project_overlap());
+        }
+        Ok(Self { root })
+    }
+
+    /// Open a single area lazily through the already bound private root.
+    /// Each area has its own writer guard. This does not configure a logger
+    /// or a WebView engine, or authorize those libraries to write directly.
+    pub fn open_area(&self, area: AppDataArea) -> io::Result<PrivateDirectory> {
+        self.root.open_child(OsStr::new(area.name()))
+    }
+}
+
+fn project_overlap() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Windows application data and project directories overlap",
+    )
+}
+
+struct KnownFolderPath(*mut u16);
+
+impl Drop for KnownFolderPath {
+    fn drop(&mut self) {
+        // SAFETY: the Shell API documents CoTaskMemFree for its result
+        // including failure; CoTaskMemFree accepts null.
+        unsafe { CoTaskMemFree(self.0.cast()) };
+    }
+}
+
+fn known_local_app_data() -> io::Result<PathBuf> {
+    let mut result = KnownFolderPath(null_mut());
+    // SAFETY: the GUID and output slot are valid. Flags zero request
+    // verification without creation, and a null token means current user.
+    let status =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut result.0) };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "Windows Local AppData lookup failed (HRESULT 0x{:08x})",
+            status as u32,
+        )));
+    }
+    if !result.0.is_null() {
+        for length in 0..=MAX_PATH_UNITS {
+            // SAFETY: success returns a terminated UTF-16 allocation; never
+            // read past its first NUL or our local path size limit.
+            if unsafe { *result.0.add(length) } == 0 {
+                if length > 0 {
+                    // SAFETY: the scan just established this initialized range.
+                    let units = unsafe { std::slice::from_raw_parts(result.0, length) };
+                    return Ok(OsString::from_wide(units).into());
+                }
+                break;
+            }
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Windows Local AppData path is invalid",
+    ))
+}
+
+#[cfg(test)]
+mod tests;

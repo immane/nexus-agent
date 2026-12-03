@@ -102,6 +102,17 @@ impl BoundRoot {
         self.identity
     }
 
+    /// Match a directory by object identity against this root and its
+    /// retained ancestors, rather than by path spelling.
+    pub(crate) fn has_ancestor(&self, identity: FileIdentity) -> io::Result<bool> {
+        for directory in self.directories.iter().rev() {
+            if file_identity(directory)? == identity {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The bound root's normalized volume-GUID path, from its handle.
     pub fn actual_path(&self) -> io::Result<PathBuf> {
         names::root_path(self.parent(&[]))

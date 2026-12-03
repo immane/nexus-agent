@@ -1351,6 +1351,27 @@ errors or fixture directories remained. This is lock recovery only, not
 evidence of journal or snapshot durability. Existing-file updates, actual
 config/session integration, and restore/replay validation remain open.
 
+**Windows application-data placement (pending native results).**
+`nxa-windows::app_data::AppData` resolves the current user's
+`FOLDERID_LocalAppData` through the Windows Shell. It does not trust an
+environment override, create the OS folder, or fall back to a project or
+temporary location. Under that existing fixed NTFS folder it binds the
+app-owned `nxa` directory and lazily opens private `config`, `sessions`,
+`logs`, or `webview` children by handle, each with its own writer guard.
+Project overlap in either direction is rejected using bound directory
+identities and ancestry, including mixed-case paths. Reparse targets
+and uninspectable or non-private app directories are refused.
+
+These locations are callable from the host boundary only, not yet used
+by config, session, logging, or WebView code. Third-party writes (such as
+WebView-created files) have not been validated for private ACLs. Future
+frontends must check placement for each selected project before use.
+
+Run the non-elevated native batch above once: expect 38 tests (17 library,
+21 NTFS). The only real-profile check resolves and binds the current user's
+Local AppData without provisioning `nxa`. All directory creation, lock
+use, and junction fixtures are confined to disposable synthetic trees.
+
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
       ACLs on creation and replacement, and avoid unsafe reparse targets.

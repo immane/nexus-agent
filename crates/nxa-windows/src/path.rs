@@ -1,6 +1,6 @@
 use std::io;
 
-const MAX_PATH_UNITS: usize = 32_767;
+pub(crate) const MAX_PATH_UNITS: usize = 32_767;
 pub(crate) const MAX_COMPONENT_UNITS: usize = 255;
 // Each component consumes a directory or file handle for the whole operation.
 const MAX_COMPONENTS: usize = 256;

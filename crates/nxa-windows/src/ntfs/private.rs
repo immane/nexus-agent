@@ -8,6 +8,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
 
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
@@ -32,7 +33,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use super::create::Stage;
 use super::{
-    BoundRoot, check_opened_type, file_stamp, open_at, open_at_with_security, split_child,
+    BoundRoot, FileIdentity, check_opened_type, file_identity, file_stamp, open_at,
+    open_at_with_security, split_child,
 };
 
 // The canonical 8.3 spelling needs no automatic short-name alias.
@@ -45,52 +47,42 @@ const WRITER_LOCK: &str = "NXA.LCK";
 /// supplies a trusted local application-data parent outside project scope.
 pub struct PrivateDirectory {
     directory: File,
-    _parent: BoundRoot,
+    ancestors: Vec<File>,
+    base: Arc<[File]>,
 }
 
 impl PrivateDirectory {
     /// Bind one private child under an existing fixed NTFS parent. Refuse
     /// unsafe existing directories instead of repairing their ACLs.
     pub fn open_or_create(parent: &Path, name: &OsStr) -> io::Result<Self> {
-        let name = component(name)?;
-        let parent = BoundRoot::open(parent)?;
-        let base = parent.parent(&[]);
-        let security = SecurityDescriptor::current_user()?;
-        let open = || {
-            open_at(
-                base,
-                &name,
-                FILE_TRAVERSE | READ_CONTROL,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                FILE_OPEN,
-                FILE_DIRECTORY_FILE,
-            )
-        };
-        let directory = match open() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                match open_at_with_security(
-                    base,
-                    &name,
-                    FILE_TRAVERSE | READ_CONTROL,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    FILE_CREATE,
-                    FILE_DIRECTORY_FILE,
-                    Some(&security),
-                ) {
-                    // Another creator may have won. Only accept their object
-                    // after the same descriptor and reparse checks.
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open()?,
-                    result => result?,
-                }
-            }
-            result => result?,
-        };
-        let directory = check_opened_type(directory, true)?;
-        verify_descriptor(&directory, &security)?;
+        Self::open_under(&BoundRoot::open(parent)?, name)
+    }
+
+    pub(crate) fn open_under(parent: &BoundRoot, name: &OsStr) -> io::Result<Self> {
         Ok(Self {
-            directory,
-            _parent: parent,
+            directory: open_private_directory(parent.parent(&[]), name)?,
+            ancestors: Vec::new(),
+            base: Arc::clone(&parent.directories),
         })
+    }
+
+    pub(crate) fn open_child(&self, name: &OsStr) -> io::Result<Self> {
+        verify_descriptor(&self.directory, &SecurityDescriptor::current_user()?)?;
+        let mut ancestors = self
+            .ancestors
+            .iter()
+            .map(File::try_clone)
+            .collect::<io::Result<Vec<_>>>()?;
+        ancestors.push(self.directory.try_clone()?);
+        Ok(Self {
+            directory: open_private_directory(&self.directory, name)?,
+            ancestors,
+            base: Arc::clone(&self.base),
+        })
+    }
+
+    pub(crate) fn identity(&self) -> io::Result<FileIdentity> {
+        file_identity(&self.directory)
     }
 
     /// Read a bounded private regular file. Only a missing leaf yields `None`.
@@ -165,6 +157,43 @@ impl PrivateDirectory {
             _lock: lock,
         })
     }
+}
+
+fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
+    let name = component(name)?;
+    let security = SecurityDescriptor::current_user()?;
+    let open = || {
+        open_at(
+            base,
+            &name,
+            FILE_TRAVERSE | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+        )
+    };
+    let directory = match open() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match open_at_with_security(
+                base,
+                &name,
+                FILE_TRAVERSE | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_CREATE,
+                FILE_DIRECTORY_FILE,
+                Some(&security),
+            ) {
+                // Another creator may have won. Only accept their object
+                // after the same descriptor and reparse checks.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open()?,
+                result => result?,
+            }
+        }
+        result => result?,
+    };
+    let directory = check_opened_type(directory, true)?;
+    verify_descriptor(&directory, &security)?;
+    Ok(directory)
 }
 
 /// Exclusive writer for cooperating users of a private directory. It is not
