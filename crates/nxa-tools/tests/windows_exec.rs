@@ -13,7 +13,7 @@ use nxa_tools::windows_exec::{FixturePaths, fixture_host_exec};
 use nxa_windows::mxc::InternalStaging;
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
-const HELD: &str = concat!(
+pub(super) const HELD: &str = concat!(
     "$ErrorActionPreference = 'Stop';",
     "$d=[IO.Directory]::GetCurrentDirectory();",
     "$lock=[IO.File]::Open((Join-Path $d 'active.lock'),'CreateNew','Write','None');",
@@ -226,23 +226,23 @@ fn live_deadline_stops_the_workload() -> io::Result<()> {
     Ok(())
 }
 
-fn reopen_lock(checkout: &Path) -> io::Result<fs::File> {
+pub(super) fn reopen_lock(checkout: &Path) -> io::Result<fs::File> {
     OpenOptions::new()
         .write(true)
         .share_mode(0)
         .open(checkout.join("active.lock"))
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     executor: PathBuf,
     app_data: PathBuf,
-    checkout: PathBuf,
+    pub(super) checkout: PathBuf,
     profile: PathBuf,
     program: String,
 }
 
 impl Fixture {
-    fn new(name: &str) -> io::Result<Self> {
+    pub(super) fn new(name: &str) -> io::Result<Self> {
         let root = PathBuf::from(input("NXA_MXC_PROBE_ROOT")).join(name);
         fs::create_dir(&root)?;
         let checkout = root.join("checkout");
@@ -270,7 +270,7 @@ impl Fixture {
         })
     }
 
-    fn call(&self, script: &str) -> ToolCall {
+    pub(super) fn call(&self, script: &str) -> ToolCall {
         let args = serde_json::json!({"argv": [
             self.program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script
         ]});
@@ -284,24 +284,23 @@ impl Fixture {
     }
 
     fn port(&self, call: &ToolCall) -> ToolRegistration {
-        fixture_host_exec(
-            FixturePaths {
-                executor: self.executor.clone(),
-                staging: InternalStaging::open_fixture(&self.checkout, &self.app_data).unwrap(),
-                checkout: text(&self.checkout),
-                profile: self.profile.clone(),
-                system_root: input("NXA_MXC_PROBE_WINDOWS"),
-                local_app_data: input("NXA_MXC_PROBE_LOCALAPPDATA"),
-                program: self.program.clone(),
-                program_directory: input("NXA_MXC_PROBE_POWERSHELL_DIR"),
-            },
-            call.clone(),
-            scope(),
-        )
-        .unwrap()
+        fixture_host_exec(self.paths().unwrap(), call.clone(), scope()).unwrap()
     }
 
-    fn assert_no_requests(&self) -> io::Result<()> {
+    pub(super) fn paths(&self) -> io::Result<FixturePaths> {
+        Ok(FixturePaths {
+            executor: self.executor.clone(),
+            staging: InternalStaging::open_fixture(&self.checkout, &self.app_data)?,
+            checkout: text(&self.checkout),
+            profile: self.profile.clone(),
+            system_root: input("NXA_MXC_PROBE_WINDOWS"),
+            local_app_data: input("NXA_MXC_PROBE_LOCALAPPDATA"),
+            program: self.program.clone(),
+            program_directory: input("NXA_MXC_PROBE_POWERSHELL_DIR"),
+        })
+    }
+
+    pub(super) fn assert_no_requests(&self) -> io::Result<()> {
         assert!(
             fs::read_dir(self.app_data.join(r"nxa\mxc"))?
                 .next()

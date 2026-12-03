@@ -1663,6 +1663,44 @@ cannot open project/profile environment files and synthetic profile
 credentials for read or write, while its allowed project write
 succeeds and the host sees unchanged sentinel bytes.
 
+**Protection inventory native result at `69881d6`.** The `-Protection`
+batch passed all four cases (three inventory tests and one MXC launch
+case), with exit `0`. The inventory refused a reparse ancestor without
+following it, rejected stale roots and grants below a protected
+directory, and used actual spelling and held identity to reject a
+changed match before launch. The workload could not open the known
+project/profile protected paths for read or write, or list the staging
+area. Its allowed project write succeeded, output stayed bounded, and
+no private request remained. This validates the Beta known-path
+inventory, not runtime approval or stable hard-link isolation.
+
+#### Runtime approval through the Windows MXC ToolPort
+
+The internal, offline acceptance run registers the Windows ToolPort with
+the unchanged Runtime and uses a scripted provider. The host still fixes
+the synthetic argument bytes and expected strict-policy scope. Runtime
+issues the real approval notice, binds the assigned run and call, and
+supplies the scope, deadline, and cancellation token to the port. No
+frontend registers the fixture.
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -RuntimeApproval
+```
+
+The four cases cover explicit denial without dispatch, revocation of a
+pending approval via host registration availability, one approved launch
+after rejecting a mismatched call and a duplicate approval, and
+cancellation after the approved workload holds a lock. The cancellation
+case waits for the MXC worker's result rather than treating Runtime's
+terminal event as evidence of cleanup. It requires the lock to be
+released, the late marker to be absent, and no request to remain.
+Registration revocation is simulated at the host boundary; stopping an
+already running command uses Runtime cancellation, not revocation.
+
+This batch does not repeat protection, private staging, or network
+matrices. It does not enable Windows Beta `host_exec`; production tool
+composition and supported network mapping are still separate gates.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for

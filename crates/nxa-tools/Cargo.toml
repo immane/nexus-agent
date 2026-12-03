@@ -33,3 +33,7 @@ nxa-windows = { path = "../nxa-windows" }
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
 # Detect an optional 8.3 alias in a disposable fixture without changing settings.
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+# Drive the internal MXC fixture through actual runtime approval, offline.
+nxa-fakes = { path = "../nxa-fakes" }
+nxa-runtime = { path = "../nxa-runtime" }
+tokio = { version = "1", features = ["rt", "time", "sync"] }

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nxa_core::{
     AgentError, ApprovedScope, EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION,
-    RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration,
-    ToolSpec,
+    NormalizedArgs, RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort,
+    ToolRegistration, ToolSpec,
 };
 use nxa_permissions::{HOME_CREDENTIAL_PATHS, ROOT_ENV_PATHS};
 use nxa_windows::mxc::{
@@ -37,6 +37,31 @@ pub struct FixturePaths {
 pub fn fixture_host_exec(
     paths: FixturePaths,
     expected_call: ToolCall,
+    expected_scope: ApprovedScope,
+) -> Result<ToolRegistration, AgentError> {
+    fixture_registration(paths, FixtureCall::Exact(expected_call), expected_scope)
+}
+
+/// Native acceptance only. The host fixes the argument bytes and expected
+/// policy scope, but Runtime assigns and checks the run/turn/call identities.
+/// Neither the fixture witness nor registration grants execution authority.
+#[doc(hidden)]
+pub fn fixture_runtime_host_exec(
+    paths: FixturePaths,
+    expected_args: NormalizedArgs,
+    expected_scope: ApprovedScope,
+) -> Result<ToolRegistration, AgentError> {
+    fixture_registration(paths, FixtureCall::Runtime(expected_args), expected_scope)
+}
+
+enum FixtureCall {
+    Exact(ToolCall),
+    Runtime(NormalizedArgs),
+}
+
+fn fixture_registration(
+    paths: FixturePaths,
+    expected_call: FixtureCall,
     expected_scope: ApprovedScope,
 ) -> Result<ToolRegistration, AgentError> {
     let id = ToolId::new("host_exec", M0_REVISION).expect("static tool identity");
@@ -73,7 +98,7 @@ pub fn fixture_host_exec(
 struct FixtureExec {
     paths: FixturePaths,
     protection: InternalProtection,
-    expected_call: ToolCall,
+    expected_call: FixtureCall,
     expected_scope: ApprovedScope,
     used: AtomicBool,
     spec: ToolSpec,
@@ -98,9 +123,13 @@ impl FixtureExec {
             CancelledBeforeLaunch, CleanupUnconfirmed, DeadlineBeforeLaunch, Refused, Unconfirmed,
         };
 
+        let matches_call = match &self.expected_call {
+            FixtureCall::Exact(expected) => call == expected,
+            FixtureCall::Runtime(expected) => call.args() == expected,
+        };
         if context.scope().as_str().is_empty()
             || context.scope() != &self.expected_scope
-            || call != &self.expected_call
+            || !matches_call
             || call.tool() != self.spec.id()
         {
             return not_started(Denied, "call does not match the internal fixture grant");
