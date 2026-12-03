@@ -1351,7 +1351,7 @@ errors or fixture directories remained. This is lock recovery only, not
 evidence of journal or snapshot durability. Existing-file updates, actual
 config/session integration, and restore/replay validation remain open.
 
-**Windows application-data placement (pending native results).**
+**Windows application-data placement.**
 `nxa-windows::app_data::AppData` resolves the current user's
 `FOLDERID_LocalAppData` through the Windows Shell. It does not trust an
 environment override, create the OS folder, or fall back to a project or
@@ -1367,10 +1367,23 @@ by config, session, logging, or WebView code. Third-party writes (such as
 WebView-created files) have not been validated for private ACLs. Future
 frontends must check placement for each selected project before use.
 
-Run the non-elevated native batch above once: expect 38 tests (17 library,
-21 NTFS). The only real-profile check resolves and binds the current user's
-Local AppData without provisioning `nxa`. All directory creation, lock
-use, and junction fixtures are confined to disposable synthetic trees.
+Run the non-elevated native batch above once: the batch contains 38 tests
+(17 library, 21 NTFS). The only real-profile check resolves and binds the
+current user's Local AppData without provisioning `nxa`. All directory
+creation, lock use, and junction fixtures are confined to disposable
+synthetic trees.
+
+**Application-data native result (2026-12-03).** At `91d82c2`, all 38 tests
+passed: 17 library and 21 NTFS, with 11 `replace::` cases skipped. The
+real-profile check reported:
+
+```text
+app data: current-user Local AppData bound without provisioning
+```
+
+Lazy app-area binding, overlap refusal in both directions, and redirected
+root/area refusal also passed. No cleanup errors or fixture directories
+remained.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
