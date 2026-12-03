@@ -1310,6 +1310,30 @@ REVIEW; the receiver log still needs to be checked against the token above.
 No cleanup warning, fixture directory, or firewall/network-profile change
 remained.
 
+**PublicUdp retest result (2026-12-04).** Several isolated retests reproduced
+different UDP echo losses: one run lost the final `host-after`, another lost
+`before-parent` and `after-child`. A final retest completed every host and
+sandbox trial, including `host-after`:
+
+```text
+PublicUdp receiver log token: nxa-2f16a893fd4b4df4-aa5638f2cac99bbb
+
+PublicUdp / host-before: PASS
+PublicUdp / online-before / sandbox: PASS
+PublicUdp / offline / sandbox: PASS
+PublicUdp / online-after / sandbox: PASS
+PublicUdp / host-after: PASS
+
+Case      Status Detail
+PublicUdp REVIEW Check the receiver log for the printed token.
+```
+
+The result is `REVIEW`, not Pass, because the receiver log has not been
+inspected. That log must contain `host-before`, `before-parent`,
+`before-child`, `after-parent`, `after-child`, and `host-after`, and must not
+contain `offline-parent` or `offline-child`. Exit code was `2`; no cleanup
+warning, fixture directory, or network-profile change remained.
+
 **DNS follow-up result (2026-12-04).** After the wildcard A record was
 corrected and the operator disabled the host's Clash/Mihomo TUN fake-IP
 resolver, the DNS-only case passed:
@@ -1331,7 +1355,7 @@ and the `198.18.0.1` TUN address was gone. Exit code was `0`, with no cleanup
 warning or fixture directory. The test changed no network configuration.
 Together with the external follow-up above, the earlier one-run matrix's
 external rows are now: `LanTcp` Pass, `PublicTcp6` Pass, `Dns` Pass,
-`PublicUdp` Fail.
+`PublicUdp` Review pending receiver-log inspection (earlier FAIL recorded).
 
 ### B. Implement NTFS tools and shared path identity
 
