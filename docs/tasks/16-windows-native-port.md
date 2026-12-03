@@ -1149,7 +1149,7 @@ fixture directory remaining. This tests forced termination of the pinned
 release executable, not cooperative cancellation or the eventual SDK/API
 wrapper.
 
-#### Beta native MSBuild smoke test (pending native results)
+#### Beta native MSBuild smoke test
 
 From a non-elevated Windows PowerShell, run only the new row using the
 same verified MXC v1.1.0 x64 release executor:
@@ -1176,6 +1176,20 @@ to an unsandboxed build for this check. Keep the final `MxcMsBuild` row,
 the `MSBuild:` verification line (or failure reason), and any cleanup
 warning. This is evidence for one installed compiler workload, not
 arbitrary SDKs, network enforcement, or Beta `host_exec` acceptance.
+
+**Beta MSBuild result (2026-12-03).** The `MxcMsBuild` row passed on the
+Windows 26H2 build `26300.9974` host with MXC v1.1.0 x64. The build
+succeeded with zero warnings and errors and used the installed
+`Framework64\v4.0.30319\Csc.exe`. The verification line was:
+
+```text
+MSBuild: managed artifact verified in place; input bytes and security descriptors unchanged.
+```
+
+`Probe.dll` was found as a regular managed assembly in the same checkout.
+No cleanup warning or fixture directory remained. This remains evidence for
+one installed compiler workload, not arbitrary SDKs, network enforcement, or
+Beta `host_exec` acceptance.
 
 ### B. Implement NTFS tools and shared path identity
 
