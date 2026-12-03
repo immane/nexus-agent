@@ -1021,7 +1021,7 @@ cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test 
 | Group | Cases covered in this batch |
 | --- | --- |
 | Parser checks (5) | Three path syntax cases and two directory page decoding cases, including malformed extents. |
-| Listing (4) | Root/subdirectory, empty directory, exact limit vs. truncation, independent cursors, multiple native pages, and filtered entries still consuming the budget. |
+| Listing (5) | Independent root and nested-directory cases, empty directory, exact limit vs. truncation, independent cursors, multiple native pages, and filtered entries still consuming the budget. |
 | Actual names (5) | Case and Unicode, different hard-link names with one file ID, an old handle after a cross-parent move, a path exceeding the initial name buffer, and an observed 8.3 alias. |
 | Existing NTFS regression (9) | Handle-bound reading, junction and hard-link checks, no-clobber creation, a late collision, and admission-denial cleanup. |
 
@@ -1052,6 +1052,23 @@ reopen bound NTFS directory for listing: Access is denied. (os error 5)
 No `8.3 control` line was emitted. The short-name case failed at the reopen
 step before reaching either `8.3 control: PASS` or `8.3 control: BLOCKED`.
 No fixture directories were left behind.
+
+**Listing follow-up (pending native results).** The listing handle now
+requests `FILE_LIST_DIRECTORY` when opened from a retained parent
+directory handle, rather than asking `ReOpenFile` to change the access of
+a traverse-only handle. For a root scan, the new handle must match the
+original root file ID. Ancestors still require traverse access only;
+the scan handle is new, so each scan gets a fresh cursor. An open error
+identifies the root or nested path, separately from enumeration errors.
+The previous error's exact cause was not established; there is no
+new ACL requirement on ancestor directories and no fallback.
+
+The command above now runs 24 tests (5 parser, 19 NTFS). Root and nested
+listing have separate tests and ordinary host listing positive controls.
+The long-path test logs name resolution before it lists; the 8.3 test
+reports alias resolution separately from directory listing and still
+checks the long name listing when a short alias is absent. Keep both
+8.3 lines and any root/child open or enumeration errors.
 
 **Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
 `26200.9711` host at commit `f10f44d` ran the library and `ntfs` tests:

@@ -9,7 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_NONE,
 };
 
-use super::{file_identity, open_child, split_child};
+use super::{file_identity, open_regular_file, split_child};
 
 const MAX_PATH_BUFFER: usize = 32_768;
 
@@ -25,7 +25,7 @@ pub(super) fn actual_child_path(root: &File, parent: &File, child: &File) -> io:
     if !components.is_empty() {
         return Err(changed_name());
     }
-    let current = match open_child(parent, &leaf, false) {
+    let current = match open_regular_file(parent, &leaf) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed_name()),
         result => result?,
     };

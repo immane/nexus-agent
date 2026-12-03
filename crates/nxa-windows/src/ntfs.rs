@@ -33,11 +33,11 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_OPENED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_STANDARD_INFO, FILE_TRAVERSE, FileBasicInfo, FileIdInfo, FileStandardInfo, GetDriveTypeW,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    SYNCHRONIZE, VOLUME_NAME_GUID,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
+    FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileBasicInfo, FileIdInfo,
+    FileStandardInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, SYNCHRONIZE, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
@@ -56,6 +56,7 @@ pub struct FileIdentity(u64, [u8; 16]);
 /// bindings rather than pinning unrelated directories for an entire session.
 pub struct BoundRoot {
     directories: Arc<[File]>,
+    root_name: Box<[u16]>,
     identity: FileIdentity,
 }
 
@@ -65,12 +66,12 @@ impl BoundRoot {
     pub fn open(path: &Path) -> io::Result<Self> {
         let wide: Vec<_> = path.as_os_str().encode_wide().collect();
         let (drive, components) = crate::path::absolute(&wide)?;
-        if components.is_empty() {
-            return Err(io::Error::new(
+        let (&root_name, _) = components.split_last().ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a project directory below the NTFS volume root is required",
-            ));
-        }
+            )
+        })?;
         let drive_path = format!("{}:\\", char::from(drive));
         let drive_name = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
         // SAFETY: the drive-letter root is a terminated Win32 path.
@@ -88,6 +89,7 @@ impl BoundRoot {
         let identity = file_identity(directories.last().expect("volume handle is retained"))?;
         Ok(Self {
             directories: directories.into(),
+            root_name: root_name.into(),
             identity,
         })
     }
@@ -102,7 +104,7 @@ impl BoundRoot {
         let wide: Vec<_> = path.as_os_str().encode_wide().collect();
         let (name, parents) = split_child(&wide)?;
         let directories = self.open_parents(&parents)?;
-        let file = open_child(self.parent(&directories), name, false)?;
+        let file = open_regular_file(self.parent(&directories), name)?;
         Ok(OpenedFile {
             file,
             _directories: directories,
@@ -113,7 +115,7 @@ impl BoundRoot {
     fn open_parents(&self, parents: &[&[u16]]) -> io::Result<Vec<File>> {
         let mut directories = Vec::with_capacity(parents.len());
         for child in parents {
-            directories.push(open_child(self.parent(&directories), child, true)?);
+            directories.push(open_directory(self.parent(&directories), child, false)?);
         }
         Ok(directories)
     }
@@ -222,26 +224,41 @@ impl FileStamp {
 fn walk_directories(directories: &mut Vec<File>, components: &[&[u16]]) -> io::Result<()> {
     for component in components {
         let parent = directories.last().expect("volume handle is retained");
-        directories.push(open_child(parent, component, true)?);
+        directories.push(open_directory(parent, component, false)?);
     }
     Ok(())
 }
 
-fn open_child(parent: &File, component: &[u16], directory: bool) -> io::Result<File> {
-    let (access, share, options) = if directory {
-        (
-            FILE_TRAVERSE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_DIRECTORY_FILE,
-        )
+fn open_directory(parent: &File, component: &[u16], list: bool) -> io::Result<File> {
+    let access = if list {
+        FILE_LIST_DIRECTORY
     } else {
-        (
-            FILE_READ_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_NON_DIRECTORY_FILE,
-        )
+        FILE_TRAVERSE
     };
-    let file = open_at(parent, component, access, share, FILE_OPEN, options)?;
+    let file = open_at(
+        parent,
+        component,
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+    )?;
+    check_opened_type(file, true)
+}
+
+fn open_regular_file(parent: &File, component: &[u16]) -> io::Result<File> {
+    let file = open_at(
+        parent,
+        component,
+        FILE_READ_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE,
+    )?;
+    check_opened_type(file, false)
+}
+
+fn check_opened_type(file: File, directory: bool) -> io::Result<File> {
     let bits = basic_info(&file)?.FileAttributes;
     if bits & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || (bits & FILE_ATTRIBUTE_DIRECTORY != 0) != directory

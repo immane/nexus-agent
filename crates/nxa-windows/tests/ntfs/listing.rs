@@ -10,12 +10,14 @@ use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use super::{Fixture, make_junction};
 
 #[test]
-fn lists_actual_spelling_and_entry_kind_in_root_and_subdirectory() -> io::Result<()> {
+fn lists_actual_spelling_and_entry_kind_in_bound_root() -> io::Result<()> {
     let fixture = Fixture::create()?;
     fs::create_dir(fixture.0.join("Mixed Folder"))?;
     fs::write(fixture.0.join("文.txt"), b"root")?;
-    fs::write(fixture.0.join(r"Mixed Folder\Entry.TXT"), b"nested")?;
     let root = BoundRoot::open(&fixture.0)?;
+    let host_entries = fs::read_dir(&fixture.0)?.collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(host_entries.len(), 2);
+    eprintln!("root listing: host positive control passed");
 
     let listing = root.list_directory(Path::new(""), 2)?;
     assert!(!listing.truncated);
@@ -32,8 +34,20 @@ fn lists_actual_spelling_and_entry_kind_in_root_and_subdirectory() -> io::Result
             .iter()
             .any(|entry| entry.name == "文.txt" && !entry.is_dir)
     );
+    Ok(())
+}
 
-    let listing = root.list_directory(Path::new("mixed folder"), 1)?;
+#[test]
+fn lists_actual_spelling_in_a_nested_bound_directory() -> io::Result<()> {
+    let fixture = Fixture::create()?;
+    let directory = fixture.0.join(r"Parent\Mixed Folder");
+    fs::create_dir_all(&directory)?;
+    fs::write(directory.join("Entry.TXT"), b"nested")?;
+    let root = BoundRoot::open(&fixture.0)?;
+    let host_entries = fs::read_dir(&directory)?.collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(host_entries.len(), 1);
+    eprintln!("nested listing: host positive control passed");
+    let listing = root.list_directory(Path::new(r"parent\mixed folder"), 1)?;
     assert!(!listing.truncated);
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].name, "Entry.TXT");
@@ -187,10 +201,11 @@ fn long_path_resolves_and_lists_with_a_grown_name_buffer() -> io::Result<()> {
     let root = BoundRoot::open(&fixture.0)?;
     let opened = root.open_file(&file)?;
     assert_eq!(opened.actual_path()?.as_os_str(), file.as_os_str());
-    assert_eq!(
-        root.list_directory(&relative, 1)?.entries[0].name,
-        "Last.TXT"
-    );
+    eprintln!("long path actual name: PASS");
+    let listing = root.list_directory(&relative, 1)?;
+    assert!(!listing.truncated);
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].name, "Last.TXT");
     Ok(())
 }
 
@@ -224,14 +239,16 @@ fn short_name_alias_if_available_resolves_to_the_long_name() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing short leaf"))?;
     if short.eq_ignore_ascii_case(long) {
         eprintln!("8.3 control: BLOCKED (no distinct short name on this volume)");
-        return Ok(());
+    } else {
+        let alias = root.open_file(Path::new(short))?;
+        assert_eq!(alias.stamp()?.identity(), canonical.stamp()?.identity());
+        assert_eq!(alias.actual_path()?.as_os_str(), long);
+        eprintln!("8.3 control: PASS (alias resolved to the long name)");
     }
-    let alias = root.open_file(Path::new(short))?;
-    assert_eq!(alias.stamp()?.identity(), canonical.stamp()?.identity());
-    assert_eq!(alias.actual_path()?.as_os_str(), long);
     let listing = root.list_directory(Path::new(""), 1)?;
     assert!(!listing.truncated);
+    assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].name, long);
-    eprintln!("8.3 control: PASS");
+    eprintln!("8.3 listing: PASS (returned the long name only)");
     Ok(())
 }

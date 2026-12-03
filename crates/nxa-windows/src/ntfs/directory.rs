@@ -3,24 +3,20 @@ use std::fs::File;
 use std::io;
 use std::mem::{offset_of, size_of_val};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_INFORMATION, FileDirectoryInformation, NtQueryDirectoryFile,
 };
-use windows_sys::Win32::Foundation::{
-    INVALID_HANDLE_VALUE, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
-};
+use windows_sys::Win32::Foundation::{STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, ReOpenFile, SYNCHRONIZE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{BoundRoot, basic_info, check_status, file_identity, split_child, unsupported_entry};
+use super::{BoundRoot, check_status, file_identity, open_directory, split_child};
 
 const MAX_SCAN_ENTRIES: usize = 4096;
 const PAGE_WORDS: usize = 2048;
@@ -54,25 +50,30 @@ impl BoundRoot {
             ));
         }
         let wide: Vec<_> = path.as_os_str().encode_wide().collect();
-        let mut chain = Vec::new();
-        if !wide.is_empty() {
-            let (name, mut parents) = split_child(&wide)?;
-            parents.push(name);
+        let chain;
+        let (parent, name, scope) = if wide.is_empty() {
+            let [.., parent, _] = self.directories.as_ref() else {
+                unreachable!("the bound root retains its parent");
+            };
+            (parent, self.root_name.as_ref(), "root")
+        } else {
+            let (name, parents) = split_child(&wide)?;
             chain = self.open_parents(&parents)?;
-        }
-        let bound = self.parent(&chain);
-        let directory = reopen_directory(bound).map_err(|error| {
+            (self.parent(&chain), name, "child")
+        };
+        // Request listing access on a fresh open relative to the retained
+        // parent. Ancestors need traverse only and do not share the cursor.
+        let directory = open_directory(parent, name, true).map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!("reopen bound NTFS directory for listing: {error}"),
+                format!("open bound NTFS {scope} directory for listing: {error}"),
             )
         })?;
-        let attributes = basic_info(&directory)?.FileAttributes;
-        if attributes & FILE_ATTRIBUTE_DIRECTORY == 0
-            || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || file_identity(&directory)? != file_identity(bound)?
-        {
-            return Err(unsupported_entry());
+        if wide.is_empty() && file_identity(&directory)? != self.identity {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "NTFS root name changed before directory listing",
+            ));
         }
         scan(&directory, scan_limit).map_err(|error| {
             io::Error::new(
@@ -81,27 +82,6 @@ impl BoundRoot {
             )
         })
     }
-}
-
-fn reopen_directory(bound: &File) -> io::Result<File> {
-    // SAFETY: the live directory handle identifies the object. Request a
-    // separate synchronous file object, not a duplicate with a shared cursor.
-    let handle = unsafe {
-        ReOpenFile(
-            bound.as_raw_handle(),
-            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    if handle.is_null() {
-        return Err(io::Error::other("directory reopen returned a null handle"));
-    }
-    // SAFETY: successful ReOpenFile transfers a new handle to the caller.
-    Ok(unsafe { File::from_raw_handle(handle) })
 }
 
 fn scan(directory: &File, limit: usize) -> io::Result<DirectoryListing> {
