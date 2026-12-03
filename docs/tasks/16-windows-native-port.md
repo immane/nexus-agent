@@ -1006,10 +1006,18 @@ cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --test 
 
 The same command covers handle-bound reading, junction and hard-link
 checks, new-file publication, late name collisions, and admission denial
-cleanup. Native verification is pending. Directory listing, actual-name
-policy, stale-match replacement, and replacement metadata preservation
-are not implemented. This slice is not wired into tool dispatch and does
-not change the `host_exec` gate.
+cleanup.
+
+**Native result (2026-12-03).** A non-elevated Windows 11 25H2 build
+`26200.9711` host at commit `f10f44d` ran the command: 3 path unit tests and
+9 NTFS integration tests passed, with no failures. The fixtures covered
+Unicode handle-bound reads, live ancestor bindings, junction rejection,
+read-only and aliased replacement refusal, complete staged publication,
+late-name collision refusal, admission-denial cleanup, and preservation of
+existing entries and outside hard links. No fixture directories were left
+behind. Directory listing, actual-name policy, stale-match replacement, and
+replacement metadata preservation are not implemented. This slice is not
+wired into tool dispatch and does not change the `host_exec` gate.
 
 - [ ] Bring up bounded read/list/search, project-image access, and scoped
       Skills. Test spaces, Unicode, long paths, drive boundaries, case aliases,
