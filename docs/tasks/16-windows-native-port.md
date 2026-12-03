@@ -1294,6 +1294,22 @@ wildcard DNS record, public UDP echo listener, or public IPv6 TCP endpoint;
 the DNS row was later cleared by the follow-up below. No cleanup warning,
 fixture directory, or network-profile change remained.
 
+**External network follow-up (2026-12-03).** The four-case selection was
+`LanTcp`, `Dns`, `PublicUdp`, and `PublicTcp6`. `Dns` was omitted because the
+host resolver still returned a fake-IP address, so it was `BLOCKED`. The
+other three ran on Public network profiles:
+
+| Case | Result | Evidence |
+| --- | --- | --- |
+| `LanTcp` | Pass | `192.168.31.6:39091`; host-before/after and all three trials passed. |
+| `PublicUdp` | **Fail** | `216.167.22.84:39090`; host-before and all three sandbox trials passed, but the final host-after recheck did not receive an echo. Token: `nxa-3009e2569a3e4605-95ba8b689c23d17e`. |
+| `PublicTcp6` | Pass | `[240e:3b3:62d0:bf00:32c5:99ff:fe48:c694]:443`; host-before/after and all three trials passed. |
+
+The four-case run exited `1` because `PublicUdp` failed. This is a FAIL, not
+REVIEW; the receiver log still needs to be checked against the token above.
+No cleanup warning, fixture directory, or firewall/network-profile change
+remained.
+
 **DNS follow-up result (2026-12-04).** After the wildcard A record was
 corrected and the operator disabled the host's Clash/Mihomo TUN fake-IP
 resolver, the DNS-only case passed:
@@ -1313,8 +1329,9 @@ Dns  PASS
 The local resolver returned the expected `47.106.216.154` with TTL 900,
 and the `198.18.0.1` TUN address was gone. Exit code was `0`, with no cleanup
 warning or fixture directory. The test changed no network configuration.
-This clears the DNS blocked row; `LanTcp`, `PublicUdp`, and `PublicTcp6`
-remain blocked in the earlier one-run matrix.
+Together with the external follow-up above, the earlier one-run matrix's
+external rows are now: `LanTcp` Pass, `PublicTcp6` Pass, `Dns` Pass,
+`PublicUdp` Fail.
 
 ### B. Implement NTFS tools and shared path identity
 
