@@ -1305,13 +1305,20 @@ leftover disposable fixtures. Review found that the private owner query
 passed null for the required `GetSecurityDescriptorOwner` defaulted-owner
 output. The follow-up supplies both output slots, tests the owner query
 directly, and logs collision milestones without recording fixture paths or
-data. Native verification of the fix is pending.
+data. Native verification of the fix is recorded below.
 
-Expect 31 tests: 10 library tests (3 path, 2 directory parser, 5 private
-storage) and 21 NTFS regressions. Keep any creation/validation errors and
-cleanup diagnostics.
+The batch contains 31 tests: 10 library tests (3 path, 2 directory parser,
+5 private storage) and 21 NTFS regressions. Keep any creation/validation
+errors and cleanup diagnostics.
 The ACL and namespace controls affect only disposable synthetic fixtures;
 the command does not run sandbox or replacement experiments.
+
+**Private-storage native result (2026-12-03).** At `e83b970`, the 31-test
+batch passed: 10 library tests and 21 NTFS regressions, with 11 `replace::`
+cases skipped. The collision case emitted all four milestones and completed
+cleanup; the explicit-owner, broad-parent, hard-link, reserved-name,
+junction, listing, and 8.3 checks also passed. No fixture directories were
+left behind.
 
 - [ ] Select per-user Windows locations for config, saved sessions, logs and
       WebView data; keep them outside project roots. Enforce private Windows
