@@ -1104,7 +1104,7 @@ released, and no late marker appeared. No cleanup warning or fixture
 directory remained. This does not establish the wider Beta path-policy,
 network, or cancellation gates.
 
-#### Beta active cancellation (pending native results)
+#### Beta active cancellation
 
 Run only the new row with the existing hash-checking fixture launcher from
 a non-elevated PowerShell:
@@ -1131,6 +1131,23 @@ cleanup warning. Watchdog cleanup is not a pass. This tests forced
 termination of the pinned release executable, not cooperative
 cancellation or the eventual SDK/API wrapper. It neither reruns the
 accepted previous rows nor enables `host_exec`.
+
+**Beta active cancellation result (2026-12-03).** The `MxcActiveCancel` row
+passed on the Windows 26H2 build `26300.9974` host with MXC v1.1.0 x64:
+
+```text
+active cancel: host requested executor termination while both locks were held
+raw stdio: exit=Some(1); stdin=Some((110, -1)); stdout=34; stderr=40; both streams reached EOF
+active cancel: nonzero executor exit and both stream markers verified
+raw byte transport: PASS
+active cleanup: PASS; parent and child exited, both locks released, no late markers
+```
+
+The host termination request was explicit; no watchdog timeout occurred.
+The final matrix row was `MxcActiveCancel PASS`, with no cleanup warning or
+fixture directory remaining. This tests forced termination of the pinned
+release executable, not cooperative cancellation or the eventual SDK/API
+wrapper.
 
 ### B. Implement NTFS tools and shared path identity
 
