@@ -1,5 +1,8 @@
 //! Fixed, disposable probes. None of these replacement paths is a tool API.
 
+#[path = "replace/dacl_diff.rs"]
+mod dacl_diff;
+
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
 use std::mem::{offset_of, size_of_val};
@@ -233,6 +236,28 @@ fn check_metadata(control: DaclControl) -> io::Result<()> {
     }
     phase("strict ReplaceFileW call with backup", result)?;
 
+    let published_dacl = label_phase(control, "read published DACL", dacl(&target))?;
+    if published_dacl != original_dacl {
+        let backup_dacl = dacl(&files.path(BACKUP));
+        dacl_diff::report(&original_dacl, &stage_dacl, &published_dacl, backup_dacl);
+    }
+    let published_time = label_phase(
+        control,
+        "read published creation time",
+        creation_time(&target),
+    );
+    let published_stream = label_phase(
+        control,
+        "read published named stream",
+        fs::read(files.path(STREAM)),
+    );
+    eprintln!(
+        "ReplaceFileW {control:?} metadata: raw DACL same={}; creation time same={:?}; named stream same={:?}",
+        published_dacl == original_dacl,
+        published_time.as_ref().map(|time| *time == original_time),
+        published_stream.as_ref().map(|bytes| bytes == STREAM_BYTES)
+    );
+
     assert_eq!(
         label_phase(control, "read published file ID", files.identity(TARGET))?,
         stage_id
@@ -254,25 +279,11 @@ fn check_metadata(control: DaclControl) -> io::Result<()> {
         ORIGINAL
     );
     assert!(
-        label_phase(control, "read published DACL", dacl(&target))? == original_dacl,
+        published_dacl == original_dacl,
         "{control:?}: published DACL differs from the original"
     );
-    assert_eq!(
-        label_phase(
-            control,
-            "read published creation time",
-            creation_time(&target)
-        )?,
-        original_time
-    );
-    assert_eq!(
-        label_phase(
-            control,
-            "read published named stream",
-            fs::read(files.path(STREAM))
-        )?,
-        STREAM_BYTES
-    );
+    assert_eq!(published_time?, original_time);
+    assert_eq!(published_stream?, STREAM_BYTES);
     assert!(!label_phase(
         control,
         "check stage removal",

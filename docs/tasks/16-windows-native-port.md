@@ -1078,6 +1078,27 @@ inherited control completed the access opens but the published DACL did not
 match the original. The other replacement cases were not rerun at `1a377d8`.
 No fixture directories were left behind.
 
+**Inherited-DACL breakdown (pending native results).** Rerun just the
+inherited case without elevation or fixture ACL changes:
+
+```powershell
+cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs replace::replace_file_preserves_inherited_dacl_and_named_stream -- --exact --nocapture
+```
+
+On a raw mismatch, the diagnostic compares the original, stage,
+published file, and backup. It logs descriptor control bits, DACL
+presence, ACL revision and sizes, and compares full access control
+entries (ACEs) both in order and as a multiset. Changed slots report
+only ACE type, flags, size, and whether the body matched; no SID or
+ACE body is printed. Creation time and named-stream results are
+reported even when the DACL comparison fails.
+
+Equal entries with different control bits or sizes narrow the difference
+to descriptor or ACL metadata. Equal multisets with different order are
+not evidence of equivalent permissions. The raw comparison still gates
+the test, and none of these diagnostics establishes effective access or
+an identity-bound replacement.
+
 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 reopens the target by name, and its documented failures can leave partial
 namespace or metadata changes. Do not retry blindly. A
