@@ -685,6 +685,13 @@ Both processes must report `direct=False, alias=False`. The hard-link alias
 write was allowed for the parent and child, so the case failed. The suite
 exited `1`.
 
+**Stdin follow-up.** The later [Beta raw-stdio differential](#beta-raw-stdio-and-foreground-exit-differential)
+sent one raw byte through a direct pipe and through MXC. Both received
+`110` then EOF, so the earlier `239, 187` is attributed to the removed
+PowerShell text transport, not accepted as an MXC stdin limitation. The
+legacy suite's UTF-8 text path has not been changed and this attribution
+does not cover every legacy `ProcessIo` wrapper.
+
 **AppContainer object-permission matrix.** Run all four fixtures in one
 command on the same non-elevated Windows host with local NTFS:
 
@@ -1051,6 +1058,24 @@ expected 65544, so the exact-content comparison failed; stdin, stdout, exit
 status and EOF matched. The extra content was not retained, so its source is
 not established. No cleanup warning or fixture directory remained. This does
 not establish the wider Beta path-policy, network, or cancellation gates.
+
+The runner was then adjusted so exact stderr length is required only for
+the direct `HostRaw` control. For MXC rows it requires the exact fixture
+prefix and full payload, reports any trailing length without printing the
+content, and keeps child-exit, lock-release, and no-late-marker checks
+strict. This distinguishes fixture transport from executor diagnostics; it
+does not accept a malformed prefix or a missing fixture payload.
+
+Rerun the same command once on the same host and keep all three rows:
+
+```powershell
+$suite = Join-Path $PWD 'crates/nxa-windows/tests/fixtures/mxc-beta-stdio.ps1'
+& $suite -MxcExecutor 'C:\path\to\verified\wxc-exec.exe' -Run
+```
+
+`MxcForegroundExit` passes only if the live-child cleanup checks also pass.
+The reported trailing stderr length is informational; do not lower the
+child-cleanup checks if that row still fails.
 
 ### B. Implement NTFS tools and shared path identity
 

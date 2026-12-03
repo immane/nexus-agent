@@ -96,8 +96,15 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
     let stdout = receive(stdout, deadline, "stdout")?;
     let stderr = receive(stderr, deadline, "stderr")?;
     let observed = stdin_observation(&stdout.bytes);
+    // Host diagnostics are not fixture output. Measure any suffix after the
+    // exact fixture prefix without printing or interpreting its content.
+    let extra_stderr = stderr.bytes.strip_prefix(b"nxa-err:").map_or(0, |_| {
+        stderr
+            .length
+            .saturating_sub(b"nxa-err:".len() + PAYLOAD_SIZE)
+    });
     println!(
-        "raw stdio: exit={:?}; stdin={observed:?}; stdout={}; stderr={}; both streams reached EOF",
+        "raw stdio: exit={:?}; stdin={observed:?}; stdout={}; stderr={} (extra suffix {extra_stderr}); both streams reached EOF",
         status.code(),
         stdout.length,
         stderr.length,
@@ -105,12 +112,30 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
     input.map_err(|error| {
         io::Error::other(format!("raw stdin write failed ({:?})", error.kind()))
     })?;
-    if !status.success() || !verify_output(&stdout, &stderr) {
+    if !status.success() {
         return Err(io::Error::other(
-            "expected byte, EOF, exit status, or exact stream content did not match",
+            "fixture process did not exit successfully",
+        ));
+    }
+    // The direct host control must be exact. MXC may append its own
+    // lifecycle diagnostics after the fixture bytes, so count that suffix
+    // separately rather than treating it as fixture content.
+    if !verify_transport(&stdout, &stderr) || (mode == "host" && !verify_exact(&stdout, &stderr)) {
+        return Err(io::Error::other(
+            "stdin observation, stdout, or captured stderr prefix did not match",
         ));
     }
     Ok(())
+}
+
+fn verify_transport(stdout: &Output, stderr: &Output) -> bool {
+    fn stream(output: &Output, prefix: &[u8], fill: u8) -> bool {
+        output.length >= prefix.len() + PAYLOAD_SIZE
+            && output.bytes.strip_prefix(prefix).is_some_and(|body| {
+                body.len() >= PAYLOAD_SIZE && body[..PAYLOAD_SIZE].iter().all(|&b| b == fill)
+            })
+    }
+    stream(stdout, b"nxa-stdin=110,-1\nnxa-out:", b'o') && stream(stderr, b"nxa-err:", b'e')
 }
 
 struct ChildGuard(Child);
@@ -173,7 +198,7 @@ fn stdin_observation(stdout: &[u8]) -> Option<(i16, i16)> {
     Some((a, b))
 }
 
-fn verify_output(stdout: &Output, stderr: &Output) -> bool {
+fn verify_exact(stdout: &Output, stderr: &Output) -> bool {
     fn stream(output: &Output, prefix: &[u8], fill: u8) -> bool {
         output.length == prefix.len() + PAYLOAD_SIZE
             && output
@@ -200,13 +225,20 @@ mod tests {
     #[test]
     fn exact_streams_and_numeric_input_observation() {
         let mut stdout = fixture(b"nxa-stdin=110,-1\nnxa-out:", b'o');
-        let stderr = fixture(b"nxa-err:", b'e');
-        assert!(verify_output(&stdout, &stderr));
+        let mut stderr = fixture(b"nxa-err:", b'e');
+        assert!(verify_transport(&stdout, &stderr));
+        assert!(verify_exact(&stdout, &stderr));
+        stderr.length += 627;
+        assert!(verify_transport(&stdout, &stderr));
+        assert!(
+            !verify_exact(&stdout, &stderr),
+            "MXC diagnostics must not be accepted as host output"
+        );
         assert_eq!(stdin_observation(&stdout.bytes), Some((110, -1)));
         assert_eq!(stdin_observation(b"nxa-stdin=239,187\n"), Some((239, 187)));
         assert_eq!(stdin_observation(b"nxa-stdin=110,sensitive\n"), None);
         stdout.bytes[PAYLOAD_SIZE] = b'e';
-        assert!(!verify_output(&stdout, &stderr));
+        assert!(!verify_transport(&stdout, &stderr));
     }
 
     #[test]
