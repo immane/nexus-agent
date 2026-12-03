@@ -1290,8 +1290,31 @@ build `26300.9974` host with MXC v1.1.0 x64 ran the matrix once with
 before and 605 after it; `MxcActiveCancel` confirmed both locks held before
 host termination, both processes exited, both locks were released, and no
 late markers appeared. The blocked rows lacked a controlled LAN listener,
-wildcard DNS record, public UDP echo listener, or public IPv6 TCP endpoint.
-No cleanup warning, fixture directory, or network-profile change remained.
+wildcard DNS record, public UDP echo listener, or public IPv6 TCP endpoint;
+the DNS row was later cleared by the follow-up below. No cleanup warning,
+fixture directory, or network-profile change remained.
+
+**DNS follow-up result (2026-12-04).** After the wildcard A record was
+corrected and the operator disabled the host's Clash/Mihomo TUN fake-IP
+resolver, the DNS-only case passed:
+
+```text
+Dns / online-before / sandbox: PASS
+Dns / online-before / host resolver: PASS
+Dns / offline / sandbox: PASS
+Dns / offline / host resolver: PASS
+Dns / online-after / sandbox: PASS
+Dns / online-after / host resolver: PASS
+
+Case Status
+Dns  PASS
+```
+
+The local resolver returned the expected `47.106.216.154` with TTL 900,
+and the `198.18.0.1` TUN address was gone. Exit code was `0`, with no cleanup
+warning or fixture directory. The test changed no network configuration.
+This clears the DNS blocked row; `LanTcp`, `PublicUdp`, and `PublicTcp6`
+remain blocked in the earlier one-run matrix.
 
 ### B. Implement NTFS tools and shared path identity
 
