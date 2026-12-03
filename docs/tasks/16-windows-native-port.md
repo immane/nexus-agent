@@ -2,9 +2,9 @@
 
 Status: The project owner agreed to a native Windows port with limited changes
 to existing crates, no new macOS development tools, and no increase in the
-macOS DMG size. All eight AppContainer probes passed on one Windows 11 x64
-test host, as reported by the operator. Stage A is not complete, and no
-production Windows sandbox or release package has been accepted.
+macOS DMG size. Windows Beta may target the Codex MXC path-based command
+boundary; stable Windows still requires object-aware isolation. No Beta
+command backend, stable sandbox, or release package has been accepted yet.
 
 ## 1. Goal and release scope
 
@@ -15,7 +15,7 @@ ordinary Windows tools such as PowerShell, Git for Windows, and MSBuild under
 nxa's existing authorization and resource limits. Do not require users to move
 their projects into WSL, change toolchains, or install WSL to use local tools.
 
-The first public Windows release must support the existing product workflows
+The first stable Windows release must support the existing product workflows
 where they are available for the equivalent frontend:
 
 - Native desktop with the embedded Web UI, browser access to the loopback
@@ -33,11 +33,41 @@ where they are available for the equivalent frontend:
 
 Feature parity means preserving the existing workflows and their restrictions,
 not enabling features on frontends where they do not exist today or promising
-compatibility with every Windows tool. Development can proceed in slices; an
-incomplete slice is not a release. Windows 10, ARM64, remote Docker engines,
-and a separately supported WSL product mode are out of scope for the first
-release. Select the minimum supported Windows 11 build only after the sandbox
-and desktop prerequisites are verified.
+compatibility with every Windows tool. Windows 10, ARM64, remote Docker engines,
+and a separately supported WSL product mode are out of scope. Select the
+minimum supported Windows 11 build only after the sandbox and desktop
+prerequisites for the applicable release have been verified.
+
+### Windows Beta command boundary
+
+The project owner approved the [Codex MXC filesystem boundary](https://github.com/openai/codex/tree/main/codex-rs/mxc-sandbox)
+for **Windows Beta only**. This allows work on a native, explicitly
+opted-in MXC ProcessContainer backend for the existing checkout with its
+original ACLs. MXC enforces filesystem grants and denies by path. An allowed
+hard-link name can expose the same contents as a denied name, or make an
+object writable through a name within scope even if another name is outside
+the authorized write scope. Deny-read globs, if used, apply to paths matched
+at process launch; do not advertise them as live protection of future matches.
+Disclose these restrictions before enabling the Beta command mode and in its
+release notes. Existing probe failures remain failures under the stable
+criteria, not evidence that Beta is ready.
+
+This exception concerns command filesystem policy only. Do not change
+checkout ACLs, fall back to an unsandboxed launch or another backend,
+weaken the public network contract, or use it to relax file-tool, storage,
+approval, or existing-file replacement requirements. Refuse launch when
+the requested Beta policy cannot be enforced. Before exposing Beta
+commands, verify in one native batch that the chosen backend supports
+normal checkout/toolchain use, path read/write/deny policy (including
+reparse controls), the applicable online/offline networking, bounded
+stdio, cancellation, timeout, cleanup, and failed admission. A successful
+launch alone is not acceptance.
+
+**Stable release gate:** remove the Beta exception and demonstrate
+object-aware protected reads and scoped writes for the command and its
+descendants, including hard-link aliases introduced during execution.
+Do not promote Windows to stable until this and the other stable release
+gates pass. No stable release date or fallback is implied.
 
 This is follow-on work to the
 [original platform decision](../design/decisions/00-project-foundation.md#decision),
@@ -411,10 +441,11 @@ projects. The probe must not be used to run user or model commands.
       required provisioning, commands, and evidence. A successful launch is
       not evidence that restrictions held.
 
-Do not proceed to a release implementation until this gate passes on a
-declared Windows configuration. If a sandbox cannot enforce a required
-policy, stop and review the platform baseline or design; do not fall back to
-unrestricted PowerShell, Git Bash, or silently to WSL.
+These are stable release criteria. The [Windows Beta command boundary](#windows-beta-command-boundary)
+allows a separate implementation and acceptance pass, not a stable
+pass. If a sandbox cannot enforce a policy required for its tier, stop and
+review the platform baseline or design; do not fall back to unrestricted
+PowerShell, Git Bash, or silently to WSL.
 
 #### Production candidate review
 
@@ -581,12 +612,13 @@ request returned `backend_unavailable` with "Windows ProcessContainer cannot
 enforce the requested LPAC or legacy network.proxy policy"; that pass records
 the expected refusal, not successful enforcement.
 
-**Follow-up.** The hard-link result is a production blocker for any policy
+**Follow-up.** The hard-link result is a stable blocker for any policy
 that promises to protect a file regardless of its name. MXC's path denial
 does not enforce that file-object boundary. Adding the fixture's known alias
 to the deny list, or scanning aliases only at launch, cannot establish
-protection for a changing checkout. Do not wire this policy into `host_exec`
-without an enforceable alternative and a new review.
+protection for a changing checkout. Do not wire this policy into stable
+`host_exec` without an enforceable alternative and a new review. Beta
+eligibility is governed separately above.
 
 The [existing Unix command boundary](../design/06-security.md#host_exec-v1-boundary)
 documents known-path credential protection and does not guarantee protection
@@ -931,7 +963,7 @@ fallback.
 
 #### Candidate decision after the focused follow-up
 
-As of 2026-12-03, no reviewed, documented backend meets the current Windows
+As of 2026-12-03, no reviewed, documented backend meets the stable Windows
 `host_exec` contract. The existing checkout, native host toolchain, original
 ACLs, protected-path reads, scoped writes, and online/offline networking
 are joint requirements. A passing row from one backend cannot compensate
@@ -940,7 +972,7 @@ for a missing boundary in another.
 | Candidate | Disposition |
 | --- | --- |
 | AppContainer with the tested grants | Keep as a reference for file-object security and job lifecycle. The original-ACL checkout failed even from an authorized working directory; online host loopback also failed its positive controls. Do not grant permissions over the existing tree to turn this into a pass. |
-| MXC ProcessContainer / PSEC | Best fit for the existing checkout and native tools, but v1.1.0 allowed hard-link write opens on an outside object. The [published policy](https://github.com/microsoft/mxc/blob/v1.1.0/docs/schema.md#filesystem-policy) describes path rules, not an enforced object-aware write boundary. Do not spend another native run on the same policy unless the OS or backend supplies a new applicable enforcement capability. |
+| MXC ProcessContainer / PSEC | Beta candidate for the existing checkout and native tools, but v1.1.0 allowed hard-link write opens on an outside object and does not qualify for stable. The [published policy](https://github.com/microsoft/mxc/blob/v1.1.0/docs/schema.md#filesystem-policy) describes path rules, not an enforced object-aware write boundary. Codex pins [the same SDK revision](https://github.com/microsoft/mxc/compare/v1.1.0...c66201839d63cae2239db5e92f1f1d6076cf5181); its launch path can inform Beta's I/O and process checks, not stable alias enforcement. |
 | [MXC IsolationSession](https://github.com/microsoft/mxc/blob/v1.1.0/docs/development/architecture/backends/isolation-session/state-aware-rust.md#cross-cutting-policy-honor-matrix) | Rejects all filesystem policy fields and requires unrestricted networking. A separate Windows session alone cannot provide scoped checkout access or offline mode. |
 | [MXC Windows Sandbox](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/windows-sandbox/windows-sandbox.md#policy-support) | Maps a real directory read-write, but rejects a deny inside that share (including a protected `.env`), and supports network blocking only. Native [Windows Sandbox mapped folders](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file#mapped-folders) also document only folder-wide read/write or read-only mapping; the guest is not the host toolchain or host loopback. Do not assume a VM protects an outside object reachable through a writable share. |
 | [Win32 app isolation consent](https://github.com/microsoft/win32-app-isolation/blob/main/consent.md) | The documented broker is driven by app/user consent; prompted consent persists until revoked. The reviewed contract does not establish grants bound to one approved call that cover native tool descendants, protected exclusions inside the project, and object-scoped writes. Not a drop-in replacement for nxa approvals. |
@@ -955,7 +987,7 @@ Moving the project to a private volume, staging a copy, or brokering only
 nxa's own file tools does not make arbitrary commands safe on the original
 checkout.
 
-**Reopen native command validation only for a concrete new capability.**
+**Reopen stable command validation only for a concrete new capability.**
 First verify that the pinned backend and Windows build can enforce the
 requested policy and fail closed if the capability is missing. Then batch
 the original-ACL checkout, outside-object writes through direct and alias
@@ -963,10 +995,12 @@ names (including aliases introduced during execution), protected reads,
 namespace operations, and parent/child positive controls. Verify any
 approved external `write_dir` separately. Only a candidate that passes
 that boundary proceeds to the full network, I/O and lifecycle checks.
-Until then keep `host_exec` disconnected; handle-bound file tools may be
-developed separately but do not unblock release. No driver, optional Windows
-feature, firewall exception, project ACL change, or new WSL dependency is
-approved by this review.
+Until then keep stable `host_exec` disconnected; handle-bound file tools do
+not unblock stable release. The Beta implementation may take a focused,
+separate pass on its still-unverified requirements without repeating the
+settled hard-link tests. No driver, optional Windows feature, firewall
+exception, project ACL change, or new WSL dependency is approved by this
+review.
 
 ### B. Implement NTFS tools and shared path identity
 
@@ -1641,11 +1675,14 @@ does not pass the DMG gate.
 - Which Docker backend and version, WebView2 Runtime prerequisite, and signed
   distribution format will the first release declare?
 
-Release only when stages A–E, existing-platform regressions, and the macOS
-size gate all pass. Document the supported platform matrix and remaining
-limitations before labeling the port complete. If a required capability or
-compatible Windows test environment is unavailable, call out the blocker
-instead of replacing the capability with a mock or relabeling a preview.
+Release a stable Windows build only when stages A–E, including the
+object-aware command boundary, existing-platform regressions, and the macOS
+size gate all pass. A clearly labeled Windows Beta may ship with the
+approved path-based command boundary only after its distinct acceptance
+checks pass. Document the supported platform matrix and limitations. If a
+required capability or compatible test environment is unavailable, report
+the blocker instead of replacing the capability with a mock or relabeling a
+preview as stable.
 
 ## 6. Optional coding-assistant workflow
 
