@@ -35,6 +35,7 @@ test('project settings display reported tool networking without guessing old-ser
     state.projects = { enabled: true, mode: 'windows-beta', projects: [], network_access: access };
     vm.runInContext('renderProjectsList()', context);
     assert.match(dom.projectsNote.textContent, /Windows Beta \(MXC\).*Commands require approval.*hard links/);
+    assert.match(dom.projectsNote.textContent, /only create new files; direct patching is unavailable/);
     assert.ok(dom.projectsNote.textContent.includes(`tool network ${label}`));
     assert.equal(dom.addProject.disabled, true);
     assert.equal(dom.chooseProjectFolder.disabled, true);

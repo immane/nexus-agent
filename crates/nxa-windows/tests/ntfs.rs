@@ -245,20 +245,28 @@ fn staged_create_preserves_existing_entries_and_outside_hard_link() -> io::Resul
 fn staged_create_refuses_a_target_created_at_commit() -> io::Result<()> {
     let fixture = Fixture::create()?;
     let root = BoundRoot::open(&fixture.0)?;
-    let name = Path::new("new.txt");
+    fs::create_dir(fixture.0.join("Notes"))?;
+    let name = Path::new("notes/new.txt");
     let path = fixture.0.join(name);
+    let mut checks = 0;
     let error = root
-        .create_new(name, b"losing writer", || {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?
-                .write_all(b"winning writer")
+        .create_new_checked(name, b"losing writer", |actual, _| {
+            assert_eq!(actual, Path::new(r"Notes\new.txt"));
+            checks += 1;
+            if checks == 2 {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?
+                    .write_all(b"winning writer")?;
+            }
+            Ok(())
         })
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert_eq!(checks, 2);
     assert_eq!(fs::read(path)?, b"winning writer");
-    assert_eq!(fs::read_dir(&fixture.0)?.count(), 1);
+    assert_eq!(fs::read_dir(fixture.0.join("Notes"))?.count(), 1);
     Ok(())
 }
 

@@ -6,6 +6,7 @@
 //! and a hard link opened for reading may have names outside the root.
 
 mod create;
+pub use create::StageCleanupError;
 mod directory;
 mod names;
 mod private;

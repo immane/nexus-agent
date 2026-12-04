@@ -90,6 +90,10 @@ jobs:
         run: cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked --features windows-beta --test behavior windows_native::
       - name: Check approval-gated Windows Beta command port
         run: cargo check -p nxa-tools --target x86_64-pc-windows-msvc --locked --tests --features windows-exec-beta
+      - name: Test approval-bound Windows file creation
+        run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior approved_creation_never_overwrites
+      - name: Test NTFS no-clobber publication after destination check
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs staged_create_refuses_a_target_created_at_commit
       - name: Test the Windows provider TLS transport (loopback only)
         run: cargo test -p nxa-openai --target x86_64-pc-windows-msvc --locked --lib native_tls_transport::tests
       - name: Test Windows provider and key storage with disposable fixtures

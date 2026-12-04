@@ -1518,7 +1518,7 @@ function renderProjectsList() {
     case 'windows-beta': {
       const betaNetwork = state.projects.network_access === true ? 'public egress and host loopback'
         : state.projects.network_access === false ? 'disabled (including loopback)' : 'not reported';
-      dom.projectsNote.textContent = `Windows Beta (MXC) · tool network ${betaNetwork} · startup workspace. Commands require approval; NTFS hard links are not isolated by object.`;
+      dom.projectsNote.textContent = `Windows Beta (MXC) · tool network ${betaNetwork} · startup workspace. Commands require approval; NTFS hard links are not isolated by object. File writes require approval and only create new files; direct patching is unavailable.`;
       break;
     }
     default:
@@ -7408,7 +7408,7 @@ function updateToolsModeChip() {
     development: ['Auto in project', 'Project and temporary file changes and sandboxed commands run automatically. External paths ask first.'],
     strict: ['Ask first', 'Edits and commands wait for your approval. Reads stay inside the project.'],
     'windows-read-only': ['Windows read/list only', 'Project reads and listings are available. Edits and command execution are unavailable.'],
-    'windows-beta': ['Windows Beta (MXC)', 'PowerShell commands require approval. NTFS hard links are not isolated by object.'],
+    'windows-beta': ['Windows Beta (MXC)', 'Read and list project files. Creating a file or running a PowerShell command requires approval. Direct overwrites and patches are unavailable. NTFS hard links are not isolated by object.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
     container: ['Container', 'Tools run in the configured container.'],
   };

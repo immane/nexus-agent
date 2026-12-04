@@ -59,6 +59,16 @@ Evergreen Runtime prompts for the official download page only. The
 launcher never installs it or falls back to opening the workspace in a
 regular browser. Process start, login and stop run off the window thread.
 
+Windows Beta registers `host_read`, `host_list`, and approval-gated
+`host_exec` and `host_write`. `host_write` only creates files; it accepts
+relative slash-separated paths with an ASCII filename and an existing
+parent directory. It never overwrites an existing entry. `host_patch`
+is not registered.
+The [NTFS replacement acceptance gate](../../docs/tasks/16-windows-native-port.md#b-implement-ntfs-tools-and-shared-path-identity)
+requires a commit that refuses stale targets and preserves supported file
+metadata. MXC approval for a PowerShell command does not provide that
+file-tool guarantee.
+
 `nxa-tray` supplies the Windows notification icon and menu. The icon is the
 existing green `>` from `docs/icons/nxa-icon.ico`, embedded in the final
 executable rather than packaged as a loose runtime file. Closing the

@@ -1757,6 +1757,14 @@ impl Server {
                 let tools = {
                     let mut tools = tools;
                     if let Some(command) = &self.windows_beta {
+                        tools.push(nxa_tools::windows_workspace_create_tool(root).map_err(
+                            |_| {
+                                SessionError::new(
+                                    500,
+                                    "Windows project file creation is unavailable",
+                                )
+                            },
+                        )?);
                         tools.push(command.registration());
                     }
                     tools

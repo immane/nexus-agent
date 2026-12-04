@@ -1,7 +1,8 @@
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::mem::{offset_of, size_of_val};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{from_ref, null_mut};
@@ -46,7 +47,61 @@ impl BoundRoot {
         let stage = Stage::create(self.parent(&directories), None)?;
         stage.publish(name, contents, admit)
     }
+
+    /// Check the actual destination under the same pinned parent used for
+    /// staging and publication. Called before staging and just before the
+    /// no-replace rename, with the real relative path and parent identity.
+    pub fn create_new_checked(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        mut admit: impl FnMut(&Path, FileIdentity) -> io::Result<()>,
+    ) -> io::Result<FileIdentity> {
+        let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+        let (name, parents) = split_child(&wide)?;
+        let directories = self.open_parents(&parents)?;
+        let root = self.parent(&[]);
+        let parent = self.parent(&directories);
+        let check = || {
+            let mut actual = match directories.split_last() {
+                Some((parent, ancestors)) => {
+                    super::names::actual_child_path(root, self.parent(ancestors), parent)?
+                }
+                None => std::path::PathBuf::new(),
+            };
+            actual.push(OsString::from_wide(name));
+            Ok::<_, io::Error>((actual, super::file_identity(parent)?))
+        };
+        let (actual, id) = check()?;
+        admit(&actual, id)?;
+        let stage = Stage::create(parent, None)?;
+        stage.publish(name, contents, || {
+            if check()? != (actual.clone(), id) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            admit(&actual, id)
+        })
+    }
 }
+
+/// A failed staged operation left cleanup unconfirmed.
+#[derive(Debug)]
+pub struct StageCleanupError {
+    original: io::Error,
+    cleanup: io::Error,
+}
+
+impl std::fmt::Display for StageCleanupError {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            output,
+            "{}; NTFS staging cleanup not confirmed: {}",
+            self.original, self.cleanup
+        )
+    }
+}
+
+impl std::error::Error for StageCleanupError {}
 
 pub(super) struct Stage {
     pub(super) file: File,
@@ -122,7 +177,10 @@ impl Stage {
             Ok(()) => error,
             Err(cleanup) => io::Error::new(
                 error.kind(),
-                format!("{error}; NTFS staging cleanup not confirmed: {cleanup}"),
+                StageCleanupError {
+                    original: error,
+                    cleanup,
+                },
             ),
         }
     }

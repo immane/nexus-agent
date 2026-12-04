@@ -1,6 +1,11 @@
 //! Windows project-local read ports. Frontend composition and command
 //! isolation are separate from this registration boundary.
 
+#[cfg(feature = "windows-exec-beta")]
+mod write;
+#[cfg(feature = "windows-exec-beta")]
+pub use write::windows_workspace_create_tool;
+
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,13 +46,19 @@ fn project_tools(
     settings: &ToolsSettings,
     workspace: bool,
 ) -> Result<Vec<ToolRegistration>, AgentError> {
-    let home = std::env::var_os("USERPROFILE").ok_or_else(|| {
-        error(
-            ErrorCategory::InvalidInput,
-            "Windows profile is unavailable",
-        )
-    })?;
-    build(root, Path::new(&home), settings, workspace)
+    let home = profile()?;
+    build(root, &home, settings, workspace)
+}
+
+fn profile() -> Result<PathBuf, AgentError> {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            error(
+                ErrorCategory::InvalidInput,
+                "Windows profile is unavailable",
+            )
+        })
 }
 
 fn build(
@@ -59,6 +70,36 @@ fn build(
     settings
         .validate()
         .map_err(|_| error(ErrorCategory::InvalidInput, "tools settings are invalid"))?;
+    let roots = bind_roots(root, home, workspace)?;
+    let roots = Arc::new(roots);
+    [Operation::Read, Operation::List]
+        .into_iter()
+        .map(|operation| {
+            let (name, description, schema) = match operation {
+                Operation::Read => (
+                    HOST_READ_TOOL,
+                    "Read a bounded UTF-8 byte page from a project-relative file. Defaults: offset=0, limit=8192; both must be integers, limit is 4..16384. Follow next_offset on truncation. Protected paths, reparse points and hard-linked files are unavailable.",
+                    READ_SCHEMA,
+                ),
+                Operation::List => (
+                    HOST_LIST_TOOL,
+                    "List bounded direct children of a project-relative directory. Use . for the project root. Protected paths and reparse points are omitted.",
+                    LIST_SCHEMA,
+                ),
+            };
+            let id = ToolId::new(name, M0_REVISION).expect("static tool identity");
+            let spec = ToolSpec::new(id, description, schema)?;
+            Ok(ToolRegistration::read(Arc::new(ProjectRead {
+                roots: Arc::clone(&roots),
+                operation,
+                scan_limit: settings.list_entry_limit.min(MAX_DIRECTORY_SCAN_ENTRIES),
+                spec,
+            })))
+        })
+        .collect()
+}
+
+fn bind_roots(root: &Path, home: &Path, workspace: bool) -> Result<Roots, AgentError> {
     let roots = Roots {
         project: Root::new(root, "Windows project root is invalid")?,
         home: Root::new(home, "Windows profile is invalid")?,
@@ -90,32 +131,7 @@ fn build(
             ));
         }
     }
-    let roots = Arc::new(roots);
-    [Operation::Read, Operation::List]
-        .into_iter()
-        .map(|operation| {
-            let (name, description, schema) = match operation {
-                Operation::Read => (
-                    HOST_READ_TOOL,
-                    "Read a bounded UTF-8 byte page from a project-relative file. Defaults: offset=0, limit=8192; both must be integers, limit is 4..16384. Follow next_offset on truncation. Protected paths, reparse points and hard-linked files are unavailable.",
-                    READ_SCHEMA,
-                ),
-                Operation::List => (
-                    HOST_LIST_TOOL,
-                    "List bounded direct children of a project-relative directory. Use . for the project root. Protected paths and reparse points are omitted.",
-                    LIST_SCHEMA,
-                ),
-            };
-            let id = ToolId::new(name, M0_REVISION).expect("static tool identity");
-            let spec = ToolSpec::new(id, description, schema)?;
-            Ok(ToolRegistration::read(Arc::new(ProjectRead {
-                roots: Arc::clone(&roots),
-                operation,
-                scan_limit: settings.list_entry_limit.min(MAX_DIRECTORY_SCAN_ENTRIES),
-                spec,
-            })))
-        })
-        .collect()
+    Ok(roots)
 }
 
 struct Root {

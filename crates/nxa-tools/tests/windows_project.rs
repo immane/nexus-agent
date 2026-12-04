@@ -401,6 +401,84 @@ fn malformed_paths_and_inactive_calls_do_not_disclose_content() -> io::Result<()
     )
 }
 
+#[cfg(feature = "windows-exec-beta")]
+#[test]
+fn approved_creation_never_overwrites_or_follows_redirects() -> io::Result<()> {
+    fixture(
+        "approved_creation_never_overwrites_or_follows_redirects",
+        |base| {
+            let project = base.join("project");
+            fs::create_dir_all(project.join("notes"))?;
+            fs::create_dir(base.join("outside"))?;
+            fs::write(base.join(r"outside\sentinel.txt"), b"outside")?;
+            fs::hard_link(
+                base.join(r"outside\sentinel.txt"),
+                project.join("linked.txt"),
+            )?;
+            junction(&project, "redirect", r"..\outside")?;
+            let registered = nxa_tools::windows_workspace_create_tool(&project).unwrap();
+            assert_eq!(registered.access(), ToolAccess::Mutation);
+            let tools = [registered];
+            let run = RunId::new("run-1").unwrap();
+            let session = nxa_core::SessionId::new("fixture").unwrap();
+            let context = |scope: &str, token| {
+                ToolContext::new(
+                    1024,
+                    Duration::ZERO,
+                    false,
+                    ApprovedScope::new(scope).unwrap(),
+                )
+                .unwrap()
+                .with_control(token, Instant::now() + Duration::from_secs(30))
+                .with_source_scope(session.clone(), run.clone())
+            };
+            let attempt = |path, ctx: ToolContext| {
+                execute(
+                    &tools,
+                    "host_write",
+                    serde_json::json!({"path":path,"content":"new text\n"}),
+                    &ctx,
+                )
+            };
+            assert_denied(attempt(
+                "notes/new.txt",
+                context("path:another.txt", CancellationToken::new()),
+            ));
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            assert_eq!(
+                attempt("notes/new.txt", context("path:notes/new.txt", cancelled)).status(),
+                ExecutionStatus::Cancelled
+            );
+            assert!(!project.join("notes/new.txt").exists());
+            let applied = attempt(
+                "notes/new.txt",
+                context("path:notes/new.txt", CancellationToken::new()),
+            );
+            assert_eq!(applied.status(), ExecutionStatus::Succeeded, "{applied:?}");
+            assert_eq!(applied.effect(), EffectState::KnownApplied);
+            assert_eq!(fs::read(project.join("notes/new.txt"))?, b"new text\n");
+            for path in ["notes/NEW.txt", ".ENV", "linked.txt", "redirect/new.txt"] {
+                let refused = attempt(
+                    path,
+                    context(&format!("path:{path}"), CancellationToken::new()),
+                );
+                assert_eq!(
+                    refused.status(),
+                    ExecutionStatus::Denied,
+                    "{path}: {refused:?}"
+                );
+            }
+            assert!(!project.join(".env").exists());
+            assert!(!base.join("outside/new.txt").exists());
+            assert_eq!(fs::read(base.join("outside/sentinel.txt"))?, b"outside");
+            assert_eq!(fs::read_dir(project.join("notes"))?.count(), 1);
+            fs::remove_dir(project.join("redirect"))?;
+            Ok(())
+        },
+    )
+}
+
 fn junction(project: &Path, leaf: &str, target: &str) -> io::Result<()> {
     let windows = std::env::var_os("SystemRoot")
         .map(PathBuf::from)

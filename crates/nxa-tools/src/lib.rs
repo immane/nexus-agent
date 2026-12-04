@@ -83,6 +83,13 @@ pub mod plugins;
 mod windows_project;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_read;
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-exec-beta"
+))]
+pub use windows_project::windows_workspace_create_tool;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use windows_project::{project_read_tools, windows_workspace_read_tools};
 
