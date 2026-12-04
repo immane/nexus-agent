@@ -23,7 +23,7 @@ use super::{
 };
 
 /// Host-approved checkout and the one OS-supplied command entry point.
-/// This is not an approval; a caller must dispatch only a Runtime-approved
+/// This grants no authority; a caller must dispatch only a Runtime-authorized
 /// call with a live deadline and cancellation token.
 pub struct BetaCommand {
     installed: InstalledComponent,

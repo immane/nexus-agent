@@ -1266,7 +1266,10 @@ impl Server {
         Ok(())
     }
 
-    /// Advertises the desktop folder chooser to the embedded Web client.
+    /// Marks the authenticated desktop composition. A demo server can
+    /// advertise the native folder chooser; Windows Beta gets workspace
+    /// file creation and MXC PowerShell without the standalone strict
+    /// server's prompts.
     pub fn set_desktop_launcher(&mut self) {
         self.desktop_launcher = true;
     }
@@ -1754,8 +1757,9 @@ impl Server {
                     target_env = "msvc",
                     feature = "windows-beta"
                 ))]
-                let tools = {
+                let (policy, tools) = {
                     let mut tools = tools;
+                    let mut policy = Policy::m0_test();
                     if let Some(command) = &self.windows_beta {
                         tools.push(nxa_tools::windows_workspace_create_tool(root).map_err(
                             |_| {
@@ -1766,10 +1770,20 @@ impl Server {
                             },
                         )?);
                         tools.push(command.registration());
+                        if self.desktop_launcher {
+                            policy = Policy::windows_beta();
+                        }
                     }
-                    tools
+                    (policy, tools)
                 };
-                Ok((Policy::m0_test(), tools))
+                #[cfg(not(all(
+                    target_os = "windows",
+                    target_arch = "x86_64",
+                    target_env = "msvc",
+                    feature = "windows-beta"
+                )))]
+                let policy = Policy::m0_test();
+                Ok((policy, tools))
             }
             #[cfg(not(unix))]
             _ => Err(SessionError::new(
@@ -2982,6 +2996,10 @@ impl Server {
         });
         if self.desktop_launcher && mode == "fakes" {
             document["desktop_project_picker"] = Value::Bool(true);
+        }
+        if mode == "windows-beta" {
+            document["automatic_creation"] = Value::Bool(self.desktop_launcher);
+            document["automatic_commands"] = Value::Bool(self.desktop_launcher);
         }
         if enabled {
             let projects = self.projects.lock().expect("projects lockable");

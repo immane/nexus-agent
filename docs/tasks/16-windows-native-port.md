@@ -2115,6 +2115,18 @@ existing-file replacement and patch out of tool dispatch until a design can
 both preserve supported metadata and reject stale targets at commit without
 opening an unguarded replacement window.
 
+Windows Beta exposes `host_write` for **new files only**. Selecting the
+workspace in the desktop app authorizes automatic creation in normal runs;
+the standalone strict server still asks, and Read only blocks creation.
+The port enforces the bound NTFS checkout and no-clobber
+publication. The focused native test
+`runtime_host_write_is_automatic_but_respects_read_only_and_no_clobber` uses the
+production port and an offline provider. The
+[packaged acceptance fixture](../../packaging/windows/README.md#test-provider-without-a-real-account)
+also tests Read only, automatic creation and overwrite refusal through the
+Web UI. Neither test is an acceptance gate for `host_patch` or
+existing-file replacement.
+
 - [ ] Bring up bounded read/list/search, project-image access, and scoped
       Skills. Test spaces, Unicode, long paths, drive boundaries, case aliases,
       and rejection or safe handling of links, junctions, other reparse
@@ -2624,6 +2636,16 @@ fixed internal fixture remain separate. The Web shows the Beta label,
 hard-link limit, and actual operator network selection. This is path-based
 only and does not satisfy the Stable object-aware gate.
 
+For the authenticated Windows desktop handoff, **Auto in project** runs
+the host-bound PowerShell port without per-command approval. **Read only**
+denies it without launch or an approval card. The standalone strict
+Server still requires exact-call approval. Runtime binds the same command
+scope in both modes; the working directory is not a security boundary,
+and MXC still enforces the configured filesystem and network grants.
+`mxc-beta-probe.ps1 -RuntimeApproval` also covers Auto and Read only with
+the internal offline MXC fixture; the packaged check covers the actual
+desktop handoff and production port.
+
 **Combined Windows acceptance.** Keep the candidate ZIP for the packaged
 Windows application test; do not schedule a separate component-only run.
 The initial Beta command port and component acquisition are wired into
@@ -2636,8 +2658,9 @@ On a clean Windows 11 x64 host without the MXC SDK, start from the packaged
 application EXE, not `cargo run` or a preinstalled executor. In one batch,
 check first-run acquisition and verification, offline reuse, and clear
 startup refusal if the required component cannot be verified or obtained.
-From the packaged UI, check Runtime approval and denial, a permitted
-checkout write, protected-path refusal, effective network policy for
+From the packaged UI, check automatic command dispatch without an
+approval card, Read only denial before launch, a permitted checkout write,
+protected-path refusal, effective network policy for
 commands and descendants, and cancellation with request cleanup. Use
 synthetic data. Reuse the settled native fixture results rather than
 repeating them. Record the application revision, Windows build, and
@@ -2648,7 +2671,7 @@ The first operator run reached an authenticated Windows Beta workspace
 with the `Demo script` selected. That shows desktop startup, not live
 provider or command acceptance. The
 [loopback provider fixture](../../packaging/windows/README.md#test-provider-without-a-real-account)
-exercises real provider selection and the Web approval path without
+exercises real provider selection and the Auto/Read only paths without
 credentials or an external account. The separate
 [real HTTPS provider procedure](../../packaging/windows/README.md#try-a-real-https-model)
 uses Schannel, an explicit provider/model JSON or a first private config,
@@ -2660,7 +2683,7 @@ handle. It never replaces an existing name; a process interrupted
 between publication and retirement is reconciled under the writer
 lock. This Windows-only snapshot envelope preserves the existing
 provider JSON and key-map schemas; it is not a new export format.
-Verify model streaming after relaunch and an approved checkout workflow
+Verify model streaming after relaunch and an automatic checkout workflow
 together from the packaged app. Do not count the fixture reply as
 verified cloud HTTPS.
 
@@ -2709,8 +2732,8 @@ without bundled DLLs on the tested host only.
 The future installer must verify the archive before interpreting entries,
 accept only the pinned inventory, and publish a complete private,
 versioned installation outside project roots. It must not execute from
-the download directory, search `PATH`, modify system settings, or relax
-Runtime approval. Keep the Beta hard-link limitation in install and release
+the download directory, search `PATH`, modify system settings, or change
+Runtime authorization. Keep the Beta hard-link limitation in install and release
 documentation; it does not change the Stable gate.
 
 - [ ] Put a thin WebView2 launcher in `packaging/windows/`. Reuse the existing

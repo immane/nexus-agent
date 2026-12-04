@@ -94,9 +94,9 @@ try {
                 throw 'The Windows protection inventory batch failed.'
             }
         } elseif ($RuntimeApproval) {
-            Write-Host 'Runtime approval: the verified MXC executor may emit required host lifecycle diagnostics.'
+            Write-Host 'Runtime authorization (strict, workspace Auto and Read only): the verified MXC executor may emit required host lifecycle diagnostics.'
             & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_runtime_exec:: -- --ignored --nocapture --test-threads=1
-            if ($LASTEXITCODE -ne 0) { throw 'The native Runtime/MXC approval batch failed.' }
+            if ($LASTEXITCODE -ne 0) { throw 'The native Runtime/MXC authorization batch failed.' }
         } elseif ($NetworkMapping) {
             Write-Host 'Internal MXC network mapping: tests use only a disposable local loopback listener.'
             & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_network_exec:: -- --ignored --nocapture --test-threads=1

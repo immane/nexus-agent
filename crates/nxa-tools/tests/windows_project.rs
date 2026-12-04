@@ -479,6 +479,125 @@ fn approved_creation_never_overwrites_or_follows_redirects() -> io::Result<()> {
     )
 }
 
+#[cfg(feature = "windows-exec-beta")]
+#[test]
+fn runtime_host_write_is_automatic_but_respects_read_only_and_no_clobber() -> io::Result<()> {
+    use std::sync::Arc;
+
+    use nxa_core::{
+        CommandReply, EventPayload, Limits, RequestId, RunOutcome, SessionId, SubmitCommand,
+    };
+    use nxa_fakes::{FakeProvider, candidate, stop_turn, tool_turn};
+    use nxa_runtime::{Policy, Runtime, RuntimeConfig};
+
+    fixture(
+        "runtime_host_write_is_automatic_but_respects_read_only_and_no_clobber",
+        |base| {
+            let project = base.join("project");
+            fs::create_dir(&project)?;
+            let target = project.join("result.txt");
+            let wait = Duration::from_secs(15);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()?
+                .block_on(async {
+                    for (read_only, text, expected, effect) in [
+                        (
+                            true,
+                            "denied",
+                            ExecutionStatus::Denied,
+                            EffectState::NotStarted,
+                        ),
+                        (
+                            false,
+                            "first",
+                            ExecutionStatus::Succeeded,
+                            EffectState::KnownApplied,
+                        ),
+                        (
+                            false,
+                            "never overwrite",
+                            ExecutionStatus::Denied,
+                            EffectState::NotStarted,
+                        ),
+                    ] {
+                        let args =
+                            serde_json::json!({"path":"result.txt","content":text}).to_string();
+                        let provider = Arc::new(FakeProvider::new(vec![
+                            tool_turn(vec![candidate(
+                                "item",
+                                "provider-call",
+                                "host_write",
+                                &args,
+                            )]),
+                            stop_turn("fixture complete"),
+                        ]));
+                        let policy = Policy::windows_beta();
+                        let config = RuntimeConfig {
+                            limits: Limits::m0_test(),
+                            policy,
+                            has_approval_handler: true,
+                        };
+                        let (runtime, mut events) = Runtime::try_new(
+                            config,
+                            provider,
+                            vec![nxa_tools::windows_workspace_create_tool(&project).unwrap()],
+                        )
+                        .unwrap();
+                        let submit = runtime
+                            .submit(
+                                SubmitCommand::new(
+                                    RequestId::new("submit").unwrap(),
+                                    SessionId::new("file-fixture").unwrap(),
+                                    "Synthetic file creation.",
+                                    "m0-test",
+                                )
+                                .unwrap()
+                                .with_read_only(read_only),
+                            )
+                            .await;
+                        assert_eq!(submit.reply(), CommandReply::Accepted);
+                        let run = submit.run().unwrap().clone();
+                        let outcome = tokio::time::timeout(wait, async {
+                            let mut outcome = None;
+                            loop {
+                                let event = events.control.recv().await.unwrap();
+                                assert_eq!(event.run(), &run);
+                                match event.payload() {
+                                    EventPayload::ApprovalRequired(_) => {
+                                        panic!("native project creation must not ask for approval");
+                                    }
+                                    EventPayload::ToolStarted(_) if read_only => {
+                                        panic!("read-only file creation dispatched");
+                                    }
+                                    EventPayload::ToolFinished(info) => {
+                                        assert!(outcome.replace(info.outcome.clone()).is_none());
+                                    }
+                                    EventPayload::RunFinished(finished) => {
+                                        assert_eq!(finished.outcome(), RunOutcome::Completed);
+                                        break outcome.expect("file tool did not finish");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        })
+                        .await
+                        .expect("completion deadline");
+                        assert_eq!(outcome.status(), expected, "{outcome:?}");
+                        assert_eq!(outcome.effect(), effect);
+                        if read_only {
+                            assert!(!target.exists());
+                        } else {
+                            assert_eq!(fs::read(&target)?, b"first");
+                        }
+                    }
+                    assert_eq!(fs::read_dir(&project)?.count(), 1);
+                    Ok(())
+                })
+        },
+    )
+}
+
 fn junction(project: &Path, leaf: &str, target: &str) -> io::Result<()> {
     let windows = std::env::var_os("SystemRoot")
         .map(PathBuf::from)

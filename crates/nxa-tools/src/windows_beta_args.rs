@@ -8,7 +8,7 @@ pub(crate) const POWERSHELL_OPTIONS: [&str; 4] =
 pub(crate) fn validate<'a>(
     args: &'a Value,
     program: &str,
-    approved_scope: &str,
+    authorized_scope: &str,
 ) -> Option<[&'a str; 5]> {
     let object = args.as_object()?;
     if object.len() != 1 {
@@ -33,11 +33,10 @@ pub(crate) fn validate<'a>(
     {
         return None;
     }
-    // Runtime uses this command scope plus the exact immutable call and
-    // separately displays its full JSON preview. Fixed argument slots and
-    // a single script make this particular scope unambiguous.
+    // Both strict and automatic Runtime authorization bind this exact call.
+    // Fixed argument slots and a single script keep the scope unambiguous.
     let scope = format!("command:{program} {}", supplied.join(" "));
-    (scope == approved_scope).then_some(supplied)
+    (scope == authorized_scope).then_some(supplied)
 }
 
 #[cfg(test)]

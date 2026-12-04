@@ -59,15 +59,18 @@ Evergreen Runtime prompts for the official download page only. The
 launcher never installs it or falls back to opening the workspace in a
 regular browser. Process start, login and stop run off the window thread.
 
-Windows Beta registers `host_read`, `host_list`, and approval-gated
-`host_exec` and `host_write`. `host_write` only creates files; it accepts
+Windows Beta registers `host_read`, `host_list`, `host_write`, and
+`host_exec`. In the desktop app, **Auto in project** runs PowerShell
+through MXC and lets `host_write` create new files without per-call prompts.
+The standalone strict Server still asks. **Read only** blocks file
+creation and commands for that task. `host_write` accepts
 relative slash-separated paths with an ASCII filename and an existing
 parent directory. It never overwrites an existing entry. `host_patch`
 is not registered.
 The [NTFS replacement acceptance gate](../../docs/tasks/16-windows-native-port.md#b-implement-ntfs-tools-and-shared-path-identity)
 requires a commit that refuses stale targets and preserves supported file
-metadata. MXC approval for a PowerShell command does not provide that
-file-tool guarantee.
+metadata. PowerShell can modify files within its MXC grants; those edits
+do not provide that file-tool guarantee.
 
 `nxa-tray` supplies the Windows notification icon and menu. The icon is the
 existing green `>` from `docs/icons/nxa-icon.ico`, embedded in the final
@@ -133,21 +136,32 @@ requests on loopback, needs no account, leaves your real provider config
 alone, and never executes the proposed commands itself.
 
 1. Send `hello` and look for the synthetic provider's reply.
-2. Send `fixture write` and deny it. Verify `fixture-write.txt` is absent.
-3. Send `fixture cancel`, approve it, then cancel while it is running.
-   Verify the marker is still absent.
-4. Send `fixture protected`, approve it, and verify the result reports
-   `protected open denied` without disclosing the sentinel.
-5. Send `fixture write` again and approve it. Verify the marker appears in
-   the disposable project only. Delete the synthetic conversations from
-   the sidebar if you do not want to keep their recorded history. Select
-   **Quit nxa** in the tray; the helper removes the disposable checkout
-   after the launcher exits.
+2. Select **Read only** and send `fixture create`. Verify `host_write`
+   is denied without an approval card and `fixture-native-write.txt` is
+   absent. Select **Auto in project** and send it again. Verify no
+   approval card appears and the new file contains `synthetic native write`.
+3. Send `fixture overwrite`. Verify `host_write` reports an existing
+   destination and leaves the original bytes intact. Neither check should
+   propose or invoke PowerShell.
+4. Select **Read only** and send `fixture write`. Verify `host_exec` is
+   denied without an approval card and `fixture-write.txt` is absent.
+   Select **Auto in project** and send the same prompt. Verify it runs
+   without an approval card, reports `fixture created`, and creates the
+   marker in the disposable checkout.
+5. In **Auto in project**, send `fixture cancel`. Wait for
+   `fixture-cancel-ready.txt` and cancel while the command is running.
+   Verify `fixture-cancel-late.txt` is still absent after the command
+   would have finished.
+6. Send `fixture protected`. Without an approval card, the result should
+   report `protected open denied` without disclosing the sentinel.
+7. Delete the synthetic conversations from the sidebar if you do not want
+   to keep their recorded history. Select **Quit nxa** in the tray; the
+   helper removes the disposable checkout after the launcher exits.
 
-These checks cover provider selection, approval, cancellation, and one
-checkout write through the packaged application. They do not validate
-cloud HTTPS, upstream credentials, session persistence, or network
-policy for command descendants.
+These checks cover provider selection, automatic dispatch, Read only,
+cancellation, native no-clobber file creation, and an MXC command write.
+They do not validate standalone Server approval, cloud HTTPS, upstream
+credentials, session persistence, or network policy for command descendants.
 
 ### Try a real HTTPS model
 
@@ -166,10 +180,10 @@ and are separate from the MXC tool-network setting.
    still replies without re-entering the key. The key field stays blank
    when editing: leave it blank to keep the key or enter a new key to
    rotate it.
-5. In a disposable project, request a read and an approval-gated
-   PowerShell command. Deny the first proposal and verify no write;
-   approve the intended command and verify only its expected project
-   output. Real providers may charge for these requests.
+5. In a disposable project, request a read and a PowerShell command that
+   writes one synthetic file. In **Auto in project**, verify it runs without
+   an approval card and produces only the intended project output. Real
+   providers may charge for these requests.
 
 The app saves credential references in the provider configuration and
 keys in a separate map within its private Windows settings snapshot.

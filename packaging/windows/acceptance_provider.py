@@ -16,18 +16,36 @@ MODEL = "nxa-windows-fixture"
 TOKEN = "synthetic-nxa-local-fixture"
 TOKEN_ENV = "NXA_WINDOWS_FIXTURE_TOKEN"
 MAX_REQUEST = 1024 * 1024
-WRITE = (
-    "$f=[IO.File]::Open((Join-Path $PWD 'fixture-write.txt'),[IO.FileMode]::CreateNew);"
-    "$f.Dispose();Write-Output 'fixture created';exit 0"
-)
+
+
+def create_marker(filename):
+    return (
+        f"$f=[IO.File]::Open((Join-Path $PWD '{filename}'),[IO.FileMode]::CreateNew);"
+        "$f.Dispose();"
+    )
+
+
 SCRIPTS = {
-    "fixture write": WRITE,
-    "fixture cancel": "$ErrorActionPreference='Stop';Start-Sleep -Seconds 30;" + WRITE,
+    "fixture write": (
+        "$ErrorActionPreference='Stop';" + create_marker("fixture-write.txt")
+        + "Write-Output 'fixture created';exit 0"
+    ),
+    "fixture cancel": (
+        "$ErrorActionPreference='Stop';" + create_marker("fixture-cancel-ready.txt")
+        + "Start-Sleep -Seconds 30;" + create_marker("fixture-cancel-late.txt") + "exit 0"
+    ),
     "fixture protected": (
         "try {$f=[IO.File]::OpenRead((Join-Path $PWD '.env'));$f.Dispose();"
         "Write-Output 'unexpected protected open';exit 1}"
         "catch [UnauthorizedAccessException] {Write-Output 'protected open denied';exit 0}"
     ),
+}
+CREATE_FILE = "fixture-native-write.txt"
+CREATE_TEXT = "synthetic native write\n"
+OVERWRITE_TEXT = "this must never replace the original\n"
+FILE_REQUESTS = {
+    "fixture create": CREATE_TEXT,
+    "fixture overwrite": OVERWRITE_TEXT,
 }
 
 
@@ -40,15 +58,29 @@ def reply(payload, program):
         if isinstance(message, dict) and message.get("role") in ("user", "tool")
     ), {})
     text = latest.get("content")
-    script = SCRIPTS.get(text) if latest.get("role") == "user" and isinstance(text, str) else None
-    if script is None:
+    prompt = text if latest.get("role") == "user" and isinstance(text, str) else None
+    if prompt in FILE_REQUESTS:
+        name = "host_write"
+        arguments = {"path": CREATE_FILE, "content": FILE_REQUESTS[prompt]}
+    elif prompt in SCRIPTS:
+        name = "host_exec"
+        arguments = {"argv": [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPTS[prompt]]}
+    else:
         message = ("Synthetic tool result received; inspect the tool card for the outcome."
                    if latest.get("role") == "tool" else "Connected to the synthetic Windows provider.")
         return {"content": message}, "stop"
-    argv = [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+
+    offered = payload.get("tools")
+    if not isinstance(offered, list) or not any(
+        isinstance(tool, dict)
+        and isinstance(tool.get("function"), dict)
+        and tool["function"].get("name") == name
+        for tool in offered
+    ):
+        return {"content": f"The server did not offer {name} to the synthetic provider."}, "stop"
     return {"tool_calls": [{
-        "index": 0, "id": "fixture-command", "type": "function",
-        "function": {"name": "host_exec", "arguments": json.dumps({"argv": argv})},
+        "index": 0, "id": f"fixture-{len(messages)}", "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments)},
     }]}, "tool_calls"
 
 
@@ -139,7 +171,10 @@ def main():
         try:
             env = {**os.environ, "NXA_CONFIG": str(config), TOKEN_ENV: TOKEN}
             print(f"Choose this disposable folder in nxa: {project}", flush=True)
-            print(f"Select {MODEL}; try hello, fixture cancel, fixture protected, or fixture write.", flush=True)
+            print(f"Select {MODEL}; send hello to check the connection.", flush=True)
+            print("Send fixture write in Read only (denied, no file), then in Auto in project (no approval, marker created).", flush=True)
+            print("In Auto in project, try fixture protected and fixture cancel; see the Windows README.", flush=True)
+            print(f"Use fixture create and fixture overwrite to check native host_write ({CREATE_FILE}).", flush=True)
             print("Use Quit nxa in the tray when finished; closing the window only hides it.", flush=True)
             return subprocess.run([str(app / "nxa.exe")], cwd=app, env=env).returncode
         finally:

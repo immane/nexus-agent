@@ -10,5 +10,8 @@ installed. A complete verified installation can be reused offline.
 
 Beta command execution uses path-based isolation. NTFS hard links can give
 the same file multiple names: an allowed name may let a command read or
-write an object that also has a denied or out-of-scope name. Runtime tool
-approvals still apply. Use trusted checkouts without sensitive hard links.
+write an object that also has a denied or out-of-scope name. Use trusted
+checkouts without sensitive hard links.
+
+Auto in project runs PowerShell through MXC without per-command prompts.
+Choose Read only to block commands and file writes for the next task.

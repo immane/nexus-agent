@@ -816,6 +816,10 @@ fn main() {
     if desktop_launcher {
         server.set_desktop_launcher();
     }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if windows_beta && windows_desktop_handoff {
+        server.set_desktop_launcher();
+    }
     if let Err(error) = server.set_limits(settings.limits()) {
         eprintln!("nxa-server: invalid runtime limits ({error})");
         std::process::exit(2);
@@ -1001,7 +1005,11 @@ fn main() {
         #[cfg(not(unix))]
         {
             let tool_mode = if windows_beta {
-                "Windows Beta MXC commands (approval required)"
+                if windows_desktop_handoff {
+                    "Windows Beta MXC commands (automatic in the selected project)"
+                } else {
+                    "Windows Beta MXC commands (approval required)"
+                }
             } else {
                 "Windows project read/list only"
             };

@@ -11,6 +11,7 @@ on:
       - 'crates/nxa-server/web/**'
       - 'crates/nxa-server/tests/windows_native.rs'
       - 'crates/nxa-tools/**'
+      - 'crates/nxa-runtime/src/policy.rs'
       - 'crates/nxa-openai/**'
       - 'crates/nxa-config/**'
       - 'crates/nxa-session/**'
@@ -88,10 +89,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Check Windows Server desktop handoff
         run: cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked --features windows-beta --test behavior windows_native::
-      - name: Check approval-gated Windows Beta command port
+      - name: Check Windows Beta MXC command port and native fixtures
         run: cargo check -p nxa-tools --target x86_64-pc-windows-msvc --locked --tests --features windows-exec-beta
-      - name: Test approval-bound Windows file creation
+      - name: Test scope-bound Windows file creation
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior approved_creation_never_overwrites
+      - name: Test automatic Windows creation, read-only denial, and no-clobber
+        run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior runtime_host_write_is_automatic
       - name: Test NTFS no-clobber publication after destination check
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs staged_create_refuses_a_target_created_at_commit
       - name: Test the Windows provider TLS transport (loopback only)

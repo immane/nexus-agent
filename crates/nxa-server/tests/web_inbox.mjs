@@ -193,6 +193,22 @@ test('the draft edit control clears on Read only, disabled teamwork, or ineligib
   assert.equal(dom.toolsModeAuto.textContent, 'Windows read/list only');
   assert.equal(state.readOnlyNextTask, false);
   assert.equal(state.allowHelperEditsNextTask, false);
+  state.projects.mode = 'windows-beta';
+  state.projects.automatic_creation = true;
+  state.projects.automatic_commands = true;
+  state.allowHelperEditsNextTask = state.readOnlyNextTask = true;
+  vm.runInContext('updateToolsModeChip()', context);
+  assert.equal(dom.toolsMode.disabled, false);
+  assert.equal(state.readOnlyNextTask, true);
+  assert.equal(state.allowHelperEditsNextTask, false);
+  assert.equal(dom.allowHelperEdits.hidden, true);
+  assert.match(dom.toolsMode.title, /commands are blocked/);
+  assert.match(dom.toolsModeAuto.title, /new files run automatically.*PowerShell commands run automatically through MXC/);
+  state.projects.automatic_creation = state.projects.automatic_commands = false;
+  state.readOnlyNextTask = false;
+  vm.runInContext('updateToolsModeChip()', context);
+  assert.equal(dom.toolsModeAuto.textContent, 'Ask first · Windows Beta');
+  assert.match(dom.toolsModeAuto.title, /PowerShell commands require approval/);
 });
 
 test('child completion renders as a helper card through the safe Markdown path', () => {

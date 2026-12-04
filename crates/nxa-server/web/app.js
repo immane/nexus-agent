@@ -1518,7 +1518,13 @@ function renderProjectsList() {
     case 'windows-beta': {
       const betaNetwork = state.projects.network_access === true ? 'public egress and host loopback'
         : state.projects.network_access === false ? 'disabled (including loopback)' : 'not reported';
-      dom.projectsNote.textContent = `Windows Beta (MXC) · tool network ${betaNetwork} · startup workspace. Commands require approval; NTFS hard links are not isolated by object. File writes require approval and only create new files; direct patching is unavailable.`;
+      const creation = state.projects.automatic_creation === true
+        ? 'Tools can create new files automatically in the project.'
+        : 'Creating files requires approval.';
+      const commands = state.projects.automatic_commands === true
+        ? 'PowerShell commands run automatically through MXC.'
+        : 'Commands require approval.';
+      dom.projectsNote.textContent = `Windows Beta (MXC) · tool network ${betaNetwork} · startup workspace. ${commands} NTFS hard links are not isolated by object. ${creation} Overwrites and direct patches are unavailable.`;
       break;
     }
     default:
@@ -7408,16 +7414,18 @@ function updateToolsModeChip() {
     development: ['Auto in project', 'Project and temporary file changes and sandboxed commands run automatically. External paths ask first.'],
     strict: ['Ask first', 'Edits and commands wait for your approval. Reads stay inside the project.'],
     'windows-read-only': ['Windows read/list only', 'Project reads and listings are available. Edits and command execution are unavailable.'],
-    'windows-beta': ['Windows Beta (MXC)', 'Read and list project files. Creating a file or running a PowerShell command requires approval. Direct overwrites and patches are unavailable. NTFS hard links are not isolated by object.'],
+    'windows-beta': state.projects?.automatic_creation === true
+      ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
+      : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
     container: ['Container', 'Tools run in the configured container.'],
   };
   const entry = labels[mode];
   dom.toolsMode.hidden = !entry;
-  const canChoose = mode === 'development';
+  const canChoose = mode === 'development' || mode === 'windows-beta';
   if (!canChoose) state.readOnlyNextTask = false;
   const readOnly = canChoose && Boolean(state.readOnlyNextTask);
-  const canEdit = canChoose && !readOnly && canAllowHelperEdits();
+  const canEdit = mode === 'development' && !readOnly && canAllowHelperEdits();
   if (!canEdit) state.allowHelperEditsNextTask = false;
   if (dom.allowHelperEdits) {
     dom.allowHelperEdits.hidden = !canEdit;
@@ -7430,7 +7438,9 @@ function updateToolsModeChip() {
   const label = readOnly ? 'Read only' : state.allowHelperEditsNextTask ? 'Helper edits allowed' : entry[0];
   dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
-  dom.toolsMode.title = readOnly ? 'Read and search only. Edits and commands are blocked for the next task.' : entry[1];
+  dom.toolsMode.title = readOnly
+    ? `${mode === 'windows-beta' ? 'Read and list only.' : 'Read and search only.'} Edits and commands are blocked for the next task.`
+    : entry[1];
   dom.toolsModeAuto.textContent = entry[0];
   dom.toolsModeAuto.title = entry[1];
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));

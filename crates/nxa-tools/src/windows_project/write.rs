@@ -1,4 +1,4 @@
-//! Approval-gated creation only. There is no overwrite or patch fallback.
+//! Runtime-authorized creation only. There is no overwrite or patch fallback.
 
 use super::*;
 use nxa_core::Limits;
@@ -12,7 +12,7 @@ pub fn windows_workspace_create_tool(root: &Path) -> Result<ToolRegistration, Ag
     let roots = bind_roots(root, &profile()?, true)?;
     let spec = ToolSpec::new(
         ToolId::new(TOOL, M0_REVISION).expect("static tool identity"),
-        "Create a new UTF-8 project file at a relative, slash-separated path. Parent directories must already exist and the last component must be ASCII. Requires approval. Existing entries, including aliases, are never overwritten.",
+        "Create a new UTF-8 project file at a relative, slash-separated path. Parent directories must already exist and the last component must be ASCII. Existing entries, including aliases, are never overwritten.",
         SCHEMA,
     )?;
     Ok(ToolRegistration::mutation(Arc::new(ProjectCreate {

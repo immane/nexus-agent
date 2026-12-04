@@ -8,7 +8,7 @@ use crate::windows_beta_args::{POWERSHELL_OPTIONS, validate};
 use super::*;
 
 /// The production ToolPort for one host-bound Windows Beta checkout. It
-/// neither uses the fixture witness nor grants approval at registration.
+/// does not use the fixture witness; Runtime selects the authority policy.
 pub struct WindowsBetaExec {
     command: BetaCommand,
     network: NetworkPolicy,
@@ -29,7 +29,7 @@ impl WindowsBetaExec {
         let spec = ToolSpec::new(
             ToolId::new("host_exec", M0_REVISION).expect("static tool identity"),
             format!(
-                "Run an approval-gated Windows Beta command in the project. \
+                "Run a Windows Beta command in the selected project through MXC. \
                  Pass argv beginning with {} followed in order by {}, then exactly one script \
                  string without control characters. MXC uses path-based isolation; NTFS hard \
                  links are not isolated by object.",
@@ -85,7 +85,7 @@ impl WindowsBetaExec {
         else {
             return not_started(
                 Denied,
-                "Windows Beta command does not match its approved scope",
+                "Windows Beta command does not match its authorized scope",
             );
         };
         launch_outcome(
@@ -131,5 +131,10 @@ mod tests {
         );
         let scope = Policy::m0_test().approval_scope(&call).unwrap();
         assert!(validate(&args, image, scope.as_str()).is_some());
+        let automatic = Policy::windows_beta()
+            .authorize_with_directories(&call, &[], nxa_core::ToolAccess::Process)
+            .unwrap();
+        assert_eq!(automatic, scope);
+        assert!(validate(&args, image, automatic.as_str()).is_some());
     }
 }

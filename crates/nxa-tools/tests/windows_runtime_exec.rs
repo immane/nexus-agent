@@ -55,6 +55,80 @@ fn cancellation_of_approved_run_reaches_active_mxc() -> io::Result<()> {
     exercise("runtime-cancelled", Decision::CancelActive)
 }
 
+#[test]
+#[ignore = "run through mxc-beta-probe.ps1 -RuntimeApproval"]
+fn workspace_powershell_runs_without_approval_and_is_blocked_in_read_only() -> io::Result<()> {
+    let fixture = Fixture::new("runtime-workspace")?;
+    let fixed_call = fixture.call(MARKER);
+    // The adapter independently expects the exact same scope used by strict
+    // approval; only the desktop authorization policy changes.
+    let strict = Policy::m0_test();
+    let preview = strict.approval_preview(&fixed_call).unwrap();
+    let registration = fixture_runtime_host_exec(
+        fixture.paths()?,
+        &offline_settings(),
+        fixed_call.args().clone(),
+        strict.approval_scope(&fixed_call).unwrap(),
+    )
+    .unwrap();
+    let marker = fixture.checkout.join("launched");
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?
+        .block_on(async {
+            for read_only in [true, false] {
+                let provider = Arc::new(FakeProvider::new(vec![
+                    tool_turn(vec![candidate(
+                        "item-0",
+                        "provider-call",
+                        "host_exec",
+                        fixed_call.args().as_str(),
+                    )]),
+                    stop_turn("fixture done"),
+                ]));
+                let (runtime, mut events) = Runtime::try_new(
+                    RuntimeConfig {
+                        limits: Limits::m0_test(),
+                        policy: Policy::windows_beta(),
+                        has_approval_handler: true,
+                    },
+                    provider,
+                    vec![ToolRegistration::process(registration.port().clone())],
+                )
+                .unwrap();
+                let submit = runtime
+                    .submit(
+                        SubmitCommand::new(
+                            request("submit"),
+                            SessionId::new("runtime-mxc-workspace").unwrap(),
+                            "Run the synthetic fixture.",
+                            "m0-test",
+                        )
+                        .unwrap()
+                        .with_read_only(read_only),
+                    )
+                    .await;
+                assert_eq!(submit.reply(), CommandReply::Accepted);
+                let run = submit.run().unwrap();
+                let (outcome, terminal) =
+                    await_result(&mut events, run, None, &preview, !read_only).await;
+                assert_eq!(terminal, RunOutcome::Completed);
+                if read_only {
+                    assert_eq!(outcome.status(), ExecutionStatus::Denied, "{outcome:?}");
+                    assert_eq!(outcome.effect(), EffectState::NotStarted);
+                    assert!(!marker.try_exists()?);
+                } else {
+                    assert_eq!(outcome.status(), ExecutionStatus::Succeeded, "{outcome:?}");
+                    assert_eq!(outcome.evidence(), Evidence::HostObserved);
+                    assert_eq!(fs::read(&marker)?, [42]);
+                }
+                fixture.assert_no_requests()?;
+            }
+            Ok(())
+        })
+}
+
 #[derive(Clone, Copy)]
 enum Decision {
     Deny,
@@ -234,7 +308,7 @@ fn exercise(name: &str, decision: Decision) -> io::Result<()> {
             let (outcome, terminal) = await_result(
                 &mut events,
                 run,
-                &notice.call,
+                Some(&notice.call),
                 &preview,
                 decision.launches(),
             )
@@ -308,28 +382,33 @@ async fn await_approval(events: &mut EventStreams, run: &RunId) -> ApprovalNotic
 async fn await_result(
     events: &mut EventStreams,
     run: &RunId,
-    call: &CallId,
+    call: Option<&CallId>,
     preview: &str,
     launched: bool,
 ) -> (ToolOutcome, RunOutcome) {
-    let mut started = false;
+    let mut started = None;
     let mut outcome = None;
     loop {
         match next_event(events, run).await.payload() {
-            EventPayload::ApprovalRequired(_) => panic!("unexpected second approval"),
+            EventPayload::ApprovalRequired(_) => {
+                panic!("unexpected approval while awaiting result")
+            }
             EventPayload::ToolStarted(info) => {
-                assert_eq!(&info.call, call);
+                if let Some(call) = call {
+                    assert_eq!(&info.call, call);
+                }
                 assert_eq!(info.tool.name(), "host_exec");
                 assert_eq!(info.args_preview.as_deref(), Some(preview));
-                assert!(!started);
-                started = true;
+                assert!(started.replace(info.call.clone()).is_none());
             }
             EventPayload::ToolFinished(info) => {
-                assert_eq!(&info.call, call);
+                if let Some(call) = call.or(started.as_ref()) {
+                    assert_eq!(&info.call, call);
+                }
                 assert!(outcome.replace(info.outcome.clone()).is_none());
             }
             EventPayload::RunFinished(finished) => {
-                assert_eq!(started, launched);
+                assert_eq!(started.is_some(), launched);
                 return (outcome.expect("missing tool outcome"), finished.outcome());
             }
             _ => {}
