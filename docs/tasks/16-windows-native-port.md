@@ -1774,6 +1774,22 @@ or the observed connection result from distinct child exit codes.
 Listener markers remain an independent check for both processes. Rerun
 only `-NetworkMapping`; do not treat the initial result as a pass.
 
+**Network mapping follow-up result at `f1862ce` (2026-12-04).** The focused
+rerun passed in 5.35s with exit `0`:
+
+```text
+Windows MXC network mapping: network-before connected for parent and child
+Windows MXC network mapping: network-denied blocked for parent and child
+Windows MXC network mapping: network-after connected for parent and child
+```
+
+The parent and child now agree in all three trials: both connect in the two
+enabled controls and neither connects in the disabled trial. The request
+store was checked after each call. No cleanup warning or fixture directory
+remained. This clears the initial `70d2fb9` child-result failure and verifies
+wiring through the internal ToolPort only; frontend CLI, Server, and Server →
+Web network acceptance remain separate.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
