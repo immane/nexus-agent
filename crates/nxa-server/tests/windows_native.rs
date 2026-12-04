@@ -145,13 +145,14 @@ fn unavailable_modes_fail_before_listening() -> io::Result<()> {
 fn desktop_handoff_reports_owned_ephemeral_port_and_one_use_auth() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let launched = fixture
-        .command()
+        .desktop_command()
         .args(["--tools", "fake"])
-        .env("NXA_WINDOWS_DESKTOP_HANDOFF", "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let mut child = ServerChild(launched);
+    child.0.stdin.take().unwrap().write_all(TOKEN.as_bytes())?;
     let stdout = child.0.stdout.take().unwrap();
     let (ready, wait) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -208,14 +209,18 @@ fn desktop_handoff_reports_owned_ephemeral_port_and_one_use_auth() -> io::Result
 #[test]
 fn desktop_handoff_refuses_a_fixed_port() -> io::Result<()> {
     let fixture = Fixture::new()?;
-    let (status, stderr) = refused(
-        fixture
-            .command()
-            .env("NXA_WINDOWS_DESKTOP_HANDOFF", "1")
-            .args(["--port", "8471"]),
-    )?;
+    let (status, stderr) = refused(fixture.desktop_command().args(["--port", "8471"]))?;
     assert_eq!(status, Some(2));
-    assert!(stderr.contains("handoff requires an ephemeral port and authentication"));
+    assert!(stderr.contains("handoff requires an ephemeral port and private stdin credential"));
+    Ok(())
+}
+
+#[test]
+fn desktop_handoff_refuses_a_missing_private_credential() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let (status, stderr) = refused(&mut fixture.desktop_command())?;
+    assert_eq!(status, Some(1));
+    assert!(stderr.contains("handoff credential is missing or invalid"));
     Ok(())
 }
 
@@ -258,27 +263,35 @@ impl Fixture {
         Ok(fixture)
     }
 
-    fn command(&self) -> Command {
+    fn base_command(&self) -> Command {
         let mut command = Command::new(SERVER);
         command
             .current_dir(&self.root)
             .env("USERPROFILE", self.root.join("profile"))
             .env("LOCALAPPDATA", self.root.join(r"profile\AppData\Local"))
-            .env("NXA_NATIVE_SERVER_TEST_TOKEN", TOKEN)
             .env_remove("NXA_DESKTOP_LAUNCHER")
             .env_remove("NXA_WINDOWS_DESKTOP_HANDOFF")
-            .args([
-                "--port",
-                "0",
-                "--auth-token-env",
-                "NXA_NATIVE_SERVER_TEST_TOKEN",
-            ])
+            .args(["--port", "0"])
             .arg("--config")
             .arg(self.root.join("config.json"))
             .arg("--base-config")
             .arg(self.root.join("base.jsonc"))
             .stdin(Stdio::null())
             .stdout(Stdio::null());
+        command
+    }
+
+    fn command(&self) -> Command {
+        let mut command = self.base_command();
+        command
+            .env("NXA_NATIVE_SERVER_TEST_TOKEN", TOKEN)
+            .args(["--auth-token-env", "NXA_NATIVE_SERVER_TEST_TOKEN"]);
+        command
+    }
+
+    fn desktop_command(&self) -> Command {
+        let mut command = self.base_command();
+        command.env("NXA_WINDOWS_DESKTOP_HANDOFF", "1");
         command
     }
 }

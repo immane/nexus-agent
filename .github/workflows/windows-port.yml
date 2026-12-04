@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/windows-port.yml'
       - 'crates/nxa-windows/**'
+      - 'crates/nxa-server/src/main.rs'
+      - 'crates/nxa-server/tests/windows_native.rs'
+      - 'packaging/windows/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -62,3 +65,22 @@ jobs:
           path: ${{ runner.temp }}/nxa-windows-probe-artifact/
           if-no-files-found: error
           retention-days: 14
+
+  desktop-build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Windows Server desktop handoff
+        run: cargo check -p nxa-server --target x86_64-pc-windows-msvc --locked --bin nxa-server --test behavior
+      - name: Build native desktop process owner and tray without WebView2
+        shell: pwsh
+        run: |
+          cmake -S packaging/windows -B target/windows-desktop-check -A x64 -DNXA_BUILD_WORKSPACE_VIEW=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build target/windows-desktop-check --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir target/windows-desktop-check -C Release --output-on-failure

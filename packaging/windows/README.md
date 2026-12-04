@@ -32,12 +32,13 @@ not the runtime:
 ```powershell
 cmake -S packaging/windows -B target/windows-desktop -A x64 `
     -DNXA_WEBVIEW2_SDK=C:/path/to/extracted-sdk
-cmake --build target/windows-desktop --config Release --target nxa-workspace-view
+cmake --build target/windows-desktop --config Release `
+    --target nxa-workspace-view nxa-tray nxa-owned-server
 ```
 
 Before producing `nxa.exe`, connect the parent window, the private
-profile directory, the tray actions, an owned authenticated Server,
-one-use login, and startup/close diagnostics.
+profile directory, the tray actions, the owned Server, and startup/close
+diagnostics. Keep blocking login and stop operations off the UI thread.
 
 `nxa-tray` supplies the Windows notification icon and menu. The icon is the
 existing green `>` from `docs/icons/nxa-icon.ico`, embedded in the final
@@ -46,15 +47,23 @@ will use **Open nxa** to restore the window and **Quit nxa** to exit, and
 enable project, restart, and log actions only when supported. If Explorer
 restarts and the icon cannot be restored, the window is shown again.
 
-The Server's Windows launcher handoff emits a credential-free
-`NXA_DESKTOP_READY_V1 <port>` record after successful startup, only with
-`NXA_WINDOWS_DESKTOP_HANDOFF=1`, `--port 0`, and bearer authentication.
-The launcher must read it from its own child's stdout pipe, not discover
-an existing listener. `server_ready.h` checks this record; the future
-process owner must impose a deadline and retain the child handle. Exchange
-a one-use login code through the existing authenticated Server endpoints
-before opening the workspace. Do not put the bearer in an argument,
-navigation URL, or log.
+`nxa-owned-server` starts the trusted package's sibling `nxa-server.exe`
+without a shell or PATH lookup. It holds the package directory chain and
+the image during launch, passes a fresh bearer through the child's private
+stdin, and never puts it in an argument, environment variable, URL or log.
+With `NXA_WINDOWS_DESKTOP_HANDOFF=1` and `--port 0`, the Server emits a
+credential-free `NXA_DESKTOP_READY_V1 <port>` on its stdout pipe. The owner
+accepts only that bounded record from its child, with a deadline; it never
+adopts an existing listener. It issues a one-use login via direct loopback
+HTTP without a proxy or redirects. Only the one-use code goes in the
+workspace URL fragment.
+
+The child is assigned to a kill-on-close Windows job at creation. Before
+restarting, confirm the owned Server exited; this is not confirmation of
+graceful tool cancellation or descendant request cleanup. Validate the
+combined launcher and MXC job behavior on Windows before shipping. The
+current owner does not capture service logs; its caller still needs to
+surface startup failures and runtime requirements in the window.
 
 Review WebView2's system policy overrides
 before release; the window layer already refuses inherited environment

@@ -2661,10 +2661,14 @@ documentation; it does not change the Stable gate.
       tokens out of command arguments, navigation URLs, and logs. Do not
       kill or adopt an unrelated listener to resolve a port conflict.
       Windows now has a [child readiness record and tray control](../../packaging/windows/README.md#desktop-shell-development).
-      The tray embeds the existing green `>` icon. The launcher still needs
-      to wire **Open nxa**, **Restart Service**, and **Quit nxa** to the
-      window and owned child. Include close-to-tray, reopen, Explorer
-      restart, and exit cleanup in the packaged acceptance batch.
+      The tray embeds the existing green `>` icon. A native process owner
+      now binds the packaged Server, passes the bearer via private stdin,
+      and checks bounded readiness and one-use login. Its kill-on-close job
+      is not a graceful tool cleanup receipt; confirm the job is compatible
+      with MXC in the combined test. The launcher still needs to wire
+      **Open nxa**, **Restart Service**, and **Quit nxa** to the window and
+      owned child. Include close-to-tray, reopen, Explorer restart, and
+      exit cleanup in the packaged acceptance batch.
 - [ ] Restrict embedded navigation to the local app origin; handle external
       links outside the privileged desktop surface. Verify native folder
       selection, close/reopen, logout, restart, and process cleanup. Use

@@ -542,7 +542,10 @@ fn main() {
         }
     }
     let needs_auth = tools_real || !config.providers().is_empty();
-    let token = match auth_token_env.as_deref() {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let windows_desktop_handoff =
+        std::env::var_os("NXA_WINDOWS_DESKTOP_HANDOFF").is_some_and(|value| value == "1");
+    let env_token = || match auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
             Ok(value) => match nxa_server::server::validate_auth_token(&value) {
                 Ok(()) => Some(value),
@@ -563,15 +566,28 @@ fn main() {
         None => None,
     };
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let windows_desktop_handoff =
-        std::env::var_os("NXA_WINDOWS_DESKTOP_HANDOFF").is_some_and(|value| value == "1");
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if windows_desktop_handoff && (port != 0 || token.is_none()) {
-        eprintln!(
-            "nxa-server: Windows desktop handoff requires an ephemeral port and authentication"
-        );
-        std::process::exit(2);
-    }
+    let token = if windows_desktop_handoff {
+        use std::io::Read;
+
+        if port != 0 || auth_token_env.is_some() {
+            eprintln!(
+                "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
+            );
+            std::process::exit(2);
+        }
+        let mut credential = [0; 64];
+        if std::io::stdin().lock().read_exact(&mut credential).is_err()
+            || !credential.iter().all(u8::is_ascii_hexdigit)
+        {
+            eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
+            std::process::exit(1);
+        }
+        Some(String::from_utf8(credential.to_vec()).expect("verified ASCII"))
+    } else {
+        env_token()
+    };
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    let token = env_token();
     let session_store = session_store.map(|directory| {
         let store = nxa_session::FileSessionStore::open(&directory).unwrap_or_else(|_| {
             eprintln!("nxa-server: cannot open session store");
