@@ -28,6 +28,8 @@ pub enum AppDataArea {
     WebView,
     #[cfg(feature = "mxc-internal")]
     MxcRequests,
+    #[cfg(feature = "mxc-component")]
+    MxcRuntime,
 }
 
 impl AppDataArea {
@@ -39,6 +41,8 @@ impl AppDataArea {
             Self::WebView => "webview",
             #[cfg(feature = "mxc-internal")]
             Self::MxcRequests => "mxc",
+            #[cfg(feature = "mxc-component")]
+            Self::MxcRuntime => "mxc-runtime-1.1.0",
         }
     }
 }

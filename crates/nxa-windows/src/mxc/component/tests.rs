@@ -87,6 +87,22 @@ fn refuses_a_link_with_an_expected_member_name() {
 }
 
 #[test]
+fn recognizes_complete_and_partial_installations_but_rejects_changed_members() {
+    let digests = FILES.map(|(_, data)| hash(data));
+    let inspect = |entries: &[(&str, &[u8])]| {
+        missing_members(&digests, |name, _| {
+            Ok(entries
+                .iter()
+                .find(|&&(entry, _)| entry == name)
+                .map(|&(_, content)| content.to_vec()))
+        })
+    };
+    assert_eq!(inspect(&FILES).unwrap(), [false; 3]);
+    assert_eq!(inspect(&FILES[..2]).unwrap(), [false, false, true]);
+    assert!(inspect(&[(FILES[0].0, b"wrong license")]).is_err());
+}
+
+#[test]
 #[ignore = "supply the exact candidate via NXA_MXC_COMPONENT_ZIP"]
 fn verifies_the_real_candidate_without_launching_it() {
     let path = env::var_os("NXA_MXC_COMPONENT_ZIP").expect("set NXA_MXC_COMPONENT_ZIP");
@@ -98,4 +114,7 @@ fn verifies_the_real_candidate_without_launching_it() {
         .unwrap();
     let component = verify_archive(&bytes).unwrap();
     assert_eq!(component.files().count(), 3);
+    for ((_, data), digest) in component.files().zip(MEMBER_DIGESTS) {
+        assert_eq!(hash(data), digest);
+    }
 }

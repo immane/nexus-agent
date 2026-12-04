@@ -43,7 +43,7 @@ mod ephemeral;
 pub(crate) use ephemeral::EphemeralFile;
 
 // The canonical 8.3 spelling needs no automatic short-name alias.
-const WRITER_LOCK: &str = "NXA.LCK";
+pub(crate) const WRITER_LOCK: &str = "NXA.LCK";
 
 /// An app-owned NTFS directory with an explicit, protected current-user DACL.
 ///
@@ -88,6 +88,11 @@ impl PrivateDirectory {
 
     pub(crate) fn identity(&self) -> io::Result<FileIdentity> {
         file_identity(&self.directory)
+    }
+
+    #[cfg(any(feature = "mxc-internal", feature = "mxc-component"))]
+    pub(crate) fn dos_path(&self) -> io::Result<std::path::PathBuf> {
+        super::names::dos_path(&self.directory)
     }
 
     /// Read a bounded private regular file. Only a missing leaf yields `None`.

@@ -11,10 +11,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::{BoundRoot, FileIdentity, file_identity, open_metadata_entry, split_child};
 
+#[cfg(any(feature = "mxc-internal", feature = "mxc-component"))]
+use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
 #[cfg(feature = "mxc-internal")]
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    VOLUME_NAME_DOS,
 };
 
 const MAX_PATH_BUFFER: usize = 32_768;
@@ -93,7 +94,7 @@ pub(crate) struct HeldEntry {
     _parents: Vec<File>,
 }
 
-#[cfg(feature = "mxc-internal")]
+#[cfg(any(feature = "mxc-internal", feature = "mxc-component"))]
 pub(super) fn dos_path(file: &File) -> io::Result<PathBuf> {
     let path = normalized_name(file, VOLUME_NAME_DOS)?;
     let text = path.to_str().ok_or_else(changed_name)?;

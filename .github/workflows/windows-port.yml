@@ -28,6 +28,8 @@ jobs:
           components: clippy
       - name: Check Windows probe lints
         run: cargo clippy -p nxa-windows --target x86_64-pc-windows-msvc --locked --all-targets -- -D warnings
+      - name: Check private MXC component installation
+        run: cargo check -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --tests --features mxc-component,mxc-internal
       - name: Compile, link, and stage the x64 probe
         shell: pwsh
         run: |

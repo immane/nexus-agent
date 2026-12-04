@@ -1,7 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::PathBuf;
 
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
@@ -11,7 +10,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::{PrivateDirectory, SecurityDescriptor, data_component, not_private, verify_descriptor};
-use crate::ntfs::{file_stamp, names, open_at, open_at_with_security};
+use crate::ntfs::{file_stamp, open_at, open_at_with_security};
 
 /// The writer is also the lease: no name-based reopen by the host, and no
 /// other opener may request write/delete access while it is held. Named
@@ -23,10 +22,6 @@ pub(crate) struct EphemeralFile<'a> {
 }
 
 impl PrivateDirectory {
-    pub(crate) fn dos_path(&self) -> io::Result<PathBuf> {
-        names::dos_path(&self.directory)
-    }
-
     pub(crate) fn create_ephemeral(&self, name: &OsStr) -> io::Result<EphemeralFile<'_>> {
         let leaf = data_component(name)?;
         let security = SecurityDescriptor::current_user()?;

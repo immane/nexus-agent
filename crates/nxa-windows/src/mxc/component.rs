@@ -7,6 +7,11 @@ use zip::{CompressionMethod, ZipArchive};
 
 use super::PINNED_EXECUTOR_SHA256;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod install;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use install::InstalledComponent;
+
 pub const ASSET_NAME: &str = "nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip";
 /// Acquisition must enforce this limit while reading, not just after download.
 pub const MAX_ARCHIVE_BYTES: usize = 8 * 1024 * 1024;
@@ -22,6 +27,43 @@ const MEMBERS: [(&str, usize); 3] = [
     ("manifest.json", 16 * 1024),
     ("wxc-exec.exe", 32 * 1024 * 1024),
 ];
+
+#[cfg(any(
+    test,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+const MEMBER_DIGESTS: [[u8; 32]; MEMBERS.len()] = [
+    [
+        0xd9, 0xa1, 0xb1, 0xe3, 0x0d, 0x63, 0x3d, 0x57, 0x32, 0xea, 0x18, 0xe3, 0xcb, 0xa9, 0x53,
+        0x8d, 0x29, 0x3e, 0xbc, 0x53, 0xe1, 0xa9, 0xe4, 0xe9, 0x6a, 0xb7, 0x39, 0xe0, 0xc5, 0xc4,
+        0xf1, 0xcb,
+    ],
+    [
+        0xac, 0xe7, 0x86, 0xfa, 0x7b, 0x13, 0xef, 0x21, 0xdd, 0x57, 0xf8, 0xf6, 0x84, 0x56, 0xda,
+        0xd5, 0xf7, 0x9c, 0xaf, 0x94, 0xe0, 0xfb, 0xac, 0xa4, 0x71, 0x42, 0x79, 0x3a, 0xca, 0x95,
+        0x61, 0x31,
+    ],
+    PINNED_EXECUTOR_SHA256,
+];
+
+#[cfg(any(
+    test,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+fn missing_members(
+    digests: &[[u8; 32]; MEMBERS.len()],
+    read: impl Fn(&str, usize) -> io::Result<Option<Vec<u8>>>,
+) -> io::Result<[bool; MEMBERS.len()]> {
+    let mut missing = [false; MEMBERS.len()];
+    for (i, &(name, limit)) in MEMBERS.iter().enumerate() {
+        match read(name, limit)? {
+            Some(bytes) if hash(&bytes) == digests[i] => {}
+            Some(_) => return Err(invalid("installed MXC component digest mismatch")),
+            None => missing[i] = true,
+        }
+    }
+    Ok(missing)
+}
 
 /// A verified inventory with fixed install names, never archive-supplied paths.
 pub struct VerifiedComponent([Vec<u8>; MEMBERS.len()]);

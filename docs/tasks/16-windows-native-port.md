@@ -2585,8 +2585,19 @@ candidate size evidence, not a published asset or a native launch result.
 Retain that exact ZIP for the combined acceptance build: the
 `nxa-windows/mxc-component` verifier checks the embedded archive digest
 before opening it, accepts only the three bounded entries, and checks the
-executor against the same pin used by the launcher. It does not install
-anything or enable a Server mode.
+executor against the same pin used by the launcher.
+
+The Windows `InstalledComponent` entry point wires that verifier into
+the existing owner-only NTFS storage, under
+`Local AppData\nxa\mxc-runtime-1.1.0`. It reuses a complete verified install
+without calling the acquisition callback. With an exclusive writer, it
+verifies any partial install and the entire incoming archive before
+publishing missing files without replacement, with the EXE last. It
+refuses changed files or unexpected entries (including DLLs) rather than
+repairing them in place. No file from an incomplete installation is
+handed to the launcher. This is a private cache, not protection against
+arbitrary code already running as the same Windows user. The fixed GitHub
+transport and Server startup caller are not connected yet.
 
 **Combined Windows acceptance.** Keep the candidate ZIP for the packaged
 Windows application test; do not schedule a separate component-only run.

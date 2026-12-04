@@ -9,6 +9,8 @@ mod create;
 mod directory;
 mod names;
 mod private;
+#[cfg(feature = "mxc-component")]
+pub(crate) use private::WRITER_LOCK;
 
 pub use directory::{
     DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
