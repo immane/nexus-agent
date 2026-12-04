@@ -95,6 +95,8 @@ jobs:
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior approved_creation_never_overwrites
       - name: Test automatic Windows creation, read-only denial, and no-clobber
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior runtime_host_write_is_automatic
+      - name: Test bounded Windows search and protected entries
+        run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior workspace_search_is_bounded
       - name: Test NTFS no-clobber publication after destination check
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs staged_create_refuses_a_target_created_at_commit
       - name: Test the Windows provider TLS transport (loopback only)

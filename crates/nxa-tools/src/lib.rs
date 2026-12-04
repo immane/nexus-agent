@@ -11,8 +11,9 @@
 //! approvals, not the adapters.
 //! `host_exec` runs only behind an available mandatory
 //! platform sandbox and never falls back to an unsandboxed process.
-//! Windows x64 MSVC currently exposes only project-local `host_read` and
-//! `host_list` via [`project_read_tools`]; no frontend is composed here.
+//! On Windows x64 MSVC, `project_read_tools` exposes project-local reads
+//! and listings. The Beta frontend also composes native search and
+//! create-only writes with sandboxed MXC PowerShell.
 //!
 //! # Unix jail model
 //!
@@ -83,15 +84,15 @@ pub mod plugins;
 mod windows_project;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_read;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use windows_project::{ProjectImageReader, project_read_tools, windows_workspace_read_tools};
 #[cfg(all(
     target_os = "windows",
     target_arch = "x86_64",
     target_env = "msvc",
     feature = "windows-exec-beta"
 ))]
-pub use windows_project::windows_workspace_create_tool;
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use windows_project::{project_read_tools, windows_workspace_read_tools};
+pub use windows_project::{windows_workspace_create_tool, windows_workspace_search_tool};
 
 #[cfg(all(
     target_os = "windows",

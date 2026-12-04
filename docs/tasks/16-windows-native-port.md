@@ -2127,10 +2127,12 @@ also tests Read only, automatic creation and overwrite refusal through the
 Web UI. Neither test is an acceptance gate for `host_patch` or
 existing-file replacement.
 
-- [ ] Bring up bounded read/list/search, project-image access, and scoped
-      Skills. Test spaces, Unicode, long paths, drive boundaries, case aliases,
-      and rejection or safe handling of links, junctions, other reparse
-      points, and device/UNC paths.
+- [ ] Port scoped Skills. Bounded native read/list/search, authenticated
+      `@` project browsing and project-image access are implemented.
+      Search and previews reuse the protected read boundary; verify the
+      latest composition on Windows. Retain coverage for spaces, Unicode,
+      long paths, drive boundaries, case aliases, links, reparse points and
+      device/UNC paths.
 - [ ] Add write/patch with the existing no-clobber, exact-match, and stale
       content guarantees. Verify concurrent edits, hard links, locked files,
       replacement failures and cleanup, and preservation of supported
@@ -2691,10 +2693,13 @@ The packaged desktop now binds the Runtime session store to the startup
 checkout's NTFS identity and uses the private Windows source and operation
 journals. Listing and deletion stay within that checkout's store;
 interrupted deletion is reconciled under its writer lock. Restore reads
-recorded source history, not operation evidence or approval state. Verify
-refresh and process restart with a disposable project, plus refusal to
-list its sessions after switching projects. A completed native batch and
-packaged check are still required.
+recorded source history, not operation evidence or approval state. The
+last viewed session is saved separately in the same project store and
+can reopen across loopback port changes. The selection does not open a
+runtime or grant tool access, and the Server ignores it if the session
+is no longer listed. Verify refresh, restart, automatic opening and
+checkout switching in the latest packaged app; native acceptance is still
+required.
 
 **Package-layout diagnostic if the combined run fails to launch MXC.**
 Transfer the candidate ZIP and its

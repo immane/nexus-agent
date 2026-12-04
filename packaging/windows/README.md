@@ -59,8 +59,11 @@ Evergreen Runtime prompts for the official download page only. The
 launcher never installs it or falls back to opening the workspace in a
 regular browser. Process start, login and stop run off the window thread.
 
-Windows Beta registers `host_read`, `host_list`, `host_write`, and
-`host_exec`. In the desktop app, **Auto in project** runs PowerShell
+Windows Beta registers `host_read`, `host_list`, `host_search`,
+`host_write`, and `host_exec`. The Web app can browse project files with
+`@` and preview project-relative images. Search scans bounded UTF-8 text
+for a literal, case-sensitive match; large trees can return truncated
+results. In the desktop app, **Auto in project** runs PowerShell
 through MXC and lets `host_write` create new files without per-call prompts.
 The standalone strict Server still asks. **Read only** blocks file
 creation and commands for that task. `host_write` accepts
@@ -154,7 +157,10 @@ alone, and never executes the proposed commands itself.
    would have finished.
 6. Send `fixture protected`. Without an approval card, the result should
    report `protected open denied` without disclosing the sentinel.
-7. Delete the synthetic conversations from the sidebar if you do not want
+7. Send `fixture search`. Check only `fixture-example.txt` matches and
+   `.env` is not listed. Type `@` to browse the project, then clear the
+   draft and send `fixture image`; check the green square appears.
+8. Delete the synthetic conversations from the sidebar if you do not want
    to keep their recorded history. Select **Quit nxa** in the tray; the
    helper removes the disposable checkout after the launcher exits.
 
@@ -175,7 +181,10 @@ and are separate from the MXC tool-network setting.
 2. Open **Settings → Providers**. Pick a provider preset or enter a custom
    endpoint. Choose **Save API key locally**, enter your key, and save the provider.
 3. Under **Models**, add the vendor model ID and select that model instead
-   of **Demo script**. Send a plain message and verify a streamed reply.
+   of **Demo script**. Leave the optional display name blank and verify
+   the picker shows the ID. Send a plain message and verify a streamed
+   reply. Use a separate disposable model entry to check ID editing and
+   deletion without modifying the working model.
 4. Choose **Quit nxa** from the tray, reopen the app, and verify the model
    still replies without re-entering the key. The key field stays blank
    when editing: leave it blank to keep the key or enter a new key to
@@ -199,11 +208,11 @@ remain unavailable in this Beta slice.
 ### Conversation history
 
 The packaged Windows Beta enables private history by default. Refreshing
-the page while the Server keeps running reopens the last saved session.
-After quitting and starting again, reopen the same checkout and choose the
-conversation from the sidebar. If the previous model is unavailable or
-the new WebView origin has no saved model selection, select a model before
-sending another message.
+the page or relaunching into the same checkout automatically opens the last
+viewed saved session, including when the new Server uses a different port.
+Selecting **New session** clears the last-view selection. If the previous
+model is unavailable or not remembered by the new WebView origin, select a
+model before sending another message.
 
 History is scoped to the NTFS checkout, not a project label, and kept
 outside the project. The standalone Windows Server does not accept an
@@ -213,10 +222,12 @@ An unsubmitted composer draft is not saved. Data from earlier builds
 that ran with history disabled cannot be recovered. Each checkout can
 keep up to 64 saved sessions; delete an old session to free a slot.
 
-For package acceptance, send a synthetic message and wait for the reply,
-then refresh and check both are visible. Quit, reopen the same checkout,
-and reopen the thread from the sidebar. Finally open a different disposable
-checkout and confirm the thread is not listed there.
+For package acceptance, run the loopback provider helper with `--relaunch`
+and leave a synthetic conversation open. Refresh and confirm its history
+is visible. Quit from the tray, choose the same checkout on relaunch, and
+check that the conversation opens without picking it from the sidebar.
+Finally open a different disposable checkout and confirm the thread is
+neither opened nor listed there.
 
 ### Supply a read-only provider file instead
 

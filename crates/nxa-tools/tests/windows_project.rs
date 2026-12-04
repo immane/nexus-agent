@@ -481,6 +481,82 @@ fn approved_creation_never_overwrites_or_follows_redirects() -> io::Result<()> {
 
 #[cfg(feature = "windows-exec-beta")]
 #[test]
+fn workspace_search_is_bounded_and_omits_protected_entries() -> io::Result<()> {
+    fixture(
+        "workspace_search_is_bounded_and_omits_protected_entries",
+        |base| {
+            let project = base.join("project");
+            let nested = project.join("src");
+            let outside = base.join("outside");
+            fs::create_dir_all(&nested)?;
+            fs::create_dir(&outside)?;
+            fs::write(
+                nested.join("main.txt"),
+                "header\r\nneedle café\r\nNeedle\r\n",
+            )?;
+            fs::write(project.join(".env"), "needle protected fixture")?;
+            fs::write(outside.join("sentinel.txt"), "needle outside fixture")?;
+            fs::hard_link(outside.join("sentinel.txt"), nested.join("alias.txt"))?;
+            fs::write(nested.join("binary.txt"), b"needle \0\xff")?;
+            junction(&project, "portal", outside.to_str().unwrap())?;
+            let settings = ToolsSettings::default();
+            let registered =
+                [nxa_tools::windows_workspace_search_tool(&project, &settings).unwrap()];
+            assert_eq!(registered[0].access(), ToolAccess::Read);
+            let search = |path: &str, query: &str, context: &ToolContext| {
+                execute(
+                    &registered,
+                    "host_search",
+                    serde_json::json!({ "path":path, "query":query }),
+                    context,
+                )
+            };
+            let result = search(".", "needle", &context(1024));
+            assert_eq!(result.status(), ExecutionStatus::Succeeded);
+            assert_eq!(result.content(), "src/main.txt:2:needle café\n");
+            assert!(!result.is_truncated());
+            assert_eq!(
+                search("src", "needle", &context(1024)).content(),
+                "main.txt:2:needle café\n"
+            );
+            assert_denied(search("portal", "needle", &context(1024)));
+            assert_denied(search("../outside", "needle", &context(1024)));
+            assert_ne!(
+                search(".", "", &context(1024)).status(),
+                ExecutionStatus::Succeeded
+            );
+            let token = CancellationToken::new();
+            token.cancel();
+            assert_eq!(
+                search(
+                    ".",
+                    "needle",
+                    &context(1024).with_control(token, Instant::now() + Duration::from_secs(1))
+                )
+                .status(),
+                ExecutionStatus::Cancelled
+            );
+            let settings = ToolsSettings {
+                list_entry_limit: 1,
+                ..settings
+            };
+            let limited = [nxa_tools::windows_workspace_search_tool(&project, &settings).unwrap()];
+            let result = execute(
+                &limited,
+                "host_search",
+                serde_json::json!({"path":".","query":"needle"}),
+                &context(1024),
+            );
+            assert_eq!(result.status(), ExecutionStatus::Succeeded);
+            assert!(result.is_truncated());
+            fs::remove_dir(project.join("portal"))?;
+            Ok(())
+        },
+    )
+}
+
+#[cfg(feature = "windows-exec-beta")]
+#[test]
 fn runtime_host_write_is_automatic_but_respects_read_only_and_no_clobber() -> io::Result<()> {
     use std::sync::Arc;
 

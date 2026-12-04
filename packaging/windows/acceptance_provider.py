@@ -43,6 +43,13 @@ SCRIPTS = {
 CREATE_FILE = "fixture-native-write.txt"
 CREATE_TEXT = "synthetic native write\n"
 OVERWRITE_TEXT = "this must never replace the original\n"
+SEARCH_TEXT = "synthetic searchable sentinel"
+EXAMPLE_FILE = "fixture-example.txt"
+IMAGE_FILE = "fixture-image.svg"
+IMAGE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">'
+    '<rect width="24" height="24" fill="green"/></svg>'
+)
 FILE_REQUESTS = {
     "fixture create": CREATE_TEXT,
     "fixture overwrite": OVERWRITE_TEXT,
@@ -62,6 +69,11 @@ def reply(payload, program):
     if prompt in FILE_REQUESTS:
         name = "host_write"
         arguments = {"path": CREATE_FILE, "content": FILE_REQUESTS[prompt]}
+    elif prompt == "fixture search":
+        name = "host_search"
+        arguments = {"path": ".", "query": SEARCH_TEXT}
+    elif prompt == "fixture image":
+        return {"content": f"![Synthetic project image]({IMAGE_FILE})"}, "stop"
     elif prompt in SCRIPTS:
         name = "host_exec"
         arguments = {"argv": [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPTS[prompt]]}
@@ -150,6 +162,7 @@ def powershell_path():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app_directory", type=Path, help="trusted extracted folder with both NXA executables")
+    parser.add_argument("--relaunch", action="store_true", help="reopen the same disposable checkout to check saved history")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("run the packaged app fixture on native Windows")
@@ -163,7 +176,9 @@ def main():
         root = Path(temporary)
         project = root / "project"
         project.mkdir()
-        (project / ".env").write_text("synthetic protected sentinel", encoding="utf-8")
+        (project / ".env").write_text(SEARCH_TEXT, encoding="utf-8")
+        (project / EXAMPLE_FILE).write_text(SEARCH_TEXT, encoding="utf-8")
+        (project / IMAGE_FILE).write_text(IMAGE, encoding="utf-8")
         config = root / "provider.json"
         config.write_text(json.dumps(configuration(listener.server_port)), encoding="utf-8")
         listener.program = powershell_path()
@@ -175,8 +190,14 @@ def main():
             print("Send fixture write in Read only (denied, no file), then in Auto in project (no approval, marker created).", flush=True)
             print("In Auto in project, try fixture protected and fixture cancel; see the Windows README.", flush=True)
             print(f"Use fixture create and fixture overwrite to check native host_write ({CREATE_FILE}).", flush=True)
+            print("Send fixture search and fixture image; type @ to browse project files.", flush=True)
             print("Use Quit nxa in the tray when finished; closing the window only hides it.", flush=True)
-            return subprocess.run([str(app / "nxa.exe")], cwd=app, env=env).returncode
+            command = [str(app / "nxa.exe")]
+            status = subprocess.run(command, cwd=app, env=env).returncode
+            if status == 0 and args.relaunch:
+                print(f"Reopen {project}; check the last saved thread opens automatically.", flush=True)
+                status = subprocess.run(command, cwd=app, env=env).returncode
+            return status
         finally:
             listener.shutdown()
 

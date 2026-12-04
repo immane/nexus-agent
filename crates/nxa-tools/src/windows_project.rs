@@ -1,10 +1,17 @@
 //! Windows project-local read ports. Frontend composition and command
 //! isolation are separate from this registration boundary.
 
+mod preview;
+pub use preview::ProjectImageReader;
+
 #[cfg(feature = "windows-exec-beta")]
 mod write;
 #[cfg(feature = "windows-exec-beta")]
 pub use write::windows_workspace_create_tool;
+#[cfg(feature = "windows-exec-beta")]
+mod search;
+#[cfg(feature = "windows-exec-beta")]
+pub use search::windows_workspace_search_tool;
 
 use std::collections::HashSet;
 use std::io;
@@ -17,7 +24,7 @@ use nxa_core::{
     ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
 use nxa_permissions::{HOME_CREDENTIAL_PATHS, ROOT_ENV_PATHS};
-use nxa_windows::ntfs::{BoundRoot, FileIdentity, MAX_DIRECTORY_SCAN_ENTRIES};
+use nxa_windows::ntfs::{BoundRoot, FileIdentity, MAX_DIRECTORY_SCAN_ENTRIES, OpenedFile};
 
 use crate::windows_read::{
     HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, read_page, read_text_page,
@@ -315,13 +322,30 @@ fn read(
     protection: Protection,
     context: &ToolContext,
 ) -> Result<(String, bool), AgentError> {
+    read_verified(project, home, path, &protection, context, |file, _| {
+        read_text_page(file, offset, limit, context)
+    })
+}
+
+fn read_verified<T>(
+    project: &BoundRoot,
+    home: &BoundRoot,
+    path: &Path,
+    protection: &Protection,
+    context: &ToolContext,
+    read: impl FnOnce(&mut OpenedFile, &Path) -> Result<T, AgentError>,
+) -> Result<T, AgentError> {
+    context.check_active()?;
+    if protection.blocks_path(path) {
+        return Err(denied());
+    }
     let mut file = project.open_file(path).map_err(file_error)?;
     let actual = file.actual_path().map_err(file_error)?;
     let stamp = file.stamp().map_err(file_error)?;
     if !stamp.has_single_link() || protection.blocks(&actual, stamp.identity()) {
         return Err(denied());
     }
-    let page = read_text_page(&mut file, offset, limit, context)?;
+    let data = read(&mut file, &actual)?;
     let protection = Protection::capture(project, home, context)?;
     if file.actual_path().map_err(file_error)? != actual
         || file.stamp().map_err(file_error)? != stamp
@@ -329,7 +353,7 @@ fn read(
     {
         return Err(denied());
     }
-    Ok(page)
+    Ok(data)
 }
 
 fn list(

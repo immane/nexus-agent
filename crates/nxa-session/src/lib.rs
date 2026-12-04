@@ -30,8 +30,8 @@ use serde_json::{Value, json};
 mod windows_snapshots;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use windows_snapshots::{
-    WindowsOperationRecovery, WindowsRecordedCall, WindowsSessionRecovery, WindowsSessionSnapshots,
-    WindowsSessionStore,
+    WindowsDesktopSelection, WindowsOperationRecovery, WindowsRecordedCall, WindowsSessionRecovery,
+    WindowsSessionSnapshots, WindowsSessionStore,
 };
 
 /// Current on-disk format revision. Revisions 2, 3 and 4 remain readable; all

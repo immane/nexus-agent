@@ -971,9 +971,10 @@ fn main() {
                         );
                         std::process::exit(1);
                     });
-                server.set_windows_session_store(nxa_runtime::SessionStoreHandle::new(Box::new(
-                    store,
-                )));
+                if let Err(error) = server.set_windows_session_store(store) {
+                    eprintln!("nxa-server: Windows desktop history could not be bound ({error})");
+                    std::process::exit(1);
+                }
             }
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

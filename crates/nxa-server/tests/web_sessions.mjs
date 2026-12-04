@@ -117,6 +117,48 @@ function fixture() {
   };
 }
 
+test('desktop selects the last session on a new WebView origin and serializes changes', async () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const writes = [];
+  const state = { connected: true, connectGeneration: 1, credential: 'test', savedSessions: [
+    { session: 'a' }, { session: 'b' },
+  ] };
+  let cached = null;
+  let finishFirst;
+  const context = vm.createContext({
+    state, CURRENT_SESSION_KEY: 'test',
+    localStorage: {
+      getItem: () => cached,
+      setItem: (_key, id) => { cached = id; },
+      removeItem: () => { cached = null; },
+    },
+    async api(path, { body } = {}) {
+      if (path === '/sessions') return { enabled: true, sessions: state.savedSessions, last_session: 'b' };
+      assert.equal(path, '/sessions/desktop-selection');
+      writes.push(body.session);
+      if (writes.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+    },
+    renderSidebarTree() {}, trimCompletedSessionViews() {},
+  });
+  const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
+  vm.runInContext(extract('let desktopSelectionWrite =', '/* Connection */')
+    + extract('async function refreshSavedSessions(', 'async function deleteSavedSession('), context);
+  const run = (code) => vm.runInContext(code, context);
+  const restart = await run('refreshSavedSessions()');
+  assert.equal(restart, 'b');
+  assert.equal(state.savedDesktopSelection, true);
+  assert.equal(run('savedSessionToOpen("b")'), 'b');
+  assert.equal(run('savedSessionToOpen("from-another-checkout")'), undefined);
+  cached = 'stale';
+  assert.equal(run('savedSessionToOpen("b")'), 'b');
+  run('rememberCurrentSession("a"); rememberCurrentSession("")');
+  await Promise.resolve();
+  assert.deepEqual(writes, ['a']);
+  finishFirst();
+  await run('desktopSelectionWrite');
+  assert.deepEqual(writes, ['a', null]);
+});
+
 test('project tree renders projects with their sessions nested underneath', () => {
   const { state, dom, run, setIndex } = fixture();
   state.connected = false;

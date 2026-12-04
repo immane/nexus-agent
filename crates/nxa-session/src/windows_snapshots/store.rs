@@ -11,14 +11,14 @@ use nxa_core::{
 use nxa_windows::ntfs::{PrivateLease, PrivateWriter};
 
 use super::{
-    MAX_STORE_BYTES, RecoveredSession, WindowsSessionSnapshots, capacity_error, journal,
-    operations, snapshot_name, snapshot_stem, store_error,
+    MAX_STORE_BYTES, RecoveredSession, WindowsDesktopSelection, WindowsSessionSnapshots,
+    capacity_error, journal, operations, snapshot_name, snapshot_stem, store_error,
 };
 
 const DELETED: &[u8] = b"nxa: session deleted\n";
 // Each session can have an initial checkpoint, two journals, and a deletion
-// marker. There are also two fixed administrative entries.
-const SCAN_LIMIT: usize = 4 * MAX_SESSIONS + 2;
+// marker. There are also three fixed administrative entries.
+const SCAN_LIMIT: usize = 4 * MAX_SESSIONS + 3;
 
 /// The private Windows session store held exclusively by one Server.
 pub struct WindowsSessionStore {
@@ -33,6 +33,11 @@ impl WindowsSessionStore {
         let (directory, lease) = nxa_windows::app_data::AppData::open_project_sessions(project)
             .map_err(|_| store_error("private Windows session store is unavailable or in use"))?;
         Self::open(WindowsSessionSnapshots { directory }, lease)
+    }
+
+    pub fn desktop_selection(&self) -> Result<WindowsDesktopSelection, AgentError> {
+        WindowsDesktopSelection::open(&self.snapshots.directory)
+            .map_err(|_| store_error("private Windows desktop selection is unavailable"))
     }
 
     fn open(snapshots: WindowsSessionSnapshots, lease: PrivateLease) -> Result<Self, AgentError> {
@@ -335,6 +340,33 @@ mod tests {
     fn open(fixture: &Fixture) -> Result<WindowsSessionStore, Box<dyn std::error::Error>> {
         let lease = PrivateDirectory::open_or_create(&fixture.0, OsStr::new("owner"))?.lease()?;
         Ok(WindowsSessionStore::open(fixture.store()?, lease)?)
+    }
+
+    #[test]
+    fn desktop_selection_is_private_to_its_store_and_survives_reopen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let other = Fixture::new()?;
+        let store = open(&fixture)?;
+        let selected = store.desktop_selection()?;
+        assert!(selected.load()?.is_none());
+        let one = SessionId::new("session-one")?;
+        let two = SessionId::new("session-two")?;
+        selected.save(Some(&one))?;
+        selected.save(Some(&two))?;
+        selected.save(Some(&one))?;
+        drop(selected);
+        drop(store);
+        let store = open(&fixture)?;
+        let selected = store.desktop_selection()?;
+        assert_eq!(selected.load()?, Some(one));
+        let unrelated = open(&other)?;
+        assert!(unrelated.desktop_selection()?.load()?.is_none());
+        selected.save(None)?;
+        drop(selected);
+        drop(store);
+        assert!(open(&fixture)?.desktop_selection()?.load()?.is_none());
+        Ok(())
     }
 
     #[test]

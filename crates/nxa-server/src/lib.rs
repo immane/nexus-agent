@@ -50,6 +50,11 @@
 //!   project root; `"default"` selects the startup `--tools-root`. Unknown
 //!   identities fail before any run is minted, and a missing credential
 //!   fails without network touch.
+//! - On the authenticated Windows desktop, `POST /sessions/desktop-selection`
+//!   accepts `{"session":"<id>"}` or `{"session":null}` and returns `204`.
+//!   This remembers a view for the startup checkout only. `GET /sessions`
+//!   exposes it as `last_session` when present in the saved listing, or
+//!   `null` otherwise; neither route restores a runtime or an approval.
 //! - `POST /sessions/{sid}/runs` with `{"input": "...", "profile?": "..."}`
 //!   -> `201 {"reply":"Accepted","run":"..."}` on acceptance,
 //!   `409` while the session's run slot is busy, `400` on invalid input.

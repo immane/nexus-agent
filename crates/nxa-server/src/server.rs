@@ -63,10 +63,21 @@ use nxa_core::{
 use nxa_fakes::{FakeProvider, FakeTool};
 use nxa_runtime::transport::{OrderedEventConsumer, is_control_payload};
 use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig, SessionStoreHandle};
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+use nxa_tools::ProjectImageReader;
 #[cfg(unix)]
-use nxa_tools::{ProjectImageReader, ScopedReader, skills::SkillId};
+use nxa_tools::{ScopedReader, skills::SkillId};
 use serde_json::Value;
 use tokio::sync::mpsc;
+
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+const PROJECT_IMAGE_NOTE: &str = "The nxa Web chat can display PNG, JPEG, WebP, and SVG files in the current project. To show a generated image, include a Markdown image with a project-relative path, such as ![Plot](assets/plot.png). Do not run an app to open it or convert it to text.";
 
 fn important_history_item(item: &nxa_core::ModelContextItem) -> bool {
     use nxa_core::ModelContextItem::*;
@@ -251,7 +262,10 @@ pub struct Session {
     /// Whether the client asked for background delegation. Eligibility is
     /// still decided by the host; `exploration` is the effective result.
     delegation: bool,
-    #[cfg(unix)]
+    #[cfg(any(
+        unix,
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    ))]
     project_images: Option<ProjectImageReader>,
     runtime: Mutex<Runtime>,
     data: Mutex<mpsc::Receiver<nxa_core::RunEvent>>,
@@ -862,6 +876,8 @@ pub struct Server {
     session_store: Option<SessionStoreHandle>,
     /// The store is scoped to the selected startup workspace by NTFS ID.
     startup_project_history: bool,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    windows_selection: Option<Mutex<nxa_session::WindowsDesktopSelection>>,
     session_projects: Mutex<Option<SessionProjects>>,
     /// Accepted run id to the model id it was submitted with. Entries are
     /// consumed by the completion watcher, a terminal SSE event, a subsequent
@@ -1006,6 +1022,8 @@ impl Server {
             tools_settings: ToolsSettings::default(),
             session_store: None,
             startup_project_history: false,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            windows_selection: None,
             session_projects: Mutex::new(None),
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
@@ -1042,6 +1060,10 @@ impl Server {
     pub fn set_session_store(&mut self, store: SessionStoreHandle) {
         self.session_store = Some(store);
         self.startup_project_history = false;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            self.windows_selection = None;
+        }
     }
 
     /// Attach a private store dedicated to the startup workspace.
@@ -1051,9 +1073,15 @@ impl Server {
         target_env = "msvc",
         feature = "windows-beta"
     ))]
-    pub fn set_windows_session_store(&mut self, store: SessionStoreHandle) {
-        self.set_session_store(store);
+    pub fn set_windows_session_store(
+        &mut self,
+        store: nxa_session::WindowsSessionStore,
+    ) -> Result<(), nxa_core::AgentError> {
+        let selection = store.desktop_selection()?;
+        self.set_session_store(SessionStoreHandle::new(Box::new(store)));
         self.startup_project_history = true;
+        self.windows_selection = Some(Mutex::new(selection));
+        Ok(())
     }
 
     fn session_project<'a>(&self, requested: Option<&'a str>) -> Option<&'a str> {
@@ -1524,7 +1552,7 @@ impl Server {
                 .or(self.default_image_root.as_deref())
                 .and_then(ProjectImageReader::bind);
             let image_note = if project_images.is_some() {
-                "The nxa Web chat can display PNG, JPEG, WebP, and SVG files in the current project. To show a generated image, include a Markdown image with a project-relative path, such as ![Plot](assets/plot.png). Do not run an app to open it or convert it to text."
+                PROJECT_IMAGE_NOTE
             } else {
                 ""
             };
@@ -1541,7 +1569,24 @@ impl Server {
             };
             (policy, tools, instructions, exploration, project_images)
         };
-        #[cfg(not(unix))]
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let project_images = match &self.tools_mode {
+            ToolsMode::RealFiles { root } => {
+                ProjectImageReader::bind(project_root.as_deref().unwrap_or(root))
+            }
+            _ => None,
+        };
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let instructions = if project_images.is_some() {
+            nxa_core::ModelInstructions::new("", PROJECT_IMAGE_NOTE)
+                .expect("static instructions fit the model instruction budget")
+        } else {
+            nxa_core::ModelInstructions::default()
+        };
+        #[cfg(not(any(
+            unix,
+            all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+        )))]
         let instructions = nxa_core::ModelInstructions::default();
         let config = RuntimeConfig {
             limits: self.limits,
@@ -1605,7 +1650,10 @@ impl Server {
             model: bound_model,
             project: bound_project,
             delegation,
-            #[cfg(unix)]
+            #[cfg(any(
+                unix,
+                all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+            ))]
             project_images,
             runtime: Mutex::new(runtime),
             data: Mutex::new(streams.data),
@@ -1761,6 +1809,12 @@ impl Server {
                     let mut tools = tools;
                     let mut policy = Policy::m0_test();
                     if let Some(command) = &self.windows_beta {
+                        tools.push(
+                            nxa_tools::windows_workspace_search_tool(root, &self.tools_settings)
+                                .map_err(|_| {
+                                    SessionError::new(500, "Windows project search is unavailable")
+                                })?,
+                        );
                         tools.push(nxa_tools::windows_workspace_create_tool(root).map_err(
                             |_| {
                                 SessionError::new(
@@ -2226,6 +2280,14 @@ impl Server {
                 }
             }
             Route::ListSessions => Some(self.saved_sessions()),
+            Route::SelectDesktopSession => {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                {
+                    Some(self.select_desktop_session(body))
+                }
+                #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+                None
+            }
             Route::CreateSession => {
                 let (provider, model, project) = match selected_identities(body) {
                     Ok(selection) => selection,
@@ -2336,7 +2398,7 @@ impl Server {
                     Some(self.saved_history(session, after, limit))
                 }
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             Route::ProjectImage { session } => self.with_session(session, |entry| {
                 let Some(path) = body_str(body, "path") else {
                     return Some(json_response(
@@ -2514,20 +2576,24 @@ impl Server {
             Route::Plugins => Some(self.local_plugins(None)),
             #[cfg(unix)]
             Route::EditPlugins => Some(self.local_plugins(Some(body))),
-            #[cfg(unix)]
+            #[cfg(any(unix, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             Route::BrowseProject { project } => {
                 let root = match &self.tools_mode {
+                    #[cfg(unix)]
                     ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
                         if project == DEFAULT_PROJECT_ID =>
                     {
                         self.default_image_root.clone()
                     }
+                    #[cfg(unix)]
                     ToolsMode::Development { .. } | ToolsMode::RealFiles { .. } => self
                         .projects
                         .lock()
                         .expect("projects lockable")
                         .find(project)
                         .map(|entry| entry.path.clone()),
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    ToolsMode::RealFiles { root } if project == DEFAULT_PROJECT_ID => Some(root.clone()),
                     _ => None,
                 };
                 let directory = body_str(body, "directory").unwrap_or("");
@@ -2551,14 +2617,14 @@ impl Server {
                     }
                 })
             }
+            #[cfg(not(any(unix, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))))]
+            Route::ProjectImage { .. } | Route::BrowseProject { .. } => Some(unavailable_on_windows()),
             #[cfg(not(unix))]
-            Route::ProjectImage { .. }
-            | Route::HelperPreview { .. }
+            Route::HelperPreview { .. }
             | Route::Skills
             | Route::PreviewSkill
             | Route::Plugins
-            | Route::EditPlugins
-            | Route::BrowseProject { .. } => Some(unavailable_on_windows()),
+            | Route::EditPlugins => Some(unavailable_on_windows()),
             Route::AddProject => Some(self.add_project(body)),
             #[cfg(unix)]
             Route::PickProjectFolder => {
@@ -2668,12 +2734,65 @@ impl Server {
                 .cmp(&left["messages"].as_u64())
                 .then_with(|| left["session"].as_str().cmp(&right["session"].as_str()))
         });
-        json_response(
-            200,
-            &body_json(
-                serde_json::json!({ "enabled": true, "project_bindings": project_bindings || self.startup_project_history, "sessions": items }),
-            ),
-        )
+        let document = serde_json::json!({
+            "enabled": true,
+            "project_bindings": project_bindings || self.startup_project_history,
+            "sessions": items,
+        });
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let document = {
+            let mut document = document;
+            if let Some(selection) = &self.windows_selection {
+                let last = selection.lock().expect("desktop selection lockable").load();
+                let id = last.ok().flatten().filter(|id| {
+                    items
+                        .iter()
+                        .any(|item| item["session"].as_str() == Some(id.as_str()))
+                });
+                document["last_session"] = serde_json::json!(id.as_ref().map(SessionId::as_str));
+            }
+            document
+        };
+        json_response(200, &body_json(document))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn select_desktop_session(&self, body: &Value) -> Response {
+        let fail = |status, message| json_response(status, &json::error_body(message));
+        let (Some(selection), Some(store), Some(_)) = (
+            &self.windows_selection,
+            &self.session_store,
+            &self.auth_token,
+        ) else {
+            return fail(404, "desktop session selection is not available");
+        };
+        let Some(body) = body.as_object().filter(|body| body.len() == 1) else {
+            return fail(400, "invalid desktop session selection");
+        };
+        let id = match body.get("session") {
+            Some(Value::Null) => None,
+            Some(Value::String(id)) => match SessionId::new(id) {
+                Ok(id) => Some(id),
+                Err(_) => return fail(400, "invalid desktop session selection"),
+            },
+            _ => return fail(400, "invalid desktop session selection"),
+        };
+        if let Some(id) = &id {
+            let sessions = self.sessions.lock().expect("sessions lockable");
+            if !sessions.contains_key(id.as_str()) && store.load_session(id).is_err() {
+                return fail(404, "saved session was not found in this workspace");
+            }
+            // Selection never restores a runtime or authorizes a tool. The
+            // listing also ignores a selection whose session was deleted.
+        }
+        match selection
+            .lock()
+            .expect("desktop selection lockable")
+            .save(id.as_ref())
+        {
+            Ok(()) => json_response(204, b""),
+            Err(_) => fail(503, "desktop session selection could not be saved"),
+        }
     }
 
     fn import_session_projects(&self, body: &Value) -> Response {
@@ -4899,6 +5018,8 @@ enum Route<'a> {
     IssueDesktopLogin,
     /// `GET /sessions`: saved session metadata.
     ListSessions,
+    /// `POST /sessions/desktop-selection`: persist the last desktop view.
+    SelectDesktopSession,
     /// `POST /sessions`.
     CreateSession,
     /// `POST /sessions/project-import`: import previously unknown bindings.
@@ -5035,6 +5156,7 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("POST", ["", "desktop-login"]) => Route::DesktopLogin,
         ("POST", ["", "desktop-login", "issue"]) => Route::IssueDesktopLogin,
         ("GET", ["", "sessions"]) => Route::ListSessions,
+        ("POST", ["", "sessions", "desktop-selection"]) => Route::SelectDesktopSession,
         ("POST", ["", "sessions"]) => Route::CreateSession,
         ("POST", ["", "sessions", session, "restore"]) => Route::RestoreSaved { session },
         ("POST", ["", "sessions", "project-import"]) => Route::ImportSessionProjects,

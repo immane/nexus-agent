@@ -72,7 +72,9 @@ impl PrivateDirectory {
         })
     }
 
-    pub(crate) fn open_child(&self, name: &OsStr) -> io::Result<Self> {
+    /// Bind one private child under this verified directory without reopening
+    /// the parent by name. The caller supplies a trusted store name.
+    pub fn open_child(&self, name: &OsStr) -> io::Result<Self> {
         verify_descriptor(&self.directory, &SecurityDescriptor::current_user()?)?;
         let mut ancestors = self
             .ancestors

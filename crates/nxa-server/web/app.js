@@ -214,6 +214,7 @@ const state = {
   collapsedProjects: new Set(),
   savedSessions: [],
   savedPersistence: false,
+  savedDesktopSelection: false,
   historyLoading: false,
   savedView: null,
   savedRestore: null,
@@ -651,6 +652,7 @@ function markUnauthorized() {
   state.connected = false;
   clearServerDown();
   state.savedPersistence = false;
+  state.savedDesktopSelection = false;
   state.savedSessions = [];
   if (readSavedCredential() === state.credential) saveCredential('');
   state.credential = '';
@@ -2012,12 +2014,27 @@ function rememberSession(id, changes = {}) {
   writeSessionIndex(index);
 }
 
+let desktopSelectionWrite = Promise.resolve();
+
 function rememberCurrentSession(id) {
   try {
     if (id) localStorage.setItem(CURRENT_SESSION_KEY, id);
     else localStorage.removeItem(CURRENT_SESSION_KEY);
   } catch {
-    // Auto-open is optional; the saved session list remains usable.
+    // The saved session list remains usable without browser storage.
+  }
+  if (state.savedDesktopSelection) {
+    const { credential, connectGeneration } = state;
+    // A slow previous write must not win over a newer view or cross a
+    // reconnection. Each server is tied to its own NTFS checkout.
+    desktopSelectionWrite = desktopSelectionWrite.then(() => {
+      if (!state.connected || state.connectGeneration !== connectGeneration) return;
+      return api('/sessions/desktop-selection', {
+        method: 'POST', credential, body: { session: id || null },
+      });
+    }).catch(() => {
+      // History is independent of this optional view preference.
+    });
   }
 }
 
@@ -2027,6 +2044,11 @@ function lastCurrentSession() {
   } catch {
     return '';
   }
+}
+
+function savedSessionToOpen(restartSession) {
+  return [lastCurrentSession(), restartSession].find(id => id
+    && state.savedSessions.some(saved => saved.session === id));
 }
 
 /* Connection */
@@ -2082,13 +2104,15 @@ async function connect(candidate) {
 
     updateSessionDisplay();
     updateControls();
-    await refreshSavedSessions();
+    const restartSession = await refreshSavedSessions();
     await resumeIfNeeded();
-    const last = lastCurrentSession();
-    if (!state.session && last && state.savedSessions.some((saved) => saved.session === last)) {
+    const last = savedSessionToOpen(restartSession);
+    if (!state.session && last) {
       // Let connect() finish clearing `state.connecting` before restoring.
       setTimeout(() => {
-        if (!state.session) void openSavedSession(last);
+        if (state.connected && generation === state.connectGeneration && !state.session) {
+          void openSavedSession(last);
+        }
       }, 0);
     }
     return true;
@@ -2232,8 +2256,10 @@ function updateComposerActivity() {
 }
 
 async function refreshSavedSessions() {
+  let restartSession = '';
   if (!state.connected) {
     state.savedPersistence = false;
+    state.savedDesktopSelection = false;
     state.savedSessions = [];
     renderSidebarTree();
     return;
@@ -2243,14 +2269,18 @@ async function refreshSavedSessions() {
     state.savedPersistence = reply?.enabled === true;
     state.savedProjectBindings = reply?.project_bindings === true;
     state.savedSessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
+    state.savedDesktopSelection = Boolean(reply && Object.hasOwn(reply, 'last_session'));
+    restartSession = typeof reply?.last_session === 'string' ? reply.last_session : '';
     trimCompletedSessionViews();
   } catch (error) {
     state.savedPersistence = false;
+    state.savedDesktopSelection = false;
     state.savedProjectBindings = false;
     state.savedSessions = [];
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   }
   renderSidebarTree();
+  return restartSession;
 }
 
 async function deleteSavedSession(id) {
@@ -7439,7 +7469,7 @@ function updateToolsModeChip() {
   dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
   dom.toolsMode.title = readOnly
-    ? `${mode === 'windows-beta' ? 'Read and list only.' : 'Read and search only.'} Edits and commands are blocked for the next task.`
+    ? 'Read and search only. Edits and commands are blocked for the next task.'
     : entry[1];
   dom.toolsModeAuto.textContent = entry[0];
   dom.toolsModeAuto.title = entry[1];

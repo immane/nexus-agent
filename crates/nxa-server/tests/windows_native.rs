@@ -17,6 +17,12 @@ const SERVER: &str = env!("CARGO_BIN_EXE_nxa-server");
 #[test]
 fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     let fixture = Fixture::new()?;
+    let checkout = fixture.root.join("checkout");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
+    fs::write(checkout.join("synthetic.svg"), svg)?;
+    fs::write(checkout.join(".env"), "synthetic protected file")?;
+    fs::write(fixture.root.join("outside.svg"), svg)?;
+    fs::hard_link(fixture.root.join("outside.svg"), checkout.join("alias.svg"))?;
     let launched = fixture
         .command()
         .args(["--tools", "real", "--strict-tools", "--network", "enabled"])
@@ -80,6 +86,40 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     assert_eq!(session["delegation"], false);
     let session = session["session"].as_str().unwrap();
     assert_session_identity(session);
+    let files = "/projects/default/files";
+    let image = format!("/sessions/{session}/project-image");
+    assert_eq!(
+        request(port, "POST", files, false, Some(&json!({})))?.0,
+        401
+    );
+    let entries = json_request(
+        port,
+        "POST",
+        files,
+        200,
+        Some(&json!({ "query": "SYNTHETIC" })),
+    )?;
+    assert_eq!(
+        entries["items"],
+        json!([{ "name":"synthetic.svg", "directory": false }])
+    );
+    let hidden = json_request(port, "POST", files, 200, Some(&json!({ "query": ".env" })))?;
+    assert_eq!(hidden["items"], json!([]));
+    for path in ["../outside.svg", "alias.svg"] {
+        assert_eq!(
+            request(port, "POST", &image, true, Some(&json!({ "path": path })))?.0,
+            404
+        );
+    }
+    let (status, content) = request(
+        port,
+        "POST",
+        &image,
+        true,
+        Some(&json!({ "path": "synthetic.svg" })),
+    )?;
+    assert_eq!(status, 200);
+    assert_eq!(content, svg);
     let second = json_request(
         port,
         "POST",
