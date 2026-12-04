@@ -477,11 +477,13 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
                 if network_access.is_some() {
                     return StartupAction::Usage;
                 }
-                network_access = match args.next().map(String::as_str) {
-                    Some("enabled") => Some(true),
-                    Some("disabled") => Some(false),
-                    _ => return StartupAction::Usage,
+                let Some(enabled) = args
+                    .next()
+                    .and_then(|value| nxa_config::parse_tool_network(value))
+                else {
+                    return StartupAction::Usage;
                 };
+                network_access = Some(enabled);
             }
             "--execution" | "--run" => {
                 if execution_set {

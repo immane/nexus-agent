@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nxa_config::ToolsSettings;
 use nxa_core::{
     ApprovedScope, CallId, CancellationToken, EffectState, ExecutionStatus, M0_REVISION,
     NormalizedArgs, RunId, ToolAccess, ToolCall, ToolContext, ToolId, ToolRegistration, TurnId,
@@ -284,7 +285,13 @@ impl Fixture {
     }
 
     fn port(&self, call: &ToolCall) -> ToolRegistration {
-        fixture_host_exec(self.paths().unwrap(), call.clone(), scope()).unwrap()
+        fixture_host_exec(
+            self.paths().unwrap(),
+            &offline_settings(),
+            call.clone(),
+            scope(),
+        )
+        .unwrap()
     }
 
     pub(super) fn paths(&self) -> io::Result<FixturePaths> {
@@ -310,11 +317,18 @@ impl Fixture {
     }
 }
 
-fn scope() -> ApprovedScope {
+pub(super) fn offline_settings() -> ToolsSettings {
+    ToolsSettings {
+        network_access: false,
+        ..ToolsSettings::default()
+    }
+}
+
+pub(super) fn scope() -> ApprovedScope {
     ApprovedScope::new("internal-fixture:one-exact-call").unwrap()
 }
 
-fn context(token: CancellationToken, deadline: Instant) -> ToolContext {
+pub(super) fn context(token: CancellationToken, deadline: Instant) -> ToolContext {
     ToolContext::new(128, Duration::ZERO, false, scope())
         .unwrap()
         .with_control(token, deadline)

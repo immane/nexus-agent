@@ -1722,12 +1722,46 @@ Windows Runtime/MXC approval: runtime-revoked passed
 | `revoked_registration_invalidates_pending_approval` | Pass | outcome=Completed; calls=1; 104ms. |
 
 No cleanup warning or fixture directory remained. The bootstrap run is
-diagnostic evidence only. The follow-up removes the unstable match guard
-without changing the detector's call/result pairing. Re-run only
-`-RuntimeApproval` on native Windows with ordinary stable Cargo, without
-the diagnostic `RUSTC_BOOTSTRAP` or `RUSTFLAGS` overrides, to verify the
-normal build and execution path. This batch does not enable Windows Beta
-`host_exec`.
+diagnostic evidence only.
+
+**Stable-toolchain follow-up at `eb38d72`.** The operator confirmed the
+native Windows `-RuntimeApproval` rerun passed after the unstable match
+guard was removed. This closes the ordinary stable-toolchain check for
+the internal approval fixture only. Windows `--network` mapping,
+native Server startup, and Server → Web acceptance are not covered by
+this result. Windows Beta `host_exec` remains disabled for frontends.
+
+#### Operator network setting through the Windows MXC ToolPort
+
+The internal ToolPort snapshots the effective host `tools.network_access`
+setting at registration. The normal Server/TUI value parser accepts only
+`--network enabled|disabled`, with CLI overrides applied after file-based
+settings. The fixture uses that same value parser and settings resolution;
+it does not start Server or TUI.
+
+- `disabled` requests no egress or host loopback.
+- `enabled` requests public egress and host loopback, leaving general
+  ingress denied. It does not request private-network/proxy capability or
+  promise direct LAN/VPN access.
+
+Arguments cannot select the policy. MXC must admit the chosen policy on
+the same locked request that will launch. If it cannot confirm the
+requirements, the tool refuses the call without changing ACLs, switching
+modes, or retrying outside the sandbox. Existing offline fixtures remain
+explicitly offline. No frontend registers this tool.
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -NetworkMapping
+```
+
+This batch runs `enabled → disabled → enabled` against one disposable
+host IPv4 loopback listener, with each override deliberately opposite to
+its base settings. It requires evidence from the workload and a child:
+both reach the listener in the positive controls and neither connects
+in the disabled trial. It also checks that the request store stays
+empty after each call. This verifies wiring through the internal
+ToolPort, not the frontend CLI or the previously tested backend
+network matrix. Native Server and Server → Web acceptance remain separate.
 
 ### B. Implement NTFS tools and shared path identity
 

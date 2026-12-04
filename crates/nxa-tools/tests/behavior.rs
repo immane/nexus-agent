@@ -19,6 +19,13 @@ mod linux_replacement_metadata;
     feature = "windows-exec-internal"
 ))]
 mod windows_exec;
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-exec-internal"
+))]
+mod windows_network_exec;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_project;
 #[cfg(all(

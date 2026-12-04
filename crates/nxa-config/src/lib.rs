@@ -84,7 +84,7 @@ pub use model::{
 pub use settings::{
     EffectiveSettings, ExecutionMode, LaunchSettings, ProviderSettings, ServerSettings,
     ServerToolsMode, SettingsProfile, ToolsSettings, default_base_path, load_settings,
-    settings_json,
+    parse_tool_network, settings_json,
 };
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use store::WindowsConfigStore;

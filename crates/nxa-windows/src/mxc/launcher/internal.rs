@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::app_data::{AppData, AppDataArea};
-use crate::mxc::{NetworkPolicy, ProcessRequest};
+use crate::mxc::ProcessRequest;
 use crate::ntfs::{BoundRoot, EphemeralFile, FileIdentity, PrivateDirectory};
 
 use super::protection::InternalProtection;
@@ -97,7 +97,7 @@ pub enum InternalFailure {
     Unconfirmed,
 }
 
-/// One offline call from the internal ToolPort fixture. The host supplies a
+/// One call from the internal ToolPort fixture. The host supplies a
 /// hash-verified executor installation and a checkout-bound private store.
 /// This is not a general command-registration API.
 pub fn run_internal(
@@ -121,7 +121,7 @@ pub fn run_internal(
         Ok(duration)
     };
     remaining()?;
-    if !matches!(request.network, NetworkPolicy::Offline) || !request.denied_paths.is_empty() {
+    if !request.denied_paths.is_empty() {
         return Err(Refused);
     }
     let checkout = BoundRoot::open(Path::new(request.checkout)).map_err(|_| Refused)?;

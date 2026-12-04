@@ -135,11 +135,13 @@ fn parse_args(argv: &[String]) -> CliAction {
                 if network_access.is_some() {
                     return CliAction::Usage;
                 }
-                network_access = match args.next().map(String::as_str) {
-                    Some("enabled") => Some(true),
-                    Some("disabled") => Some(false),
-                    _ => return CliAction::Usage,
+                let Some(enabled) = args
+                    .next()
+                    .and_then(|value| nxa_config::parse_tool_network(value))
+                else {
+                    return CliAction::Usage;
                 };
+                network_access = Some(enabled);
             }
             "--session-store" => {
                 if session_store.is_some() {

@@ -118,19 +118,20 @@ mod tests {
 
     #[test]
     fn requires_loopback_only_for_the_online_request() {
-        let altered = SUPPORTED.replace(
-            "\"baseContainerSupportsIngressHostLoopbackAllow\":true",
-            "\"baseContainerSupportsIngressHostLoopbackAllow\":false",
-        );
-        assert!(validate_probe(true, altered.as_bytes(), NetworkPolicy::Offline).is_ok());
-        assert!(
-            validate_probe(
-                true,
-                altered.as_bytes(),
-                NetworkPolicy::PublicAndHostLoopback
-            )
-            .is_err()
-        );
+        let key = "\"baseContainerSupportsIngressHostLoopbackAllow\"";
+        let fact = format!("{key}:true");
+        for reply in [
+            SUPPORTED.replace(&fact, &format!("{key}:false")),
+            SUPPORTED.replace(&fact, &format!("{key}:null")),
+            SUPPORTED.replace(&format!(",\n            {fact}"), ""),
+        ] {
+            assert_ne!(reply, SUPPORTED);
+            assert!(validate_probe(true, reply.as_bytes(), NetworkPolicy::Offline).is_ok());
+            assert!(
+                validate_probe(true, reply.as_bytes(), NetworkPolicy::PublicAndHostLoopback)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

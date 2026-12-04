@@ -257,6 +257,16 @@ fn network_enabled() -> bool {
     true
 }
 
+/// Parse the exact value of the operator's `--network` option.
+#[must_use]
+pub fn parse_tool_network(value: &str) -> Option<bool> {
+    match value {
+        "enabled" => Some(true),
+        "disabled" => Some(false),
+        _ => None,
+    }
+}
+
 impl Default for ToolsSettings {
     fn default() -> Self {
         Self {
@@ -933,7 +943,7 @@ mod tests {
         assert!(!settings.tools().network_access);
         settings.override_tool_network(None);
         assert!(!settings.tools().network_access);
-        settings.override_tool_network(Some(true));
+        settings.override_tool_network(Some(parse_tool_network("enabled").unwrap()));
         assert!(settings.tools().network_access);
         assert_eq!(settings.tools().list_entry_limit, 5);
         assert_eq!(settings.limits(), limits);
@@ -950,6 +960,11 @@ mod tests {
         let legacy: ToolsSettings =
             serde_json::from_str(r#"{"list_entry_limit":1,"search_file_bytes":2}"#).unwrap();
         assert!(legacy.network_access);
+
+        assert_eq!(parse_tool_network("disabled"), Some(false));
+        for invalid in ["", "Enabled", "off", "true", "enabled "] {
+            assert_eq!(parse_tool_network(invalid), None);
+        }
     }
 
     #[test]

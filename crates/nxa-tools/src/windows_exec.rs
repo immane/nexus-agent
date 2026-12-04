@@ -1,10 +1,11 @@
-//! Opt-in, offline Windows ToolPort for a fixed internal acceptance call.
+//! Opt-in Windows ToolPort for a fixed internal acceptance call.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use nxa_config::ToolsSettings;
 use nxa_core::{
     AgentError, ApprovedScope, EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION,
     NormalizedArgs, RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort,
@@ -36,10 +37,16 @@ pub struct FixturePaths {
 /// is not the runtime's approval mechanism; no frontend should call this.
 pub fn fixture_host_exec(
     paths: FixturePaths,
+    settings: &ToolsSettings,
     expected_call: ToolCall,
     expected_scope: ApprovedScope,
 ) -> Result<ToolRegistration, AgentError> {
-    fixture_registration(paths, FixtureCall::Exact(expected_call), expected_scope)
+    fixture_registration(
+        paths,
+        settings,
+        FixtureCall::Exact(expected_call),
+        expected_scope,
+    )
 }
 
 /// Native acceptance only. The host fixes the argument bytes and expected
@@ -48,10 +55,16 @@ pub fn fixture_host_exec(
 #[doc(hidden)]
 pub fn fixture_runtime_host_exec(
     paths: FixturePaths,
+    settings: &ToolsSettings,
     expected_args: NormalizedArgs,
     expected_scope: ApprovedScope,
 ) -> Result<ToolRegistration, AgentError> {
-    fixture_registration(paths, FixtureCall::Runtime(expected_args), expected_scope)
+    fixture_registration(
+        paths,
+        settings,
+        FixtureCall::Runtime(expected_args),
+        expected_scope,
+    )
 }
 
 enum FixtureCall {
@@ -61,11 +74,19 @@ enum FixtureCall {
 
 fn fixture_registration(
     paths: FixturePaths,
+    settings: &ToolsSettings,
     expected_call: FixtureCall,
     expected_scope: ApprovedScope,
 ) -> Result<ToolRegistration, AgentError> {
     let id = ToolId::new("host_exec", M0_REVISION).expect("static tool identity");
-    let spec = ToolSpec::new(id, "Internal Windows MXC offline command fixture.", SCHEMA)?;
+    let spec = ToolSpec::new(id, "Internal Windows MXC command fixture.", SCHEMA)?;
+    // Snapshot the operator's effective setting at registration. A model
+    // argument cannot request network access or change the selected backend.
+    let network = if settings.network_access {
+        NetworkPolicy::PublicAndHostLoopback
+    } else {
+        NetworkPolicy::Offline
+    };
     let home_names: Vec<_> = ROOT_ENV_PATHS
         .iter()
         .chain(HOME_CREDENTIAL_PATHS)
@@ -88,6 +109,7 @@ fn fixture_registration(
     Ok(ToolRegistration::process(Arc::new(FixtureExec {
         paths,
         protection,
+        network,
         expected_call,
         expected_scope,
         used: AtomicBool::new(false),
@@ -98,6 +120,7 @@ fn fixture_registration(
 struct FixtureExec {
     paths: FixturePaths,
     protection: InternalProtection,
+    network: NetworkPolicy,
     expected_call: FixtureCall,
     expected_scope: ApprovedScope,
     used: AtomicBool,
@@ -174,7 +197,7 @@ impl FixtureExec {
             local_app_data: &self.paths.local_app_data,
             read_only_paths: &[&self.paths.program_directory],
             denied_paths: &[],
-            network: NetworkPolicy::Offline,
+            network: self.network,
             timeout_ms: NonZeroU32::new(60_000).unwrap(),
         };
         match run_internal(

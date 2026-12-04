@@ -8,11 +8,12 @@ param(
     [switch]$HostExec,
     [switch]$PrivateStaging,
     [switch]$Protection,
-    [switch]$RuntimeApproval
+    [switch]$RuntimeApproval,
+    [switch]$NetworkMapping
 )
 
 $ErrorActionPreference = 'Stop'
-if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging, $Protection, $RuntimeApproval).Where({ $_ }).Count -gt 1) {
+if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging, $Protection, $RuntimeApproval, $NetworkMapping).Where({ $_ }).Count -gt 1) {
     throw 'Select one launch fixture group.'
 }
 . (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
@@ -77,6 +78,10 @@ try {
             Write-Host 'Runtime approval: the verified MXC executor may emit required host lifecycle diagnostics.'
             & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_runtime_exec:: -- --ignored --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'The native Runtime/MXC approval batch failed.' }
+        } elseif ($NetworkMapping) {
+            Write-Host 'Internal MXC network mapping: tests use only a disposable local loopback listener.'
+            & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_network_exec:: -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'The native MXC network mapping batch failed.' }
         } elseif ($HostExec -or $PrivateStaging) {
             Write-Host 'Internal host_exec: the verified MXC executor may emit required host lifecycle diagnostics.'
             $stagingCode = 0

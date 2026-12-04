@@ -3,6 +3,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::mxc::NetworkPolicy;
+
 use super::*;
 
 const CRASH_TEST: &str = "mxc::launcher::internal::tests::request_owner_worker";

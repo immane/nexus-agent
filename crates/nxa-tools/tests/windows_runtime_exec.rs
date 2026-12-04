@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
-use super::windows_exec::{Fixture, HELD, reopen_lock};
+use super::windows_exec::{Fixture, HELD, offline_settings, reopen_lock};
 
 const MARKER: &str = concat!(
     "$ErrorActionPreference='Stop';",
@@ -111,9 +111,13 @@ fn exercise(name: &str, decision: Decision) -> io::Result<()> {
     let policy = Policy::m0_test();
     let scope = policy.approval_scope(&fixed_call).unwrap();
     let preview = policy.approval_preview(&fixed_call).unwrap();
-    let registration =
-        fixture_runtime_host_exec(fixture.paths()?, fixed_call.args().clone(), scope.clone())
-            .unwrap();
+    let registration = fixture_runtime_host_exec(
+        fixture.paths()?,
+        &offline_settings(),
+        fixed_call.args().clone(),
+        scope.clone(),
+    )
+    .unwrap();
     let provider = Arc::new(FakeProvider::new(vec![
         tool_turn(vec![candidate(
             "item-0",
