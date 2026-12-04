@@ -84,7 +84,7 @@ impl Capture {
         }
         // A single fixture byte fits in the pipe before the child starts.
         // Closing the writer now makes EOF deterministic after the byte.
-        let marker = [b'n'];
+        let marker = *b"n";
         let mut written = 0;
         // SAFETY: the write end, input buffer, and output count are live.
         check(

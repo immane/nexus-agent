@@ -30,13 +30,15 @@ impl Drop for Temp {
     }
 }
 
-// Each child has its own synthetic USERPROFILE. Do not mutate the host
-// process environment or inspect genuine credential paths during testing.
+// Each child has a synthetic profile and Local AppData. Known Folder
+// lookup can expand USERPROFILE, so materialize the expected path as well.
 fn fixture(case: &str, run: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     if let Some(path) = std::env::var_os(FIXTURE) {
         let path = Path::new(&path);
         let home = path.join("home");
-        for dir in [path, home.as_path()] {
+        let app_data = home.join("AppData");
+        let local = app_data.join("Local");
+        for dir in [path, &home, &app_data, &local] {
             let metadata = fs::symlink_metadata(dir)?;
             if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
             {
@@ -49,8 +51,14 @@ fn fixture(case: &str, run: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<
                 .and_then(OsStr::to_str)
                 .is_some_and(|name| name.starts_with("nxa-read-"))
             || std::env::var_os("USERPROFILE").as_deref() != Some(home.as_os_str())
+            || std::env::var_os("LOCALAPPDATA").as_deref() != Some(local.as_os_str())
             || fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?.len() != 1
-            || fs::read_dir(&home)?.next().is_some()
+            || fs::read_dir(&home)?.collect::<io::Result<Vec<_>>>()?.len() != 1
+            || fs::read_dir(&app_data)?
+                .collect::<io::Result<Vec<_>>>()?
+                .len()
+                != 1
+            || fs::read_dir(&local)?.next().is_some()
         {
             return Err(io::Error::other(
                 "Windows fixture is not fresh and disposable",
@@ -66,7 +74,8 @@ fn fixture(case: &str, run: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<
     fs::create_dir(&temp)?;
     let temp = Temp(temp);
     let home = temp.0.join("home");
-    fs::create_dir(&home)?;
+    let local = home.join(r"AppData\Local");
+    fs::create_dir_all(&local)?;
     let output = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
@@ -75,6 +84,7 @@ fn fixture(case: &str, run: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<
         ])
         .env(FIXTURE, &temp.0)
         .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &local)
         .env("TMP", std::env::temp_dir())
         .env("TEMP", std::env::temp_dir())
         .output()?;
@@ -235,7 +245,7 @@ fn protected_names_and_object_aliases_are_denied_or_hidden() -> io::Result<()> {
             }
             assert_denied(call(&tools, "host_list", r".config\gh"));
             let listing = call(&tools, "host_list", ".");
-            assert_eq!(listing.content(), ".CONFIG/\nOrdinary.txt\n");
+            assert_eq!(listing.content(), ".CONFIG/\nAppData/\nOrdinary.txt\n");
             let nested = call(&tools, "host_list", ".config");
             assert_eq!(nested.status(), ExecutionStatus::Succeeded);
             assert_eq!(nested.content(), "");
