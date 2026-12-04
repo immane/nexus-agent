@@ -860,6 +860,8 @@ pub struct Server {
     server_settings: ServerSettings,
     tools_settings: ToolsSettings,
     session_store: Option<SessionStoreHandle>,
+    /// The store is scoped to the selected startup workspace by NTFS ID.
+    startup_project_history: bool,
     session_projects: Mutex<Option<SessionProjects>>,
     /// Accepted run id to the model id it was submitted with. Entries are
     /// consumed by the completion watcher, a terminal SSE event, a subsequent
@@ -1003,6 +1005,7 @@ impl Server {
             server_settings: ServerSettings::default(),
             tools_settings: ToolsSettings::default(),
             session_store: None,
+            startup_project_history: false,
             session_projects: Mutex::new(None),
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
@@ -1038,6 +1041,23 @@ impl Server {
     /// source history and tool operations remain ephemeral.
     pub fn set_session_store(&mut self, store: SessionStoreHandle) {
         self.session_store = Some(store);
+        self.startup_project_history = false;
+    }
+
+    /// Attach a private store dedicated to the startup workspace.
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    pub fn set_windows_session_store(&mut self, store: SessionStoreHandle) {
+        self.set_session_store(store);
+        self.startup_project_history = true;
+    }
+
+    fn session_project<'a>(&self, requested: Option<&'a str>) -> Option<&'a str> {
+        requested.or(self.startup_project_history.then_some(DEFAULT_PROJECT_ID))
     }
 
     /// Loads the Web project bindings beside the locked session store.
@@ -2129,6 +2149,8 @@ impl Server {
                 | Route::UpsertProvider
                 | Route::RemoveProvider { .. }
                 | Route::UpsertModel
+                | Route::EditModel { .. }
+                | Route::RemoveModel { .. }
         ) {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             let writable = self.windows_config.is_some();
@@ -2191,6 +2213,7 @@ impl Server {
                     Ok(delegation) => delegation,
                     Err(response) => return Some(response),
                 };
+                let project = self.session_project(project);
                 match self.create_session_inner(provider, model, project, delegation) {
                     Ok(token) => {
                         let mut reply = serde_json::json!({
@@ -2239,7 +2262,7 @@ impl Server {
                         &json::error_body("requested project conflicts with the saved project"),
                     ));
                 }
-                let project = binding.as_ref().map_or(project, |bound| bound.as_deref());
+                let project = self.session_project(binding.as_ref().map_or(project, |bound| bound.as_deref()));
                 match self.restore_session(session, provider, model, project, delegation) {
                     Ok(token) => Some(json_response(
                         200,
@@ -2457,7 +2480,9 @@ impl Server {
             Route::RemoveFavourite { model } => Some(self.remove_favourite(model)),
             Route::UpsertProvider => Some(self.upsert_provider(body)),
             Route::RemoveProvider { provider } => Some(self.remove_provider(provider)),
-            Route::UpsertModel => Some(self.upsert_model(body)),
+            Route::UpsertModel => Some(self.upsert_model(None, body)),
+            Route::EditModel { model } => Some(self.upsert_model(Some(model), body)),
+            Route::RemoveModel { model } => Some(self.remove_model(model)),
             Route::Projects => Some(json_response(200, &self.projects_body())),
             #[cfg(unix)]
             Route::Skills => Some(self.local_skills(None)),
@@ -2600,6 +2625,18 @@ impl Server {
             });
             if let Some(project) = bindings.get(metadata.session.as_str()) {
                 item["project"] = serde_json::json!(project);
+            } else if self.startup_project_history {
+                item["project"] = serde_json::json!(DEFAULT_PROJECT_ID);
+                if let Some(entry) = self
+                    .sessions
+                    .lock()
+                    .expect("sessions lockable")
+                    .get(metadata.session.as_str())
+                {
+                    item["provider"] = serde_json::json!(entry.provider);
+                    item["model"] = serde_json::json!(entry.model);
+                    item["delegation_requested"] = serde_json::json!(entry.delegation);
+                }
             }
             items.push(item);
         }
@@ -2612,7 +2649,7 @@ impl Server {
         json_response(
             200,
             &body_json(
-                serde_json::json!({ "enabled": true, "project_bindings": project_bindings, "sessions": items }),
+                serde_json::json!({ "enabled": true, "project_bindings": project_bindings || self.startup_project_history, "sessions": items }),
             ),
         )
     }
@@ -3484,7 +3521,7 @@ impl Server {
 
     /// Adds or replaces one selectable model. Omitted optional fields keep
     /// their previous values, so a form edit cannot silently discard limits.
-    fn upsert_model(&self, body: &Value) -> Response {
+    fn upsert_model(&self, original: Option<&str>, body: &Value) -> Response {
         if self.auth_token.is_none() {
             return json_response(
                 503,
@@ -3496,7 +3533,13 @@ impl Server {
             _ => return json_response(400, &json::error_body("model id is invalid")),
         };
         let mut config = self.config.lock().expect("config lockable");
-        let existing = config.model(&id).cloned();
+        let existing = config.model(original.unwrap_or(&id)).cloned();
+        if original.is_some() && existing.is_none() {
+            return json_response(404, &json::error_body("model is unknown"));
+        }
+        if original.is_some_and(|original| original != id) && config.model(&id).is_some() {
+            return json_response(409, &json::error_body("model id is already registered"));
+        }
         let provider = match body_str(body, "provider") {
             Some(provider) => provider.to_owned(),
             None => match &existing {
@@ -3506,12 +3549,18 @@ impl Server {
                 }
             },
         };
-        let name = match body_str(body, "name") {
-            Some(name) => name.to_owned(),
-            None => match &existing {
-                Some(entry) => entry.name.clone(),
-                None => return json_response(400, &json::error_body("model name is invalid")),
-            },
+        let name = match body.get("name") {
+            None => existing.as_ref().map_or(id.as_str(), |entry| {
+                if entry.name == entry.id {
+                    id.as_str()
+                } else {
+                    entry.name.as_str()
+                }
+            }),
+            Some(Value::Null) => id.as_str(),
+            Some(Value::String(name)) if name.trim().is_empty() => id.as_str(),
+            Some(Value::String(name)) => name.as_str(),
+            _ => return json_response(400, &json::error_body("model name is invalid")),
         };
         let context_window = match optional_positive_u32(body, "context_window_tokens") {
             Ok(Some(value)) => value,
@@ -3532,7 +3581,7 @@ impl Server {
                 return json_response(400, &json::error_body("task reasoning effort is invalid"));
             }
         };
-        let entry = match ModelEntry::new(id, provider, name) {
+        let entry = match ModelEntry::new(id.as_str(), provider, name) {
             Ok(entry) => entry,
             Err(error) => return json_response(400, &json::error_body(error.message())),
         };
@@ -3542,8 +3591,31 @@ impl Server {
         entry.task_reasoning_effort = task_reasoning_effort;
         entry.context_management = existing.and_then(|entry| entry.context_management);
         let mut next = config.clone();
-        if let Err(error) = next.upsert_model(entry) {
+        let updated = if let Some(original) = original {
+            next.edit_model(original, entry)
+        } else {
+            next.upsert_model(entry)
+        };
+        if let Err(error) = updated {
             return json_response(400, &json::error_body(error.message()));
+        }
+        if self.apply_config_edit(&mut config, next).is_err() {
+            return json_response(500, &json::error_body("configuration could not be saved"));
+        }
+        json_response(200, &body_json(summary(&config)))
+    }
+
+    fn remove_model(&self, id: &str) -> Response {
+        if self.auth_token.is_none() {
+            return json_response(
+                503,
+                &json::error_body("server authentication is not configured"),
+            );
+        }
+        let mut config = self.config.lock().expect("config lockable");
+        let mut next = config.clone();
+        if next.remove_model_and_references(id).is_err() {
+            return json_response(404, &json::error_body("model is unknown"));
         }
         if self.apply_config_edit(&mut config, next).is_err() {
             return json_response(500, &json::error_body("configuration could not be saved"));
@@ -4891,6 +4963,12 @@ enum Route<'a> {
     },
     /// `POST /config/models`: add or replace one model entry.
     UpsertModel,
+    EditModel {
+        model: &'a str,
+    },
+    RemoveModel {
+        model: &'a str,
+    },
     /// `GET /projects`: startup workspace plus operator projects.
     Projects,
     /// `GET /skills`: list user Skill metadata.
@@ -4993,6 +5071,12 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
             Route::RemoveProvider { provider }
         }
         ("POST", ["", "config", "models"]) => Route::UpsertModel,
+        ("POST", ["", "config", "models", model]) if !model.is_empty() => {
+            Route::EditModel { model }
+        }
+        ("DELETE", ["", "config", "models", model]) if !model.is_empty() => {
+            Route::RemoveModel { model }
+        }
         ("GET", ["", "projects"]) => Route::Projects,
         ("GET", ["", "skills"]) => Route::Skills,
         ("POST", ["", "skills", "preview"]) => Route::PreviewSkill,

@@ -19,7 +19,7 @@ pub use directory::{
 pub(crate) use names::HeldEntry;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use private::EphemeralFile;
-pub use private::{PrivateDirectory, PrivateRetirement, PrivateWriter};
+pub use private::{PrivateDirectory, PrivateLease, PrivateRetirement, PrivateWriter};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -59,6 +59,18 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FileIdentity(u64, [u8; 16]);
 
+impl FileIdentity {
+    fn storage_key(self, created: i64) -> String {
+        use std::fmt::Write as _;
+        let mut key = format!("{:016x}", self.0);
+        for byte in self.1 {
+            write!(key, "{byte:02x}").expect("writing to a String cannot fail");
+        }
+        write!(key, "{:016x}", created as u64).expect("writing to a String cannot fail");
+        key
+    }
+}
+
 /// An existing checkout root reached without following any reparse point.
 ///
 /// Directory handles in the path do not share delete access and remain live
@@ -71,6 +83,13 @@ pub struct BoundRoot {
 }
 
 impl BoundRoot {
+    pub(crate) fn storage_key(&self) -> io::Result<String> {
+        // An NTFS ID may be reused after deletion. Include creation time,
+        // which is unchanged by renaming the bound workspace.
+        let created = basic_info(self.parent(&[]))?.CreationTime;
+        Ok(self.identity().storage_key(created))
+    }
+
     /// Open an absolute drive-letter path on a fixed NTFS volume. The drive
     /// root alone is not a project root. UNC and device paths are unsupported.
     pub fn open(path: &Path) -> io::Result<Self> {

@@ -185,7 +185,8 @@ function thinkingFixture(config = {}) {
       const summary = JSON.parse(JSON.stringify(state.config));
       if (options.method === 'DELETE') {
         const id = decodeURIComponent(path.split('/').at(-1));
-        summary.providers = summary.providers.filter((provider) => provider.id !== id);
+        const collection = path.startsWith('/config/models/') ? 'models' : 'providers';
+        summary[collection] = summary[collection].filter((entry) => entry.id !== id);
       } else if (path === '/config/thinking') {
         if (body.task_reasoning_effort === 'inherit') delete summary.task_reasoning_effort;
         else summary.task_reasoning_effort = body.task_reasoning_effort;
@@ -194,7 +195,9 @@ function thinkingFixture(config = {}) {
         const entry = { ...body };
         delete entry.api_token;
         if (entry.task_reasoning_effort === 'inherit') delete entry.task_reasoning_effort;
-        const index = entries.findIndex((item) => item.id === entry.id);
+        const original = path.startsWith('/config/models/') ? decodeURIComponent(path.split('/').at(-1)) : entry.id;
+        if (entries === summary.models && !entry.name) entry.name = entry.id;
+        const index = entries.findIndex((item) => item.id === original);
         if (index < 0) entries.push(entry);
         else entries[index] = entry;
       }
@@ -323,7 +326,7 @@ test('provider and model thinking overrides save and clear without changing inhe
       run(scope === 'provider' ? "editProvider('local')" : "editModel('fast')");
       dom[`${scope}TaskThinking`].value = effort;
       await submit(`${scope}Form`);
-      assert.equal(requests.at(-1).path, `/config/${entries}`);
+      assert.equal(requests.at(-1).path, scope === 'provider' ? '/config/providers' : '/config/models/fast');
       assert.equal(requests.at(-1).body.task_reasoning_effort, effort);
       assert.equal(state.config[entries][0].task_reasoning_effort, effort === 'inherit' ? undefined : effort);
       assert.equal(Object.hasOwn(state.config[entries][0], 'task_reasoning_effort'), effort !== 'inherit');
@@ -331,6 +334,28 @@ test('provider and model thinking overrides save and clear without changing inhe
       assert.equal(dom[`${scope}Status`].dataset.state, 'ok');
     }
   }
+});
+
+test('models can be renamed with a blank vendor name and deleted after confirmation', async () => {
+  const f = thinkingFixture();
+  f.run("editModel('fast')");
+  assert.equal(f.dom.deleteModel.hidden, false);
+  f.dom.modelId.value = 'renamed';
+  f.dom.modelName.value = '';
+  await f.submit('modelForm');
+  assert.equal(f.requests.at(-1).path, '/config/models/fast');
+  assert.equal(f.requests.at(-1).body.name, '');
+  assert.equal(f.state.config.models.length, 1);
+  assert.equal(f.state.config.models[0].name, 'renamed');
+  f.allowDiscard(false);
+  await f.dom.deleteModel.listeners.click();
+  assert.equal(f.requests.length, 1);
+  f.allowDiscard(true);
+  await f.dom.deleteModel.listeners.click();
+  assert.equal(f.requests.at(-1).path, '/config/models/renamed');
+  assert.equal(f.requests.at(-1).method, 'DELETE');
+  assert.equal(f.state.config.models.length, 0);
+  assert.equal(f.dom.deleteModel.hidden, true);
 });
 
 test('unrelated provider and model saves preserve the global thinking draft across panel changes', async () => {

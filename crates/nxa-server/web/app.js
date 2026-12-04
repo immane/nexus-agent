@@ -80,6 +80,7 @@ const dom = {
   providerStatus: document.querySelector('#provider-status'),
   modelList: document.querySelector('#model-list'),
   modelForm: document.querySelector('#model-form'),
+  deleteModel: document.querySelector('#delete-model'),
   modelFields: document.querySelector('#model-fields'),
   modelEditorTitle: document.querySelector('#model-editor-title'),
   modelEditorMode: document.querySelector('#model-editor-mode'),
@@ -1358,8 +1359,12 @@ function renderSidebarTree() {
     if (!state.savedPersistence) {
       let note = existing.get('tree-note');
       if (!note) {
-        note = node('p', 'tree-note', 'History is off. Start the server with ');
-        note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
+        if (state.projects?.mode === 'windows-beta') {
+          note = node('p', 'tree-note', 'Saved history is not available from the local Server.');
+        } else {
+          note = node('p', 'tree-note', 'History is off. Start the server with ');
+          note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
+        }
       }
       children.push(note);
     }
@@ -1861,7 +1866,7 @@ function resetModelForm({ open = false, force = false } = {}) {
   dom.saveModel.textContent = 'Create model';
   dom.modelAdvanced.open = false;
   dom.modelForm.dataset.original = '';
-  dom.modelId.readOnly = false;
+  dom.deleteModel.hidden = true;
   dom.modelId.value = '';
   dom.modelName.value = '';
   dom.modelContextWindow.value = '';
@@ -1886,12 +1891,12 @@ function editModel(id, { force = false } = {}) {
   dom.saveModel.textContent = 'Save changes';
   dom.modelAdvanced.open = model.context_window_tokens != null || model.max_output_tokens != null || model.task_reasoning_effort != null;
   dom.modelForm.dataset.original = id;
-  dom.modelId.readOnly = true;
+  dom.deleteModel.hidden = false;
   dom.modelId.value = model.id;
   if (state.config?.providers?.some((provider) => provider.id === model.provider)) {
     dom.modelProvider.value = model.provider;
   }
-  dom.modelName.value = model.name || '';
+  dom.modelName.value = model.name === id ? '' : model.name || '';
   dom.modelContextWindow.value = model.context_window_tokens ?? '';
   dom.modelMaxOutput.value = model.max_output_tokens ?? '';
   dom.modelTaskThinking.value = model.task_reasoning_effort ?? 'inherit';
@@ -2281,9 +2286,12 @@ async function loadSessionHistory(view) {
 
 function renderSavedHistory(view) {
   const { content, history, recoveredRun } = view;
-  view.historyExcludesRun = recoveredRun?.run;
+  // The event stream may already have delivered events to the old page.
+  // Keep committed source items when reattaching after a Windows refresh.
+  view.historyExcludesRun = view.keepRecordedHistory ? undefined : recoveredRun?.run;
   view.historyImagesReady = view.restoreState === 'ready';
-  renderHistory(recoveredRun ? history.items.filter(item => item.run !== recoveredRun.run) : history.items, content);
+  renderHistory(view.historyExcludesRun
+    ? history.items.filter(item => item.run !== view.historyExcludesRun) : history.items, content);
 }
 
 async function loadEarlierSavedHistory(view) {
@@ -2557,10 +2565,12 @@ function finishSavedRestore(view) {
   if (view.restoreState !== 'ready' || state.historyLoading || view.historyFailed) return;
   renderPromptInbox(view.inbox);
   if (view.recoveredRun && !state.active) {
-    if (view.historyExcludesRun !== view.recoveredRun.run
+    if (!view.keepRecordedHistory && view.historyExcludesRun !== view.recoveredRun.run
       && view.history?.items.some(item => item.run === view.recoveredRun.run)) renderSavedHistory(view);
     const active = view.recoveredRun;
-    startDisplayingRun(active.run, active.input, inboxImageRetry(active));
+    const hasRecordedInput = view.keepRecordedHistory
+      && view.history?.items.some(item => item.run === active.run && item.kind === 'user');
+    startDisplayingRun(active.run, hasRecordedInput ? null : active.input, inboxImageRetry(active));
   } else if (view.waitingToSend) {
     setRunStatus('Ready to send', 'ok');
   }
@@ -2591,6 +2601,10 @@ function savedSessionCanSend() {
   if (!view || state.session !== view.id) return true;
   if (!currentSavedView(view)) {
     setRunStatus('Reopen the session before sending', 'error');
+    return false;
+  }
+  if (view.needsModel) {
+    setRunStatus('Select a model to continue this session', 'warning');
     return false;
   }
   if (view.restoreState === 'failed') {
@@ -2637,7 +2651,8 @@ async function loadLatestSavedHistory(view) {
     if (currentSavedView(view)) {
       state.historyLoading = false;
       if (!view.historyFailed) {
-        if (!view.waitingToSend) setRunStatus('Ready', 'ok');
+        if (view.needsModel) setRunStatus('Select a model to continue this session', 'warning');
+        else if (!view.waitingToSend) setRunStatus('Ready', 'ok');
         else if (view.restoreState !== 'ready') savedSessionCanSend();
       }
       finishSavedRestore(view);
@@ -2661,9 +2676,21 @@ async function openSavedSession(id) {
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
+  let needsModel = false;
   if (meta.provider && meta.model) {
     choice = state.choices.find((entry) => !entry.demo
       && entry.provider === meta.provider && entry.model === meta.model) || choice;
+  }
+  const nativeHistory = state.projects?.mode === 'windows-beta';
+  if (nativeHistory) {
+    const binding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
+    choice = state.choices.find((entry) => entry.provider === binding.provider && entry.model === binding.model);
+    if (!choice && listed === binding) {
+      // Reattach to an existing runtime even if its model was edited or
+      // deleted. No new provider binding or tool grant is created.
+      choice = { provider: binding.provider, model: binding.model, demo: !binding.provider };
+    }
+    needsModel = !choice;
   }
   const serverBound = listed && Object.hasOwn(listed, 'project');
   const storedProject = serverBound ? listed.project : state.embedded ? null : meta.project;
@@ -2683,7 +2710,9 @@ async function openSavedSession(id) {
     body.model = choice.model;
   }
   if (state.projects?.enabled && project) body.project = project.id;
-  if (state.teamwork === false) body.delegation = false;
+  if (nativeHistory && typeof listed?.delegation_requested === 'boolean') {
+    if (!listed.delegation_requested) body.delegation = false;
+  } else if (state.teamwork === false) body.delegation = false;
   leaveCurrentSession();
   projectImageObserver?.disconnect();
   state.session = id;
@@ -2704,7 +2733,7 @@ async function openSavedSession(id) {
   rememberCurrentSession(id);
   const historyController = new AbortController();
   const view = {
-    id, path: `/sessions/${encodeURIComponent(id)}`, body,
+    id, path: `/sessions/${encodeURIComponent(id)}`, body, needsModel, keepRecordedHistory: nativeHistory,
     generation: state.connectGeneration, credential: state.credential,
     historyController, historyOptions: { credential: state.credential, signal: historyController.signal },
   };
@@ -2713,7 +2742,10 @@ async function openSavedSession(id) {
   dom.conversation.hidden = true;
   dom.welcome.hidden = true;
   dom.main.scrollTop = 0;
-  scheduleSavedRestore(view);
+  if (needsModel) {
+    state.selection = null;
+    updateModelDisplay();
+  } else scheduleSavedRestore(view);
   renderSidebarTree();
   updateSessionDisplay();
   await loadLatestSavedHistory(view);
@@ -8099,6 +8131,22 @@ dom.disconnect.addEventListener('click', disconnect);
 dom.model.addEventListener('change', () => {
   const index = Number(dom.model.value);
   state.selection = state.choices[index] || null;
+  const view = state.savedView;
+  if (view && state.projects?.mode === 'windows-beta'
+      && (view.needsModel || view.restoreState === 'failed')
+      && currentSavedView(view) && state.selection) {
+    view.needsModel = false;
+    if (state.selection.demo) {
+      delete view.body.provider;
+      delete view.body.model;
+    } else {
+      view.body.provider = state.selection.provider;
+      view.body.model = state.selection.model;
+    }
+    state.sessionProvider = view.body.provider || null;
+    state.sessionModel = view.body.model || null;
+    scheduleSavedRestore(view);
+  }
   updateModelDisplay();
   updateControls();
 });
@@ -8258,6 +8306,28 @@ dom.providerId.addEventListener('input', () => {
   }
 });
 dom.deleteProvider.addEventListener('click', () => deleteProvider(dom.providerForm.dataset.original));
+dom.deleteModel.addEventListener('click', async () => {
+  const id = dom.modelForm.dataset.original;
+  if (!id || !state.connected || state.configSaving || state.thinkingSaving) return;
+  if (!globalThis.confirm(`Delete model ${id}? It will be removed from favourites and recent models. Existing conversations are kept.`)) return;
+  state.configSaving = 'model';
+  updateControls();
+  setFormStatus(dom.modelStatus, `Deleting ${id}…`, 'busy');
+  try {
+    state.config = await api(`/config/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    populateModels();
+    renderConfigEditors();
+    resetModelForm({ force: true });
+    setFormStatus(dom.modelStatus, `Deleted ${id}.`, 'ok');
+    updateSessionDisplay();
+  } catch (error) {
+    setFormStatus(dom.modelStatus, error.message, 'error');
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+  } finally {
+    state.configSaving = false;
+    updateControls();
+  }
+});
 
 dom.thinkingForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -8365,15 +8435,16 @@ dom.modelForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
   const id = dom.modelId.value.trim();
-  if (!dom.modelForm.dataset.original && state.config?.models?.some((model) => model.id === id)) {
+  const original = dom.modelForm.dataset.original;
+  if (id !== original && state.config?.models?.some((model) => model.id === id)) {
     setFormStatus(dom.modelStatus, 'This model ID already exists. Choose another ID or edit the existing model.', 'error');
     dom.modelId.focus();
     return;
   }
   const provider = dom.modelProvider.value;
   const name = dom.modelName.value.trim();
-  if (!id || !provider || !name) {
-    setFormStatus(dom.modelStatus, 'Model ID, provider, and vendor name are required.', 'error');
+  if (!id || !provider) {
+    setFormStatus(dom.modelStatus, 'Model ID and provider are required.', 'error');
     return;
   }
   let contextWindow;
@@ -8390,7 +8461,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
   updateControls();
   setFormStatus(dom.modelStatus, 'Saving model…', 'busy');
   try {
-    const summary = await api('/config/models', {
+    const summary = await api(original ? `/config/models/${encodeURIComponent(original)}` : '/config/models', {
       method: 'POST',
       body: {
         id,
@@ -8406,7 +8477,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
     populateModels();
     renderConfigEditors();
     editModel(id, { force: true });
-    setFormStatus(dom.modelStatus, `Saved ${name}. Changes apply to new sessions.`, 'ok');
+    setFormStatus(dom.modelStatus, `Saved ${name || id}. Changes apply to new sessions.`, 'ok');
     updateSessionDisplay();
     updateControls();
   } catch (error) {

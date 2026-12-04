@@ -2662,7 +2662,16 @@ lock. This Windows-only snapshot envelope preserves the existing
 provider JSON and key-map schemas; it is not a new export format.
 Verify model streaming after relaunch and an approved checkout workflow
 together from the packaged app. Do not count the fixture reply as
-verified cloud HTTPS. Session history remains unavailable.
+verified cloud HTTPS.
+
+The packaged desktop now binds the Runtime session store to the startup
+checkout's NTFS identity and uses the private Windows source and operation
+journals. Listing and deletion stay within that checkout's store;
+interrupted deletion is reconciled under its writer lock. Restore reads
+recorded source history, not operation evidence or approval state. Verify
+refresh and process restart with a disposable project, plus refusal to
+list its sessions after switching projects. A completed native batch and
+packaged check are still required.
 
 **Package-layout diagnostic if the combined run fails to launch MXC.**
 Transfer the candidate ZIP and its

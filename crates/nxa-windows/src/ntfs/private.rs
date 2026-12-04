@@ -25,8 +25,9 @@ use windows_sys::Win32::Security::{
     SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_READ_DATA,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, READ_CONTROL,
+    DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA,
+    READ_CONTROL,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -166,6 +167,22 @@ impl PrivateDirectory {
             _lock: lock,
         })
     }
+
+    /// Hold a private directory's exclusive writer lock for the life of a
+    /// host service. This pin keeps the directory and its ancestry bound.
+    pub fn lease(self) -> io::Result<PrivateLease> {
+        let lock = self.try_writer()?._lock;
+        Ok(PrivateLease {
+            _lock: lock,
+            _directory: self,
+        })
+    }
+}
+
+/// Exclusive ownership guard for one host service, released on close.
+pub struct PrivateLease {
+    _lock: File,
+    _directory: PrivateDirectory,
 }
 
 fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
@@ -175,7 +192,7 @@ fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
         open_at(
             base,
             &name,
-            FILE_TRAVERSE | READ_CONTROL,
+            FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             FILE_OPEN,
             FILE_DIRECTORY_FILE,
@@ -186,7 +203,7 @@ fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
             match open_at_with_security(
                 base,
                 &name,
-                FILE_TRAVERSE | READ_CONTROL,
+                FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 FILE_CREATE,
                 FILE_DIRECTORY_FILE,
@@ -213,6 +230,17 @@ pub struct PrivateWriter<'a> {
 }
 
 impl PrivateWriter<'_> {
+    /// Bounded enumeration through the pinned private directory handle.
+    pub fn list(&self, limit: usize) -> io::Result<super::DirectoryListing> {
+        let directory = &self.store.directory;
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(directory, &security)?;
+        super::directory::check_limit(limit)?;
+        let listing = super::directory::scan(directory, limit)?;
+        verify_descriptor(directory, &security)?;
+        Ok(listing)
+    }
+
     /// Hold the verified old private file without sharing so it can be
     /// retired by handle after publishing a new, distinct name.
     pub fn prepare_retirement(

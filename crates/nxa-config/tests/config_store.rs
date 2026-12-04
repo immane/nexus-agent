@@ -9,6 +9,20 @@ use nxa_config::{
     resolve_credential, summary,
 };
 
+#[test]
+fn provider_document_model_name_can_default_to_its_id() {
+    let text = r#"{
+        "revision":2,
+        "providers":[{"id":"local","display_name":"Local","adapter":"direct",
+            "protocol":"chat_completions","credential":{"env":"LOCAL_KEY"},"default_model":"fast"}],
+        "models":[{"id":"fast","provider":"local"},{"id":"other","provider":"local","name":""}]
+    }"#;
+    let config = UserConfig::from_json(text).unwrap();
+    assert_eq!(config.model("fast").unwrap().name, "fast");
+    assert_eq!(config.model("other").unwrap().name, "other");
+    assert_eq!(UserConfig::from_json(&config.to_json()).unwrap(), config);
+}
+
 fn provider(id: &str) -> ProviderProfile {
     ProviderProfile::new(
         id,

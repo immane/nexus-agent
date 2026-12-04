@@ -463,12 +463,12 @@
            <div class="editor-heading"><div><span class="eyebrow" id="model-editor-mode">NEW MODEL</span><h4 id="model-editor-title">Add model</h4></div><button id="cancel-model" type="button">Cancel</button></div>
            <fieldset class="editor-fields" id="model-fields">
           <div class="form-grid">
-             <div><label for="model-id">Local model ID</label><input id="model-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="fast" required aria-describedby="model-id-hint"><p class="hint" id="model-id-hint">Unique local alias, not the vendor's model name. Cannot be renamed.</p></div>
+             <div><label for="model-id">Model ID</label><input id="model-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="gpt-5-mini" required aria-describedby="model-id-hint"><p class="hint" id="model-id-hint">Unique ID in nxa. You can change it without removing the model from favourites.</p></div>
             <div><label for="model-provider">Provider</label><select id="model-provider"></select></div>
           </div>
-          <label for="model-name">Vendor model name</label>
-           <input id="model-name" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5-mini" required>
-           <p class="hint">Exact model name sent to the provider's API.</p>
+           <label for="model-name">Vendor model name <span class="muted">(optional)</span></label>
+            <input id="model-name" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Same as model ID">
+            <p class="hint">Leave blank to display and send the model ID. Set this only if your provider expects a different name.</p>
            <details class="editor-advanced" id="model-advanced"><summary>Advanced · token limits and thinking</summary>
           <div class="form-grid">
             <div><label for="model-context-window">Context window <span class="muted">(optional)</span></label><input id="model-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
@@ -483,7 +483,8 @@
           <p class="hint" id="model-thinking-hint">Inherit uses the provider setting, then the global setting. Only detected Ollama / Direct / Chat Completions supports overrides; low effort may merely enable thinking. Applies to new Web sessions.</p>
           </details>
           <div class="dialog-actions">
-            <button class="primary" id="save-model" type="submit">Save model</button>
+             <button class="primary" id="save-model" type="submit">Save model</button>
+             <button class="danger" id="delete-model" type="button" hidden>Delete model</button>
           </div>
           </fieldset>
         </form>

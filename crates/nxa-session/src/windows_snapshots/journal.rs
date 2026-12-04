@@ -26,6 +26,10 @@ impl WindowsSessionRecovery {
         &self.history
     }
 
+    pub(super) fn into_history(self) -> RecoveredSession {
+        self.history
+    }
+
     pub fn has_incomplete_tail(&self) -> bool {
         self.incomplete_tail
     }

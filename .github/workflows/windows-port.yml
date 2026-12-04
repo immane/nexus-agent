@@ -13,6 +13,7 @@ on:
       - 'crates/nxa-tools/**'
       - 'crates/nxa-openai/**'
       - 'crates/nxa-config/**'
+      - 'crates/nxa-session/**'
       - 'packaging/windows/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -93,6 +94,10 @@ jobs:
         run: cargo test -p nxa-openai --target x86_64-pc-windows-msvc --locked --lib native_tls_transport::tests
       - name: Test Windows provider and key storage with disposable fixtures
         run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
+      - name: Test Windows desktop history with disposable fixtures
+        run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- windows_snapshots::store::tests
+      - name: Test Windows project-scoped history identity
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib project_history_is_exclusive
       - name: Build native desktop process owner and tray without WebView2
         shell: pwsh
         run: |

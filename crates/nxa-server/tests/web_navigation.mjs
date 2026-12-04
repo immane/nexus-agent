@@ -210,6 +210,42 @@ function streamFixture() {
   };
 }
 
+test('Windows saved history uses the existing run binding after refresh', async () => {
+  const f = fixture(path => {
+    if (path.includes('/history?')) return {
+      items: [{ sequence: 1, run: 'run-1', kind: 'user' }, { sequence: 2, run: 'run-1', kind: 'assistant' }],
+      next_before: 1,
+    };
+    if (path.endsWith('/inbox')) return { items: [], active_run: 'run-1', recent: [{ run: 'run-1', input: 'synthetic' }] };
+    return { session: 'saved', project: 'default' };
+  });
+  f.state.projects.mode = 'windows-beta';
+  f.state.projectChoices = [{ id: 'default' }];
+  f.state.savedSessions = [{ session: 'saved', project: 'default', provider: 'local', model: 'old-id', delegation_requested: false }];
+  await f.run("openSavedSession('saved')");
+  f.tick();
+  await f.settled();
+  assert.deepEqual(f.rendered.at(-1), [1, 2]);
+  assert.equal(f.state.run, 'run-1');
+  assert.equal(f.messages.length, 0, 'already recorded prompt is not duplicated');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests.find(r => r.path.endsWith('/restore')).body)),
+    { provider: 'local', model: 'old-id', project: 'default', delegation: false });
+  assert(!f.requests.some(r => r.path.endsWith('/runs')));
+});
+
+test('after Windows Server restart history opens without silently selecting another model', async () => {
+  const f = fixture(() => ({ items: [{ sequence: 1 }], next_before: 1 }));
+  f.state.projects.mode = 'windows-beta';
+  f.state.projectChoices = [{ id: 'default' }];
+  f.state.savedSessions = [{ session: 'saved', project: 'default' }];
+  await f.run("openSavedSession('saved')");
+  f.tick();
+  assert.deepEqual(f.rendered.at(-1), [1]);
+  assert(f.state.savedView.needsModel);
+  assert.equal(f.state.selection, null);
+  assert.equal(f.requests.length, 1);
+});
+
 test('two conversations keep independent streams, drafts, approvals and cancellation targets', async () => {
   const streams = streamFixture();
   const a = '/sessions/old/runs/run-a/events';

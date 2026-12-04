@@ -50,6 +50,28 @@ fn windows_known_folder_opens_without_provisioning_app_data() -> io::Result<()> 
 }
 
 #[test]
+fn project_history_is_exclusive_and_does_not_follow_the_default_project_label() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let base = fixture.0.join("local");
+    let one = fixture.0.join("project-one");
+    let two = fixture.0.join("project-two");
+    for path in [&base, &one, &two] {
+        fs::create_dir(path)?;
+    }
+    let (first, lease) = AppData::open_project_sessions_at(&base, &one)?;
+    assert!(AppData::open_project_sessions_at(&base, &one).is_err());
+    let (second, _other_lease) = AppData::open_project_sessions_at(&base, &two)?;
+    let first_identity = first.identity()?;
+    assert_ne!(first_identity, second.identity()?);
+    drop((first, lease));
+    let target = fixture.0.join("renamed-project");
+    fs::rename(one, &target)?;
+    let (reopened, _lease) = AppData::open_project_sessions_at(&base, &target)?;
+    assert_eq!(reopened.identity()?, first_identity);
+    Ok(())
+}
+
+#[test]
 fn app_areas_are_lazy_distinct_and_keep_their_ancestry_bound() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let base = fixture.0.join("Local App Data");

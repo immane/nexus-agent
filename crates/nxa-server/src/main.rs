@@ -959,6 +959,18 @@ fn main() {
                 eprintln!("nxa-server: Windows Beta command setup failed ({error})");
                 std::process::exit(1);
             }
+            if windows_desktop_handoff {
+                let store = nxa_session::WindowsSessionStore::open_for_project(&root)
+                    .unwrap_or_else(|error| {
+                        eprintln!(
+                            "nxa-server: Windows desktop history could not be opened ({error})"
+                        );
+                        std::process::exit(1);
+                    });
+                server.set_windows_session_store(nxa_runtime::SessionStoreHandle::new(Box::new(
+                    store,
+                )));
+            }
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if wants_webview_profile {

@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use crate::ntfs::{BoundRoot, PrivateDirectory};
+use crate::ntfs::{BoundRoot, PrivateDirectory, PrivateLease};
 use crate::path::MAX_PATH_UNITS;
 
 const APP_ROOT: &str = "nxa";
@@ -61,10 +61,14 @@ impl AppData {
     pub(crate) fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
         let project = BoundRoot::open(project)?;
         let base = BoundRoot::open(local_app_data)?;
-        if overlaps(&base, &project)? {
+        Self::bind(&base, &project)
+    }
+
+    fn bind(base: &BoundRoot, project: &BoundRoot) -> io::Result<Self> {
+        if overlaps(base, project)? {
             return Err(project_overlap());
         }
-        let root = PrivateDirectory::open_under(&base, OsStr::new(APP_ROOT))?;
+        let root = PrivateDirectory::open_under(base, OsStr::new(APP_ROOT))?;
         if project.has_ancestor(root.identity()?)? {
             return Err(project_overlap());
         }
@@ -84,6 +88,27 @@ impl AppData {
         let directory = self.open_area(AppDataArea::WebView)?;
         let path = directory.dos_path()?;
         Ok((directory, path))
+    }
+
+    /// Open a workspace-specific, exclusive history store. The reserved
+    /// `default` project designation must never bind another checkout's
+    /// saved conversation to this workspace's tools.
+    pub fn open_project_sessions(project: &Path) -> io::Result<(PrivateDirectory, PrivateLease)> {
+        Self::open_project_sessions_at(&known_local_app_data()?, project)
+    }
+
+    fn open_project_sessions_at(
+        local_app_data: &Path,
+        project: &Path,
+    ) -> io::Result<(PrivateDirectory, PrivateLease)> {
+        let project = BoundRoot::open(project)?;
+        let base = BoundRoot::open(local_app_data)?;
+        let app = Self::bind(&base, &project)?;
+        let directory = app
+            .open_area(AppDataArea::Sessions)?
+            .open_child(OsStr::new(&project.storage_key()?))?;
+        let owner = directory.open_child(OsStr::new("owner"))?.lease()?;
+        Ok((directory, owner))
     }
 }
 

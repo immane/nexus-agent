@@ -129,8 +129,10 @@ alone, and never executes the proposed commands itself.
 4. Send `fixture protected`, approve it, and verify the result reports
    `protected open denied` without disclosing the sentinel.
 5. Send `fixture write` again and approve it. Verify the marker appears in
-   the disposable project only. Select **Quit nxa** in the tray when done;
-   the helper removes the disposable folder after the launcher exits.
+   the disposable project only. Delete the synthetic conversations from
+   the sidebar if you do not want to keep their recorded history. Select
+   **Quit nxa** in the tray; the helper removes the disposable checkout
+   after the launcher exits.
 
 These checks cover provider selection, approval, cancellation, and one
 checkout write through the packaged application. They do not validate
@@ -167,8 +169,30 @@ an owner-only NTFS ACL, and is **not** encrypted or isolated from other
 programs running as the same Windows user. Saved keys require HTTPS or
 HTTP to a literal loopback address (such as `127.0.0.1` or `::1`).
 Removing the last reference removes the key from the live store; this
-does not securely erase NTFS history or backups. Saved sessions, Helpers
-and plugins remain unavailable in this Beta slice.
+does not securely erase NTFS history or backups. Helpers and plugins
+remain unavailable in this Beta slice.
+
+### Conversation history
+
+The packaged Windows Beta enables private history by default. Refreshing
+the page while the Server keeps running reopens the last saved session.
+After quitting and starting again, reopen the same checkout and choose the
+conversation from the sidebar. If the previous model is unavailable or
+the new WebView origin has no saved model selection, select a model before
+sending another message.
+
+History is scoped to the NTFS checkout, not a project label, and kept
+outside the project. The standalone Windows Server does not accept an
+arbitrary `--session-store` path. Recovery shows recorded history; it
+does not replay commands, resume a killed run, or restore approvals.
+An unsubmitted composer draft is not saved. Data from earlier builds
+that ran with history disabled cannot be recovered. Each checkout can
+keep up to 64 saved sessions; delete an old session to free a slot.
+
+For package acceptance, send a synthetic message and wait for the reply,
+then refresh and check both are visible. Quit, reopen the same checkout,
+and reopen the thread from the sidebar. Finally open a different disposable
+checkout and confirm the thread is not listed there.
 
 ### Supply a read-only provider file instead
 

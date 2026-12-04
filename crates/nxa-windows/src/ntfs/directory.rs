@@ -143,7 +143,7 @@ impl OpenedDirectory<'_> {
     }
 }
 
-fn check_limit(scan_limit: usize) -> io::Result<()> {
+pub(super) fn check_limit(scan_limit: usize) -> io::Result<()> {
     if !(1..=MAX_DIRECTORY_SCAN_ENTRIES).contains(&scan_limit) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -153,7 +153,7 @@ fn check_limit(scan_limit: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn scan(directory: &File, limit: usize) -> io::Result<DirectoryListing> {
+pub(super) fn scan(directory: &File, limit: usize) -> io::Result<DirectoryListing> {
     let mut listing = DirectoryListing {
         entries: Vec::new(),
         truncated: false,

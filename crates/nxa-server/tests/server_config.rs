@@ -114,6 +114,48 @@ fn delete(port: u16, path: &str) -> (u16, Value) {
     )
 }
 
+#[test]
+fn model_edit_renames_without_duplicates_and_delete_clears_references() {
+    let path = temp_config("model-rename-delete");
+    let (base, _) = serve_mock();
+    let mut config = configured_at(resolvable_probe(), &base);
+    config.add_favourite("fast").unwrap();
+    config.record_use("fast").unwrap();
+    let port = spawn_server(config, Some(path.clone()));
+
+    let (status, _) = post(
+        port,
+        "/config/models",
+        r#"{"id":"another","provider":"acme"}"#,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(read_back(&path).model("another").unwrap().name, "another");
+    assert_eq!(
+        post(port, "/config/models/fast", r#"{"id":"another"}"#).0,
+        409
+    );
+    assert_eq!(
+        post(port, "/config/models/missing", r#"{"id":"fast"}"#).0,
+        404
+    );
+    assert_eq!(
+        post(port, "/config/models/fast", r#"{"id":"renamed","name":""}"#).0,
+        200
+    );
+
+    let next = read_back(&path);
+    assert!(next.model("fast").is_none());
+    assert_eq!(next.model("renamed").unwrap().name, "renamed");
+    assert_eq!(next.favourites(), ["renamed"]);
+    assert_eq!(next.recent(), ["renamed"]);
+    assert_eq!(delete(port, "/config/models/renamed").0, 200);
+    assert_eq!(delete(port, "/config/models/renamed").0, 404);
+    let next = read_back(&path);
+    assert!(next.model("renamed").is_none());
+    assert!(next.favourites().is_empty() && next.recent().is_empty());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// Mints a session and returns its token.
 fn create_session(port: u16) -> String {
     let (status, body) = post(port, "/sessions", "{}");

@@ -366,8 +366,12 @@ cleared after a successful save and never populated from server state.
 
 `DELETE /config/providers/{id}` removes an unreferenced provider and, when it
 owned the matching stored credential, removes that entry. A provider still named
-by a model is a conflict. Model removal is not provided through the web API;
-removal remains an explicit configuration-file edit.
+by a model is a conflict. `POST /config/models/{old-id}` edits an existing
+model, optionally changing its `id`. The new ID must be unused; favourites
+and recents follow the rename. `DELETE /config/models/{id}` removes the entry
+and its favourites and recents, not conversations or in-flight runs. These
+model edits also require authentication. For a new model, an omitted `name`
+uses its ID; `null` or a blank string also resets the name to the ID on edit.
 
 The provider form also exposes an Enabled/Disabled status. Disabled providers
 remain listed and configured, but their models are omitted from new-session

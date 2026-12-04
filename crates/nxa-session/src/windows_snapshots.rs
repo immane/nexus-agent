@@ -15,8 +15,10 @@ use super::{
 
 mod journal;
 mod operations;
+mod store;
 pub use journal::WindowsSessionRecovery;
 pub use operations::{WindowsOperationRecovery, WindowsRecordedCall};
+pub use store::WindowsSessionStore;
 
 /// Host-managed initial session snapshots in the private Windows sessions
 /// area, with separate source and operation journals. This is not a runtime

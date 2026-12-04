@@ -225,9 +225,7 @@ fn desktop_handoff_reports_owned_ephemeral_port_and_one_use_auth() -> io::Result
             .map(|_| line);
         let _ = ready.send(result);
     });
-    let line = wait
-        .recv_timeout(WAIT)
-        .expect("desktop acknowledgement")??;
+    let line = wait.recv_timeout(WAIT).expect("desktop acknowledgement")?;
     let port = line
         .strip_prefix("NXA_DESKTOP_READY_V1 ")
         .and_then(|suffix| suffix.strip_suffix('\n'))

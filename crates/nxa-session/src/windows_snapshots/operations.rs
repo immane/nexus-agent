@@ -141,7 +141,7 @@ fn no_initial() -> AgentError {
     store_error("Windows operation journal has no initial snapshot")
 }
 
-fn operation_name(session: &SessionId) -> String {
+pub(super) fn operation_name(session: &SessionId) -> String {
     format!("{}.operations.jsonl", snapshot_stem(session))
 }
 
