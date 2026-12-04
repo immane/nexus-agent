@@ -236,10 +236,10 @@ fn parse_record(page: &[u8]) -> io::Result<Record<'_>> {
     let bytes = word(NAME_BYTES) as usize;
     let extent = if next == 0 { page.len() } else { next };
     if bytes == 0
-        || bytes % 2 != 0
+        || !bytes.is_multiple_of(2)
         || bytes > crate::path::MAX_COMPONENT_UNITS * 2
         || extent < NAME + bytes
-        || (next != 0 && (next % 8 != 0 || next >= page.len()))
+        || (next != 0 && (!next.is_multiple_of(8) || next >= page.len()))
     {
         return Err(invalid_page());
     }
@@ -247,8 +247,11 @@ fn parse_record(page: &[u8]) -> io::Result<Record<'_>> {
         remaining: &page[extent..],
         attributes: word(ATTRIBUTES),
         name: page[NAME..NAME + bytes]
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect(),
     })
 }

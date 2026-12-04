@@ -59,6 +59,22 @@ fn creation_descriptor_reports_an_explicit_owner() -> io::Result<()> {
 }
 
 #[test]
+fn owner_ace_requires_exact_type_flags_size_access_and_sid() {
+    let owner = [1, 0, 0, 0, 0, 0, 0, 5];
+    let mut ace = vec![ACCESS_ALLOWED_ACE_TYPE as u8, 0, 16, 0];
+    ace.extend_from_slice(&FILE_ALL_ACCESS.to_le_bytes());
+    ace.extend_from_slice(&owner);
+    assert!(is_private_owner_ace(&ace, &owner));
+    for index in [0, 1, 2, 4, 8] {
+        let mut different = ace.clone();
+        different[index] ^= 1;
+        assert!(!is_private_owner_ace(&different, &owner));
+    }
+    assert!(!is_private_owner_ace(&ace[..7], &owner));
+    assert!(!is_private_owner_ace(&ace[..15], &owner));
+}
+
+#[test]
 fn private_creation_does_not_inherit_broad_parent_rules() -> io::Result<()> {
     let temp = Fixture::new()?;
     let base = BoundRoot::open(&temp.0)?;

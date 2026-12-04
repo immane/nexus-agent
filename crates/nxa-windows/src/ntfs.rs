@@ -24,7 +24,7 @@ pub use private::{PrivateDirectory, PrivateLease, PrivateRetirement, PrivateWrit
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -387,7 +387,7 @@ fn open_at_with_security(
     options: NTCREATEFILE_CREATE_OPTIONS,
     security: Option<&private::SecurityDescriptor>,
 ) -> io::Result<File> {
-    let bytes = (component.len() * size_of::<u16>()) as u16;
+    let bytes = size_of_val(component) as u16;
     let name = UNICODE_STRING {
         Length: bytes,
         MaximumLength: bytes,

@@ -19,16 +19,18 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid,
-    GetSecurityDescriptorControl, GetSecurityDescriptorOwner, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
-    SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION,
+    EqualSid, GetAclInformation, GetLengthSid, GetSecurityDescriptorControl,
+    GetSecurityDescriptorOwner, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID,
+    SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
     FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA,
     READ_CONTROL,
 };
+use windows_sys::Win32::System::Memory::LocalSize;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -592,46 +594,68 @@ fn verify_descriptor(file: &File, expected: &SecurityDescriptor) -> io::Result<(
             GetSecurityDescriptorControl(descriptor.0.as_ptr(), &mut control, &mut revision)
         } == 0
         || control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != (SE_DACL_PRESENT | SE_DACL_PROTECTED)
-        || unsafe { (*acl).AceCount } != 1
     {
         return Err(not_private());
     }
 
-    let mut ace = null_mut();
-    // SAFETY: the returned ACL contains one ACE and the output slot is live.
-    if unsafe { GetAce(acl, 0, &mut ace) } == 0 || ace.is_null() {
-        return Err(not_private());
-    }
-    // SAFETY: GetAce's returned entry starts with an ACE_HEADER. The
-    // expected owner is a live SID in the expected descriptor.
-    let (header, sid_len) = unsafe {
-        (
-            *ace.cast::<ACE_HEADER>(),
-            GetLengthSid(expected_owner) as usize,
+    let base = descriptor.0.as_ptr().cast::<u8>();
+    // SAFETY: GetSecurityInfo returned a live LocalFree-owned allocation.
+    let capacity = unsafe { LocalSize(descriptor.0.as_ptr()) };
+    let ace_start = acl
+        .addr()
+        .checked_sub(base.addr())
+        .and_then(|offset| offset.checked_add(size_of::<ACL>()))
+        .filter(|end| *end <= capacity)
+        .ok_or_else(not_private)?;
+
+    let mut info = ACL_SIZE_INFORMATION::default();
+    // SAFETY: GetSecurityInfo supplies the nonnull ACL within the live
+    // descriptor. The output points to an initialized size-info struct.
+    if unsafe {
+        GetAclInformation(
+            acl,
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
         )
-    };
-    let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-    if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-        || header.AceFlags != 0
-        || usize::from(header.AceSize) != sid_offset + sid_len
+    } == 0
+        || info.AceCount != 1
     {
         return Err(not_private());
     }
-    // SAFETY: the ACE matches the layout and size of an allow ACE with a
-    // SID of sid_len bytes. Both memory regions remain live for comparison.
-    let (mask, matches_sid) = unsafe {
-        let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
-        let sid = ace.cast::<u8>().add(sid_offset);
-        (
-            (*ace).Mask,
-            std::slice::from_raw_parts(sid, sid_len)
-                == std::slice::from_raw_parts(expected_owner.cast::<u8>(), sid_len),
-        )
-    };
-    if mask != FILE_ALL_ACCESS || !matches_sid {
+    // SAFETY: the explicit owner SID is borrowed from the live, expected
+    // descriptor built by Win32 from the current user's SID.
+    let sid_len = unsafe { GetLengthSid(expected_owner) } as usize;
+    let ace_len = offset_of!(ACCESS_ALLOWED_ACE, SidStart) + sid_len;
+    if sid_len == 0
+        || sid_len > SECURITY_MAX_SID_SIZE as usize
+        || info.AclBytesInUse as usize != size_of::<ACL>() + ace_len
+        || ace_len > capacity - ace_start
+    {
         return Err(not_private());
     }
-    Ok(())
+    // SAFETY: AclBytesInUse covers the one initialized ACE after the ACL
+    // header; the full range has also been checked against the allocation.
+    let ace = unsafe { std::slice::from_raw_parts(base.add(ace_start), ace_len) };
+    // SAFETY: Win32 returned this SID's byte length; expected stays live.
+    let owner_sid = unsafe { std::slice::from_raw_parts(expected_owner.cast::<u8>(), sid_len) };
+    if is_private_owner_ace(ace, owner_sid) {
+        Ok(())
+    } else {
+        Err(not_private())
+    }
+}
+
+fn is_private_owner_ace(ace: &[u8], owner: &[u8]) -> bool {
+    const _: () = assert!(offset_of!(ACCESS_ALLOWED_ACE, SidStart) == 8);
+    let [kind, flags, size_lo, size_hi, a, b, c, d, sid @ ..] = ace else {
+        return false;
+    };
+    u32::from(*kind) == ACCESS_ALLOWED_ACE_TYPE
+        && *flags == 0
+        && usize::from(u16::from_le_bytes([*size_lo, *size_hi])) == ace.len()
+        && u32::from_le_bytes([*a, *b, *c, *d]) == FILE_ALL_ACCESS
+        && sid == owner
 }
 
 #[cfg(test)]

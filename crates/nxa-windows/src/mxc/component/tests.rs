@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::{env, fs};
 
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{System, ZipWriter, write::SimpleFileOptions};
 
 use super::*;
 
@@ -12,13 +12,18 @@ const FILES: [(&str, &[u8]); 3] = [
     ("wxc-exec.exe", IMAGE),
 ];
 
+fn fixture_options() -> SimpleFileOptions {
+    // The pinned release packer emits Unix ZIP metadata on every host.
+    SimpleFileOptions::default()
+        .system(System::Unix)
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o644)
+}
+
 fn fixture(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o644);
     for &(name, contents) in files {
-        writer.start_file(name, options).unwrap();
+        writer.start_file(name, fixture_options()).unwrap();
         writer.write_all(contents).unwrap();
     }
     writer.finish().unwrap().into_inner()
@@ -72,9 +77,7 @@ fn refuses_missing_unexpected_or_oversized_entries() {
 #[test]
 fn refuses_a_link_with_an_expected_member_name() {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o644);
+    let options = fixture_options();
     for (name, data) in &FILES[1..] {
         writer.start_file(*name, options).unwrap();
         writer.write_all(data).unwrap();
