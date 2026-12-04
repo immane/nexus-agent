@@ -91,18 +91,51 @@ HRESULT CheckEnvironment(ICoreWebView2Environment* environment, const std::wstri
     return matches ? S_OK : E_ACCESSDENIED;
 }
 
-HRESULT RestrictWorkspace(ICoreWebView2* view, const std::wstring& origin) {
+void PublishWindowState(ICoreWebView2* view, HWND parent) {
+    view->PostWebMessageAsString(IsZoomed(parent) ? L"nxa-window:maximized" : L"nxa-window:restored");
+}
+
+HRESULT RestrictWorkspace(ICoreWebView2* view, const std::wstring& origin, HWND parent) {
     ComPtr<ICoreWebView2Settings> settings;
     HRESULT hr = view->get_Settings(&settings);
     if (FAILED(hr) ||
         FAILED(hr = settings->put_AreHostObjectsAllowed(FALSE)) ||
-        FAILED(hr = settings->put_IsWebMessageEnabled(FALSE)) ||
+        FAILED(hr = settings->put_IsWebMessageEnabled(TRUE)) ||
         FAILED(hr = settings->put_AreDevToolsEnabled(FALSE)) ||
         FAILED(hr = settings->put_AreDefaultContextMenusEnabled(FALSE))) {
         return hr;
     }
+    ComPtr<ICoreWebView2Settings9> chrome;
+    hr = settings.As(&chrome);
+    if (FAILED(hr) || FAILED(hr = chrome->put_IsNonClientRegionSupportEnabled(TRUE))) {
+        return hr;
+    }
 
     EventRegistrationToken token{};
+    hr = view->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [origin, parent](ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) {
+                LPWSTR source = nullptr;
+                const HRESULT result = args->get_Source(&source);
+                const bool local = SUCCEEDED(result) && source && IsWorkspaceNavigation(source, origin);
+                CoTaskMemFree(source);
+                if (!local) return S_OK;
+                LPWSTR raw = nullptr;
+                if (SUCCEEDED(args->TryGetWebMessageAsString(&raw)) && raw) {
+                    const std::wstring_view action(raw);
+                    if (action == L"nxa-window:minimize") PostMessageW(parent, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                    else if (action == L"nxa-window:toggle-maximize") {
+                        PostMessageW(parent, WM_SYSCOMMAND, IsZoomed(parent) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                    } else if (action == L"nxa-window:close") PostMessageW(parent, WM_CLOSE, 0, 0);
+                    else if (action == L"nxa-window:state") PublishWindowState(sender, parent);
+                }
+                CoTaskMemFree(raw);
+                return S_OK;
+            }).Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
     hr = view->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
             [origin](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
@@ -200,7 +233,7 @@ struct WorkspaceView::State {
     HRESULT Attach(ICoreWebView2Controller* created) {
         controller = created;
         HRESULT hr = controller->get_CoreWebView2(&view);
-        if (FAILED(hr) || FAILED(hr = RestrictWorkspace(view.Get(), origin))) {
+        if (FAILED(hr) || FAILED(hr = RestrictWorkspace(view.Get(), origin, parent))) {
             return hr;
         }
         RECT bounds{};
@@ -298,6 +331,7 @@ void WorkspaceView::Resize() const {
     RECT bounds{};
     if (state_ && state_->controller && GetClientRect(state_->parent, &bounds)) {
         state_->controller->put_Bounds(bounds);
+        if (state_->view) PublishWindowState(state_->view.Get(), state_->parent);
     }
 }
 

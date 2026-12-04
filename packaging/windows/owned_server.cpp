@@ -407,7 +407,7 @@ HRESULT OwnedServer::IssueLoginUrl(std::wstring& url) const {
     if (status != 204 || !state_->Running()) {
         return E_ACCESSDENIED;
     }
-    url = LoopbackOrigin(port) + L"?desktop=app#nxa-login=";
+    url = LoopbackOrigin(port) + L"?desktop=app&window=windows#nxa-login=";
     url.append(code.text.begin(), code.text.end());
     return S_OK;
 }

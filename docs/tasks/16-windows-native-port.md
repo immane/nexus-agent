@@ -2644,6 +2644,14 @@ repeating them. Record the application revision, Windows build, and
 component digest together. A locally supplied fixture does not validate
 the actual GitHub Release download.
 
+The first operator run reached an authenticated Windows Beta workspace
+with the `Demo script` selected. That shows desktop startup, not live
+provider or command acceptance. The
+[loopback provider fixture](../../packaging/windows/README.md#test-provider-without-a-real-account)
+exercises real provider selection and the Web approval path without
+credentials or an external account. Native HTTPS and provider Settings
+writes are still not prerequisites that this fixture can verify.
+
 **Package-layout diagnostic if the combined run fails to launch MXC.**
 Transfer the candidate ZIP and its
 build-reported SHA-256 to a clean Windows 11 x64 test host without the MXC

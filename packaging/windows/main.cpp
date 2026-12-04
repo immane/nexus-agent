@@ -6,8 +6,10 @@
 #include "workspace_view.h"
 
 #include <objbase.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <windowsx.h>
 #include <wrl/client.h>
 
 #include <chrono>
@@ -75,6 +77,10 @@ public:
         if (!created) {
             return 1;
         }
+        const DWORD border = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(created, DWMWA_BORDER_COLOR, &border, sizeof(border));
+        SetWindowPos(created, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         status_ = CreateWindowExW(0, L"STATIC", L"Choose a project to start nxa.",
                                   WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 0, 0,
                                   window_, nullptr, instance, nullptr);
@@ -85,7 +91,6 @@ public:
         SendMessageW(status_, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),
                      TRUE);
         tray_.Open(window_);
-        AddMenu();
         Layout();
         ShowWindow(window_, show == SW_HIDE ? SW_SHOWNORMAL : show);
         UpdateTray();
@@ -118,6 +123,19 @@ private:
             return 0;
         }
         switch (message) {
+        case WM_NCCALCSIZE: {
+            auto* bounds = wparam ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                                  : reinterpret_cast<RECT*>(lparam);
+            if (IsZoomed(hwnd)) {
+                MONITORINFO monitor{sizeof(monitor)};
+                if (GetMonitorInfoW(MonitorFromRect(bounds, MONITOR_DEFAULTTONEAREST), &monitor)) {
+                    *bounds = monitor.rcWork;
+                }
+            }
+            return 0;
+        }
+        case WM_NCHITTEST:
+            return HitTest(hwnd, lparam);
         case WM_SIZE:
             Layout();
             return 0;
@@ -127,13 +145,6 @@ private:
         case kChooseProject:
             OnAction(TrayAction::OpenProject);
             return 0;
-        case WM_COMMAND:
-            if (HIWORD(wparam) == 0 && LOWORD(wparam) >= static_cast<UINT>(TrayAction::Open)
-                && LOWORD(wparam) <= static_cast<UINT>(TrayAction::Quit)) {
-                OnAction(static_cast<TrayAction>(LOWORD(wparam)));
-                return 0;
-            }
-            break;
         case WM_CLOSE:
             if (tray_.Available()) ShowWindow(window_, SW_HIDE);
             else RequestStop(Intent::Quit);
@@ -148,18 +159,18 @@ private:
         return DefWindowProcW(hwnd, message, wparam, lparam);
     }
 
-    void AddMenu() {
-        HMENU menu = CreateMenu(), items = CreatePopupMenu();
-        if (!menu || !items ||
-            !AppendMenuW(items, MF_STRING, static_cast<UINT_PTR>(TrayAction::OpenProject), L"Open Project…") ||
-            !AppendMenuW(items, MF_STRING, static_cast<UINT_PTR>(TrayAction::Restart), L"Restart Service") ||
-            !AppendMenuW(items, MF_STRING, static_cast<UINT_PTR>(TrayAction::Quit), L"Quit nxa") ||
-            !AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(items), L"nxa")) {
-            if (items) DestroyMenu(items);
-            if (menu) DestroyMenu(menu);
-            return;
-        }
-        if (!SetMenu(window_, menu)) DestroyMenu(menu);
+    static LRESULT HitTest(HWND hwnd, LPARAM screen) {
+        RECT rect{};
+        if (IsZoomed(hwnd) || !GetWindowRect(hwnd, &rect)) return HTCLIENT;
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int width = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding;
+        const int height = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding;
+        const int x = GET_X_LPARAM(screen), y = GET_Y_LPARAM(screen);
+        const bool left = x < rect.left + width, right = x >= rect.right - width;
+        if (y < rect.top + height) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+        if (y >= rect.bottom - height) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+        return left ? HTLEFT : right ? HTRIGHT : HTCLIENT;
     }
 
     void Layout() const {

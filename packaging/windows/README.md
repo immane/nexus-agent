@@ -33,7 +33,7 @@ level packer for already-staged matching binaries and Loader notices.
 entry point. It requests the installed Evergreen Runtime, uses the x64
 static loader, and permits top-level navigation only to the assigned
 NXA HTTP loopback origin. It blocks frames, new windows, external
-protocols, downloads, and permission grants. It adds no native bridge.
+protocols, downloads, and permission grants. It exposes no host objects.
 
 On Windows, use MSVC x64 and point CMake to an extracted
 [`Microsoft.Web.WebView2` SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2),
@@ -68,6 +68,13 @@ Server after confirmation, or **Quit nxa** to stop it and exit. The service
 log item is disabled. If Explorer restarts and the icon cannot be restored,
 the window is shown again.
 
+The workspace header replaces the native title and menu bars. The three
+buttons beside **Connected** minimize, maximize/restore, and close to tray;
+the free space in the header can be dragged or double-clicked. Check those
+actions, edge resizing, and a maximized window above the taskbar during
+native acceptance. The WebView bridge has only these window actions and
+accepts them only from the owned loopback origin.
+
 `nxa-owned-server` starts the trusted package's sibling `nxa-server.exe`
 without a shell or PATH lookup. It holds the package directory chain and
 the image during launch, passes a fresh bearer through the child's private
@@ -97,3 +104,39 @@ The pinned MXC GitHub Release asset is not published yet. Keep MXC separate and 
 the [combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
 from the packaged `nxa.exe` once both binaries are ready. Installer
 format, upgrades, uninstall, and signing are separate release work.
+
+### Test provider without a real account
+
+The Windows WebView's **Connected** badge means the app reached its own
+Server, not an upstream provider. The current native Beta does not support
+saving providers or credentials in Settings. An explicit `NXA_CONFIG` with
+an environment-backed credential can connect to a local HTTP provider.
+The current HTTPS bridge still requires a compatible external OpenSSL
+helper; the Windows package does not include one. Native verified HTTPS
+and managed provider settings are separate work.
+
+With MXC ready, on the Windows test machine run:
+
+```powershell
+python -B packaging/windows/acceptance_provider.py 'C:\path\to\extracted\package'
+```
+
+Choose the disposable folder printed by the script and select
+`nxa-windows-fixture` instead of **Demo script**. It accepts only synthetic
+requests on loopback, needs no account, leaves your real provider config
+alone, and never executes the proposed commands itself.
+
+1. Send `hello` and look for the synthetic provider's reply.
+2. Send `fixture write` and deny it. Verify `fixture-write.txt` is absent.
+3. Send `fixture cancel`, approve it, then cancel while it is running.
+   Verify the marker is still absent.
+4. Send `fixture protected`, approve it, and verify the result reports
+   `protected open denied` without disclosing the sentinel.
+5. Send `fixture write` again and approve it. Verify the marker appears in
+   the disposable project only. Select **Quit nxa** in the tray when done;
+   the helper removes the disposable folder after the launcher exits.
+
+These checks cover provider selection, approval, cancellation, and one
+checkout write through the packaged application. They do not validate
+cloud HTTPS, upstream credentials, session persistence, or network
+policy for command descendants.

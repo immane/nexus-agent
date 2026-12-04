@@ -305,6 +305,30 @@ dom.theme.addEventListener('change', (event) => {
 let deferredInstallPrompt = null;
 const desktopMode = new URLSearchParams(location.search).get('desktop');
 
+function installWindowsWindowControls(params, bridge, controls, root) {
+  if (params.get('desktop') !== 'app' || params.get('window') !== 'windows'
+      || !bridge || !controls) return;
+  const toggle = controls.querySelector('[data-window-action="toggle-maximize"]');
+  if (!toggle) return;
+  const actions = ['minimize', 'toggle-maximize', 'close'];
+  for (const action of actions) {
+    controls.querySelector(`[data-window-action="${action}"]`)?.addEventListener('click', () => {
+      bridge.postMessage(`nxa-window:${action}`);
+    });
+  }
+  bridge.addEventListener('message', ({ data }) => {
+    if (data !== 'nxa-window:maximized' && data !== 'nxa-window:restored') return;
+    const maximized = data === 'nxa-window:maximized';
+    controls.dataset.maximized = String(maximized);
+    const label = maximized ? 'Restore window' : 'Maximize';
+    toggle.title = label;
+    toggle.setAttribute('aria-label', label);
+  });
+  root.classList.add('windows-desktop');
+  controls.hidden = false;
+  bridge.postMessage('nxa-window:state');
+}
+
 function runningStandalone() {
   return window.matchMedia?.('(display-mode: standalone)')?.matches === true
     || window.navigator.standalone === true;
@@ -9058,6 +9082,8 @@ async function cancelRun() {
 
 /* Initial state */
 
+installWindowsWindowControls(new URLSearchParams(location.search), globalThis.chrome?.webview,
+  document.querySelector('#windows-window-controls'), document.documentElement);
 state.embedded = desktopMode === 'app';
 state.desktopLogin = state.embedded || desktopMode === '1';
 document.querySelector('#desktop-sign-in').hidden = !state.embedded;

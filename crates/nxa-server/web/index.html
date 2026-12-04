@@ -42,6 +42,11 @@
         <span class="status connection-status" id="connection-status" role="status">Not connected</span>
         <a id="desktop-reconnect" href="nxa://sign-in" hidden>Sign in with nxa</a>
         <button class="icon-button" id="new-session-mobile" type="button" aria-label="New session" disabled>＋</button>
+        <div class="window-controls" id="windows-window-controls" hidden aria-label="Window controls" role="group">
+          <button type="button" data-window-action="minimize" aria-label="Minimize" title="Minimize"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="M1 6.5h10"/></svg></button>
+          <button type="button" data-window-action="toggle-maximize" aria-label="Maximize" title="Maximize"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path class="maximize-glyph" d="M1.5 1.5h9v9h-9z"/><path class="restore-glyph" d="M1.5 4.5h6v6h-6z M4.5 4.5v-3h6v6h-3"/></svg></button>
+          <button type="button" data-window-action="close" aria-label="Close window" title="Close window"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg></button>
+        </div>
       </div>
     </header>
     <main id="main" tabindex="-1">

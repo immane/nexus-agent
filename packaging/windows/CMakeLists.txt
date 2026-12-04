@@ -61,5 +61,6 @@ if(WIN32)
 
     add_executable(nxa WIN32 main.cpp)
     target_compile_options(nxa PRIVATE /utf-8)
-    target_link_libraries(nxa PRIVATE nxa-workspace-view nxa-tray nxa-owned-server ole32 gdi32 uuid)
+    target_compile_definitions(nxa PRIVATE _WIN32_WINNT=0x0A00)
+    target_link_libraries(nxa PRIVATE nxa-workspace-view nxa-tray nxa-owned-server ole32 gdi32 uuid dwmapi)
 endif()

@@ -1198,6 +1198,39 @@ main { position: relative; }
   gap: 12px;
 }
 
+.windows-desktop .topbar { app-region: drag; }
+.windows-desktop .topbar :is(button, a, [tabindex]) { app-region: no-drag; }
+.windows-desktop .topbar { padding-right: 8px; }
+
+.window-controls:not([hidden]) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: 4px;
+}
+
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: clamp(28px, 4vw, 44px);
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.window-controls button:hover {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.window-controls [data-window-action="close"]:hover {
+  background: #be2634;
+  color: white;
+}
+.window-controls:not([data-maximized="true"]) .restore-glyph,
+.window-controls[data-maximized="true"] .maximize-glyph { display: none; }
+
 .project-badge {
   max-width: 18vw;
   overflow: hidden;
