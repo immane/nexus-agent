@@ -156,57 +156,120 @@ test('Helper edit opt-in is used for exactly one queued task, never Steer or Rea
   assert.equal(f.submitted[3].mode, 'read_only');
 });
 
-test('the draft edit control clears on Read only, disabled teamwork, or ineligible binding', () => {
-  const button = () => ({ replaceChildren() {}, append() {}, setAttribute() {} });
+function toolsModeFixture() {
+  const control = (textContent = '') => ({
+    textContent, attributes: {}, handlers: {},
+    replaceChildren(_, label) { this.textContent = label; },
+    append() {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+    addEventListener(type, handler) { this.handlers[type] = handler; },
+    focus() { document.activeElement = this; },
+  });
   const dom = {
-    allowHelperEdits: button(), toolsMode: button(), toolsModeAuto: button(),
-    toolsModeReadOnly: button(),
+    allowHelperEdits: control(), toolsMode: control(), toolsModeAuto: control(),
+    toolsModeReadOnly: control('Read only'), toolsModeHelper: { hidden: true },
+    composerModeHint: { id: 'composer-mode-hint' }, toolsModeAnnouncement: {},
+    toolsModeMenu: control(), message: control(),
   };
   const state = {
     connected: true, teamwork: true, projects: { mode: 'development', enabled: true, writable_helpers: true },
     session: 'example', sessionProjectId: 'project', sessionWritableHelpers: true,
     selection: { provider: 'p', model: 'm' }, sessionProvider: 'p', sessionModel: 'm',
   };
+  const document = { createTextNode: text => text, activeElement: null };
   const context = vm.createContext({
-    dom, state, icon() {}, node() {}, ICONS: {}, hidePopoverIfOpen() {},
-    document: { createTextNode() {} },
+    dom, state, document, icon() {}, node() {}, ICONS: {},
+    hidePopoverIfOpen(panel) { panel.open = false; },
+    popoverIsOpen: panel => panel.open,
+    positionPopover() {},
   });
   vm.runInContext(source.slice(source.indexOf('function teamworkEligibility('), source.indexOf('function renderHelperStatus(')), context);
+  vm.runInContext(source.slice(source.indexOf('dom.toolsModeAuto.addEventListener('), source.indexOf('dom.menuModel.addEventListener(')), context);
+  const update = () => vm.runInContext('updateToolsModeChip()', context);
+  update();
+  return { state, dom, document, update };
+}
+
+test('tool mode stays open and exposes a native, independently checked Helper permission only in Auto', () => {
+  const { state, dom, document } = toolsModeFixture();
+  assert.equal(dom.toolsModeHelper.hidden, false);
+  assert.equal(dom.allowHelperEdits.checked, false);
+  dom.toolsModeMenu.open = true;
+  dom.toolsModeMenu.handlers.toggle({ newState: 'open' });
+  assert.equal(document.activeElement, dom.toolsModeAuto);
+  dom.allowHelperEdits.checked = true;
+  dom.allowHelperEdits.handlers.change();
+  assert.equal(state.allowHelperEditsNextTask, true);
+  assert.equal(dom.toolsMode.textContent, 'Auto in project');
+  assert.equal(dom.toolsModeAuto.attributes['aria-pressed'], 'true');
+  dom.toolsModeReadOnly.handlers.click();
+  assert.equal(dom.toolsModeMenu.open, true);
+  assert.equal(dom.toolsMode.textContent, 'Read only');
+  assert.equal(dom.toolsModeHelper.hidden, true);
+  assert.equal(dom.allowHelperEdits.checked, false);
+  assert.equal(state.allowHelperEditsNextTask, false);
+  assert.equal(dom.toolsModeAnnouncement.textContent, 'Read only for the next task.');
+  dom.toolsModeAuto.handlers.click();
+  assert.equal(dom.toolsModeHelper.hidden, false);
+  assert.equal(dom.allowHelperEdits.checked, false);
+  dom.toolsModeMenu.handlers.keydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(dom.toolsModeMenu.open, false);
+  assert.equal(document.activeElement, dom.toolsMode);
+});
+
+test('the draft edit control clears on Read only, disabled teamwork, or ineligible binding', () => {
+  const { state, dom, document, update } = toolsModeFixture();
   for (const blocker of [
     {readOnlyNextTask: true}, {teamwork: false}, {sessionWritableHelpers: false}, {sessionModel: 'other'},
   ]) {
     state.allowHelperEditsNextTask = true;
-    vm.runInContext('updateToolsModeChip()', context);
-    assert.equal(dom.allowHelperEdits.hidden, false);
+    update();
+    assert.equal(dom.toolsModeHelper.hidden, false);
+    assert.equal(dom.allowHelperEdits.checked, true);
+    dom.toolsModeMenu.open = true;
+    dom.allowHelperEdits.focus();
     const original = Object.fromEntries(Object.keys(blocker).map(key => [key, state[key]]));
     Object.assign(state, blocker);
-    vm.runInContext('updateToolsModeChip()', context);
-    assert.equal(dom.allowHelperEdits.hidden, true);
+    update();
+    assert.equal(dom.toolsModeHelper.hidden, true);
+    assert.equal(dom.allowHelperEdits.disabled, true);
+    assert.equal(dom.allowHelperEdits.checked, false);
     assert.equal(state.allowHelperEditsNextTask, false);
+    assert.equal(document.activeElement, blocker.readOnlyNextTask ? dom.toolsModeReadOnly : dom.toolsModeAuto);
     Object.assign(state, original);
   }
   state.projects.mode = 'windows-read-only';
   state.readOnlyNextTask = state.allowHelperEditsNextTask = true;
-  vm.runInContext('updateToolsModeChip()', context);
+  update();
   assert.equal(dom.toolsMode.hidden, false);
   assert.equal(dom.toolsMode.disabled, true);
   assert.equal(dom.toolsModeAuto.textContent, 'Windows read/list only');
   assert.equal(state.readOnlyNextTask, false);
   assert.equal(state.allowHelperEditsNextTask, false);
+});
+
+test('Windows Beta can switch task modes without exposing Helper edits', () => {
+  const { state, dom, update } = toolsModeFixture();
   state.projects.mode = 'windows-beta';
   state.projects.automatic_creation = true;
   state.projects.automatic_commands = true;
-  state.allowHelperEditsNextTask = state.readOnlyNextTask = true;
-  vm.runInContext('updateToolsModeChip()', context);
+  state.allowHelperEditsNextTask = true;
+  update();
   assert.equal(dom.toolsMode.disabled, false);
-  assert.equal(state.readOnlyNextTask, true);
   assert.equal(state.allowHelperEditsNextTask, false);
-  assert.equal(dom.allowHelperEdits.hidden, true);
-  assert.match(dom.toolsMode.title, /commands are blocked/);
+  assert.equal(dom.toolsModeHelper.hidden, true);
+  assert.equal(dom.allowHelperEdits.disabled, true);
   assert.match(dom.toolsModeAuto.title, /new files run automatically.*PowerShell commands run automatically through MXC/);
+  dom.toolsModeReadOnly.handlers.click();
+  assert.equal(state.readOnlyNextTask, true);
+  assert.match(dom.toolsMode.title, /commands are blocked/);
+  assert.equal(dom.toolsModeAnnouncement.textContent, 'Read only for the next task.');
+  dom.toolsModeAuto.handlers.click();
+  assert.equal(state.readOnlyNextTask, false);
+  assert.equal(dom.toolsModeHelper.hidden, true);
   state.projects.automatic_creation = state.projects.automatic_commands = false;
-  state.readOnlyNextTask = false;
-  vm.runInContext('updateToolsModeChip()', context);
+  update();
   assert.equal(dom.toolsModeAuto.textContent, 'Ask first · Windows Beta');
   assert.match(dom.toolsModeAuto.title, /PowerShell commands require approval/);
 });

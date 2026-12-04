@@ -505,6 +505,7 @@ button:hover:not(:disabled) {
 }
 
 button.primary {
+  --focus-ink: var(--accent-ink);
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -541,8 +542,35 @@ a {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline: 2px solid var(--focus-ink, var(--accent));
+  outline-offset: -2px;
+}
+
+/* Programmatic focus targets don't need a frame around the workspace. */
+#main:focus-visible,
+#image-lightbox:focus-visible {
+  outline: none;
+}
+
+/* Tint rows without reducing contrast for their muted labels. The leading
+   marker distinguishes keyboard focus from selection. */
+:is(
+  .brand, .nav-row, .tree-project-toggle, .tree-session-open, .project-action,
+  .menu-row, .menu-option, .menu-back, .tools-mode-menu button, .settings-nav button, summary
+):focus-visible {
+  outline-color: var(--focus-fallback, transparent);
+  background-color: color-mix(in srgb, var(--accent-soft) 45%, var(--bg));
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+/* Keep scroll targets keyboard reachable without framing their contents. */
+:is(
+  .sidebar-scroll, .reasoning-body, pre, .md-table-wrap, .md-math-display,
+  .prompt-inbox, .composer-palette, .settings-nav, .settings-content,
+  .helper-response-modal-body, .skills-body, .side-question-body
+):focus-visible {
+  outline-color: var(--focus-fallback, transparent);
+  box-shadow: inset 2px 0 var(--accent);
 }
 
 .muted,
@@ -563,6 +591,7 @@ a {
 }
 
 .skip {
+  --focus-ink: var(--accent-ink);
   position: absolute;
   top: -100px;
   left: 10px;
@@ -635,6 +664,7 @@ body[data-sidebar="closed"] .sidebar {
   align-items: center;
   gap: 10px;
   padding: 2px 8px 6px;
+  border-radius: 8px;
   font-size: 19px;
   font-weight: 650;
   letter-spacing: -0.8px;
@@ -800,8 +830,7 @@ body[data-sidebar="closed"] .sidebar {
   font-size: 12px;
 }
 
-.project-action:hover,
-.project-action:focus-visible {
+.project-action:hover {
   background: var(--sidebar-active);
 }
 
@@ -1525,6 +1554,12 @@ kbd,
   text-underline-offset: 2px;
 }
 
+.prose a:focus-visible {
+  outline-color: var(--focus-fallback, transparent);
+  background: var(--accent-soft);
+  text-decoration-thickness: 2px;
+}
+
 .prose strong {
   font-weight: 650;
 }
@@ -1624,11 +1659,6 @@ kbd,
 
 .md-image[role="button"] {
   cursor: zoom-in;
-}
-
-.md-image:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .md-image-load {
@@ -2331,8 +2361,19 @@ pre {
   background: var(--panel);
 }
 
-.composer:focus-within {
+.composer:has(textarea:focus) {
   border-color: var(--accent);
+}
+
+.composer-mode-hint {
+  margin: 0 16px 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* Keep the composer height steady when keyboard focus moves to its tools. */
+.composer:not(:has(textarea:focus)) .composer-mode-hint {
+  visibility: hidden;
 }
 
 .attachment-draft {
@@ -2408,11 +2449,6 @@ pre {
   cursor: zoom-in;
 }
 
-.attachment-tile .attachment-preview:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .attachment-thumbnail {
   display: block;
   width: 100%;
@@ -2451,8 +2487,12 @@ pre {
 }
 
 .attachment-tile .attachment-remove:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline-color: var(--focus-fallback, transparent);
+}
+
+.attachment-tile .attachment-remove:focus-visible svg {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .attachment-image-badge {
@@ -2673,12 +2713,15 @@ button.mode-chip:not(:disabled):hover {
 }
 
 .popover-panel.tools-mode-menu {
-  width: min(190px, calc(100vw - 16px));
+  width: min(220px, calc(100vw / var(--ui-scale, 1) - 16px));
   padding: 4px;
 }
 
 .tools-mode-menu button {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
   text-align: start;
   border-color: transparent;
@@ -2688,6 +2731,48 @@ button.mode-chip:not(:disabled):hover {
 .tools-mode-menu button:hover,
 .tools-mode-menu button[aria-pressed="true"] {
   background: var(--panel);
+}
+
+.tools-mode-menu button[aria-pressed="true"]::after {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 5px;
+  border: solid var(--accent);
+  border-width: 0 0 1.5px 1.5px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.tools-mode-helper {
+  margin: 4px 4px 0;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.tools-mode-helper label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.tools-mode-helper input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.tools-mode-helper input:focus-visible {
+  outline-offset: 1px;
+}
+
+.tools-mode-helper p {
+  margin: 3px 0 0 22px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .helper-edit-list {
@@ -2801,6 +2886,7 @@ button.mode-chip:not(:disabled):hover {
 }
 
 .send-button {
+  --focus-ink: var(--accent-ink);
   background: var(--accent);
   color: var(--accent-ink);
 }
@@ -2816,6 +2902,7 @@ button.mode-chip:not(:disabled):hover {
 }
 
 .stop-button {
+  --focus-ink: var(--bg);
   background: var(--fg);
   color: var(--bg);
 }
@@ -2865,6 +2952,11 @@ button.mode-chip:not(:disabled):hover {
   color: var(--fg);
   box-shadow: var(--shadow);
   font-size: 12px;
+}
+
+.popover-panel:focus-visible {
+  outline-color: var(--focus-fallback, transparent);
+  box-shadow: inset 2px 0 var(--accent), var(--shadow);
 }
 
 .popover-head {
@@ -3032,6 +3124,7 @@ button.mode-chip:not(:disabled):hover {
 }
 
 .switch[aria-checked="true"] {
+  --focus-ink: var(--accent-ink);
   background: var(--accent);
 }
 
@@ -3388,7 +3481,11 @@ dialog .theme-card {
 
 .theme-card:hover { border-color: var(--line-strong); }
 .theme-card:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.theme-card:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 4px; }
+.theme-card:has(input:focus-visible) .theme-card-name {
+  color: var(--accent);
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+}
 .theme-card input { width: 1px; }
 .theme-card-name { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; font-weight: 600; }
 .theme-card-detail { color: var(--muted); font-size: 11px; }
@@ -4153,8 +4250,9 @@ body[data-backdrop="image"] .composer {
 }
 
 .segmented input:focus-visible + span {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  color: var(--accent);
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
 }
 
 .range-field {
@@ -4174,6 +4272,20 @@ body[data-backdrop="image"] .composer {
   border: 0;
   background: transparent;
   accent-color: var(--accent);
+}
+
+.range-field input:focus-visible {
+  outline-color: var(--focus-fallback, transparent);
+}
+
+.range-field:has(input:focus-visible) label,
+.range-field:has(input:focus-visible) label > span {
+  color: var(--accent);
+}
+
+.range-field:has(input:focus-visible) label > span {
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
 }
 
 .interface-sample {
@@ -4315,6 +4427,7 @@ body[data-backdrop="image"] .composer {
 }
 
 .switch-input:checked {
+  --focus-ink: var(--accent-ink);
   background: var(--accent);
 }
 
@@ -4391,7 +4504,19 @@ body[data-backdrop="image"] .composer {
   color: var(--accent);
 }
 
+.background-tile:not(.background-tile-add) .background-tile-apply:focus-visible {
+  outline-color: var(--focus-fallback, transparent);
+}
+
+.background-tile-apply:focus-visible .background-tile-name {
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+}
+
 .background-tile-delete {
+  --focus-ink: currentColor;
   position: absolute;
   top: 6px;
   right: 6px;
@@ -4500,6 +4625,28 @@ body[data-resizing="sidebar"] .sidebar-resizer::after {
 
 .sidebar-resizer:focus-visible {
   outline: none;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --focus-fallback: Highlight;
+  }
+
+  select:focus-visible,
+  .theme-card:has(input:focus-visible) .theme-card-name,
+  .segmented input:focus-visible + span {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .composer:has(textarea:focus) {
+    border-color: Highlight;
+  }
+
+  .sidebar-resizer:focus-visible::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
 }
 
 /* Dragging follows the pointer directly and must not select text. */

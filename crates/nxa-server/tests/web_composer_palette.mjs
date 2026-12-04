@@ -27,6 +27,59 @@ test('project references match at a word boundary without capturing email addres
   assert.equal(token('@src/main.rs next'), null);
 });
 
+function composerKeyFixture() {
+  const state = { readOnlyNextTask: false };
+  const composerPalette = { hidden: true };
+  const composerMenu = { rows: [], selected: 0 };
+  const actions = [];
+  let canChoose = true;
+  const context = vm.createContext({
+    state, composerPalette, composerMenu,
+    canChooseToolsMode: () => canChoose,
+    chooseToolsMode(readOnly) { state.readOnlyNextTask = readOnly; actions.push(readOnly ? 'read-only' : 'auto'); },
+    closeComposerMenu() { composerPalette.hidden = true; actions.push('close'); },
+    acceptComposerOption(index) { actions.push(`accept ${index}`); },
+    dom: { composer: { requestSubmit() { actions.push('submit'); } } },
+  });
+  vm.runInContext(`let leaveComposerOnTab = false;
+    ${source.slice(source.indexOf('function handleComposerKeydown('), source.indexOf("dom.message.addEventListener('keydown', handleComposerKeydown)"))}`, context);
+  const press = (key, props = {}) => {
+    let prevented = false;
+    context.event = { key, ...props, preventDefault() { prevented = true; } };
+    vm.runInContext('handleComposerKeydown(event)', context);
+    return prevented;
+  };
+  return { press, actions, composerPalette, composerMenu, disable() { canChoose = false; } };
+}
+
+test('plain Tab cycles task mode and Escape or Shift+Tab keeps normal keyboard navigation', () => {
+  const f = composerKeyFixture();
+  assert.equal(f.press('Tab'), true);
+  assert.equal(f.press('Tab', { repeat: true }), true);
+  assert.equal(f.press('Tab'), true);
+  assert.equal(f.press('Tab', { shiftKey: true }), false);
+  assert.equal(f.press('Tab', { ctrlKey: true }), false);
+  assert.equal(f.press('Tab', { isComposing: true }), false);
+  f.press('Escape');
+  assert.equal(f.press('Tab'), false);
+  assert.equal(f.press('Tab'), true);
+  f.disable();
+  assert.equal(f.press('Tab'), false);
+  assert.deepEqual(f.actions, ['read-only', 'auto', 'read-only']);
+});
+
+test('directory completion has priority over task mode and Escape dismisses it before leaving', () => {
+  const f = composerKeyFixture();
+  f.composerPalette.hidden = false;
+  f.composerMenu.rows = [{ directory: true }];
+  assert.equal(f.press('Tab'), true);
+  assert.equal(f.press('Tab', { repeat: true }), true);
+  assert.equal(f.press('Escape'), true);
+  assert.equal(f.press('Tab'), false);
+  assert.equal(f.press('Enter'), true);
+  assert.deepEqual(f.actions, ['accept 0', 'close', 'submit']);
+});
+
 test('clipboard detection falls back to file items without intercepting plain text', () => {
   const context = vm.createContext({});
   vm.runInContext(source.slice(source.indexOf('function pastedFiles('), source.indexOf('async function readDraftAttachments(')), context);
