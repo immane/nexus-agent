@@ -1,0 +1,3 @@
+#include "branding.h"
+
+IDI_NXA ICON "@NXA_APP_ICON@"

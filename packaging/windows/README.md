@@ -36,8 +36,27 @@ cmake --build target/windows-desktop --config Release --target nxa-workspace-vie
 ```
 
 Before producing `nxa.exe`, connect the parent window, the private
-profile directory, an owned authenticated Server, one-use login, and
-startup/close diagnostics. Review WebView2's system policy overrides
+profile directory, the tray actions, an owned authenticated Server,
+one-use login, and startup/close diagnostics.
+
+`nxa-tray` supplies the Windows notification icon and menu. The icon is the
+existing green `>` from `docs/icons/nxa-icon.ico`, embedded in the final
+executable rather than packaged as a loose runtime file. The launcher
+will use **Open nxa** to restore the window and **Quit nxa** to exit, and
+enable project, restart, and log actions only when supported. If Explorer
+restarts and the icon cannot be restored, the window is shown again.
+
+The Server's Windows launcher handoff emits a credential-free
+`NXA_DESKTOP_READY_V1 <port>` record after successful startup, only with
+`NXA_WINDOWS_DESKTOP_HANDOFF=1`, `--port 0`, and bearer authentication.
+The launcher must read it from its own child's stdout pipe, not discover
+an existing listener. `server_ready.h` checks this record; the future
+process owner must impose a deadline and retain the child handle. Exchange
+a one-use login code through the existing authenticated Server endpoints
+before opening the workspace. Do not put the bearer in an argument,
+navigation URL, or log.
+
+Review WebView2's system policy overrides
 before release; the window layer already refuses inherited environment
 overrides. No build step installs WebView2 on the user's machine.
 

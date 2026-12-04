@@ -141,6 +141,84 @@ fn unavailable_modes_fail_before_listening() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn desktop_handoff_reports_owned_ephemeral_port_and_one_use_auth() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let launched = fixture
+        .command()
+        .args(["--tools", "fake"])
+        .env("NXA_WINDOWS_DESKTOP_HANDOFF", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut child = ServerChild(launched);
+    let stdout = child.0.stdout.take().unwrap();
+    let (ready, wait) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout)
+            .take(64)
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = ready.send(result);
+    });
+    let line = wait
+        .recv_timeout(WAIT)
+        .expect("desktop acknowledgement")??;
+    let port = line
+        .strip_prefix("NXA_DESKTOP_READY_V1 ")
+        .and_then(|suffix| suffix.strip_suffix('\n'))
+        .and_then(|number| number.parse::<u16>().ok())
+        .filter(|&port| port != 0)
+        .expect("only the ephemeral port appears in the ready record");
+    let code = "c".repeat(64);
+    let credential = json!({"code": code});
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/desktop-login/issue",
+            false,
+            Some(&credential)
+        )?
+        .0,
+        401
+    );
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/desktop-login/issue",
+            true,
+            Some(&credential)
+        )?
+        .0,
+        204
+    );
+    let (status, body) = request(port, "POST", "/desktop-login", false, Some(&credential))?;
+    assert_eq!(status, 200);
+    assert_eq!(serde_json::from_str::<Value>(&body)?["token"], TOKEN);
+    assert_ne!(
+        request(port, "POST", "/desktop-login", false, Some(&credential))?.0,
+        200
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_handoff_refuses_a_fixed_port() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let (status, stderr) = refused(
+        fixture
+            .command()
+            .env("NXA_WINDOWS_DESKTOP_HANDOFF", "1")
+            .args(["--port", "8471"]),
+    )?;
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("handoff requires an ephemeral port and authentication"));
+    Ok(())
+}
+
 fn refused(command: &mut Command) -> io::Result<(Option<i32>, String)> {
     let mut child = ServerChild(command.stderr(Stdio::piped()).spawn()?);
     let deadline = Instant::now() + WAIT;
@@ -188,6 +266,7 @@ impl Fixture {
             .env("LOCALAPPDATA", self.root.join(r"profile\AppData\Local"))
             .env("NXA_NATIVE_SERVER_TEST_TOKEN", TOKEN)
             .env_remove("NXA_DESKTOP_LAUNCHER")
+            .env_remove("NXA_WINDOWS_DESKTOP_HANDOFF")
             .args([
                 "--port",
                 "0",

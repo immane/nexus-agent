@@ -562,6 +562,16 @@ fn main() {
         }
         None => None,
     };
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let windows_desktop_handoff =
+        std::env::var_os("NXA_WINDOWS_DESKTOP_HANDOFF").is_some_and(|value| value == "1");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if windows_desktop_handoff && (port != 0 || token.is_none()) {
+        eprintln!(
+            "nxa-server: Windows desktop handoff requires an ephemeral port and authentication"
+        );
+        std::process::exit(2);
+    }
     let session_store = session_store.map(|directory| {
         let store = nxa_session::FileSessionStore::open(&directory).unwrap_or_else(|_| {
             eprintln!("nxa-server: cannot open session store");
@@ -735,6 +745,22 @@ fn main() {
         );
     }
     eprintln!("nxa-server: embedded web client at http://127.0.0.1:{port}/");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if windows_desktop_handoff {
+        use std::io::Write;
+
+        // The desktop owner captures this pipe from its own child. There
+        // are no credentials or project data in this status record.
+        let mut stdout = std::io::stdout().lock();
+        if port == 0
+            || writeln!(stdout, "NXA_DESKTOP_READY_V1 {port}")
+                .and_then(|()| stdout.flush())
+                .is_err()
+        {
+            eprintln!("nxa-server: cannot acknowledge Windows desktop startup");
+            std::process::exit(1);
+        }
+    }
     let server = Arc::new(server);
     let cleanup_server = Arc::downgrade(&server);
     let cleanup_interval =
