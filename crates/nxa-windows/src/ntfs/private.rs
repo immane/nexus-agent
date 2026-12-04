@@ -90,7 +90,6 @@ impl PrivateDirectory {
         file_identity(&self.directory)
     }
 
-    #[cfg(any(feature = "mxc-internal", feature = "mxc-component"))]
     pub(crate) fn dos_path(&self) -> io::Result<std::path::PathBuf> {
         super::names::dos_path(&self.directory)
     }

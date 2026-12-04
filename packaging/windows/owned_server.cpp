@@ -154,7 +154,7 @@ HRESULT DesktopEnvironment(std::wstring& block) {
         }
         cursor += entry.size() + 1;
     }
-    variables.push_back(L"NXA_WINDOWS_DESKTOP_HANDOFF=1");
+    variables.push_back(L"NXA_WINDOWS_DESKTOP_HANDOFF=2");
     std::sort(variables.begin(), variables.end(), [](auto left, auto right) {
         return CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
                                     right.data(), static_cast<int>(right.size()), TRUE)
@@ -196,9 +196,9 @@ struct OwnedServer::State {
     Handle job;
     Handle output;
     Credential token;
-    std::array<char, 64> readiness{};
+    std::array<char, kMaxProfileBytes + 64> readiness{};
     std::size_t received = 0;
-    std::uint16_t port = 0;
+    DesktopReady ready;
     ULONGLONG deadline = 0;
 
     bool Running() const { return WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT; }
@@ -293,15 +293,15 @@ HRESULT OwnedServer::Start(std::span<const std::wstring> arguments) {
     return S_OK;
 }
 
-HRESULT OwnedServer::Poll(std::uint16_t& port) {
-    port = 0;
+HRESULT OwnedServer::Poll(DesktopReady& ready) {
+    ready = {};
     const HRESULT result = [&]() -> HRESULT {
         if (!state_ || !state_->job || !state_->Running()) {
             return HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED);
         }
         auto& server = *state_;
-        if (server.port) {
-            port = server.port;
+        if (server.ready.port) {
+            ready = server.ready;
             return S_OK;
         }
         if (GetTickCount64() >= server.deadline) {
@@ -324,14 +324,27 @@ HRESULT OwnedServer::Poll(std::uint16_t& port) {
         }
         server.received += read;
         const std::string_view record(server.readiness.data(), server.received);
-        if (record.find('\n') == std::string_view::npos && server.received < server.readiness.size()) {
+        const auto newline = record.find('\n');
+        if ((newline == std::string_view::npos || record.find('\n', newline + 1) == std::string_view::npos)
+            && server.received < server.readiness.size()) {
             return S_FALSE;
         }
-        const auto parsed = ParseServerReady(record);
+        const auto parsed = ParseDesktopReady(record);
         if (!parsed) {
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         }
-        port = server.port = *parsed;
+        const auto bytes = static_cast<int>(parsed->profile.size());
+        const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                               parsed->profile.data(), bytes, nullptr, 0);
+        if (length <= 0) {
+            return LastFailure();
+        }
+        std::wstring profile(length, L'\0');
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, parsed->profile.data(), bytes,
+                                profile.data(), length) != length) {
+            return LastFailure();
+        }
+        ready = server.ready = DesktopReady{parsed->port, std::move(profile)};
         server.output.reset();
         return S_OK;
     }();
@@ -344,10 +357,10 @@ HRESULT OwnedServer::Poll(std::uint16_t& port) {
 
 HRESULT OwnedServer::IssueLoginUrl(std::wstring& url) const {
     url.clear();
-    if (!state_ || !state_->job || !state_->port || !state_->Running()) {
+    if (!state_ || !state_->job || !state_->ready.port || !state_->Running()) {
         return HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED);
     }
-    const auto port = state_->port;
+    const auto port = state_->ready.port;
     Credential code;
     HRESULT hr = code.Generate();
     if (FAILED(hr)) {

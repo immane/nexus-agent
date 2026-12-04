@@ -40,6 +40,57 @@ bool HasWebViewOverride() {
     return false;
 }
 
+HRESULT StableOptions(ComPtr<ICoreWebView2EnvironmentOptions>& options) {
+    if (HasWebViewOverride()) {
+        return HRESULT_FROM_WIN32(ERROR_INVALID_ENVIRONMENT);
+    }
+    auto implementation = Make<CoreWebView2EnvironmentOptions>();
+    if (!implementation) {
+        return E_OUTOFMEMORY;
+    }
+    ComPtr<ICoreWebView2EnvironmentOptions7> channels;
+    HRESULT hr = implementation.As(&channels);
+    if (FAILED(hr) ||
+        FAILED(hr = channels->put_ReleaseChannels(COREWEBVIEW2_RELEASE_CHANNELS_STABLE))) {
+        return hr;
+    }
+    return implementation.As(&options);
+}
+
+bool InstalledRuntimeVersion(const wchar_t* version) {
+    // Edge preview channel strings have a nonnumeric channel suffix.
+    if (!version || !*version) {
+        return false;
+    }
+    for (; *version; ++version) {
+        if ((*version < L'0' || *version > L'9') && *version != L'.') {
+            return false;
+        }
+    }
+    return true;
+}
+
+HRESULT CheckEnvironment(ICoreWebView2Environment* environment, const std::wstring& profile) {
+    LPWSTR version = nullptr;
+    HRESULT hr = environment->get_BrowserVersionString(&version);
+    const bool stable = SUCCEEDED(hr) && InstalledRuntimeVersion(version);
+    CoTaskMemFree(version);
+    if (!stable) {
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
+    ComPtr<ICoreWebView2Environment7> with_profile;
+    hr = environment->QueryInterface(IID_PPV_ARGS(&with_profile));
+    if (FAILED(hr)) {
+        return hr;
+    }
+    LPWSTR reported = nullptr;
+    hr = with_profile->get_UserDataFolder(&reported);
+    const bool matches = SUCCEEDED(hr) && reported &&
+        CompareStringOrdinal(reported, -1, profile.c_str(), -1, TRUE) == CSTR_EQUAL;
+    CoTaskMemFree(reported);
+    return matches ? S_OK : E_ACCESSDENIED;
+}
+
 HRESULT RestrictWorkspace(ICoreWebView2* view, const std::wstring& origin) {
     ComPtr<ICoreWebView2Settings> settings;
     HRESULT hr = view->get_Settings(&settings);
@@ -124,6 +175,7 @@ HRESULT RestrictWorkspace(ICoreWebView2* view, const std::wstring& origin) {
 struct WorkspaceView::State {
     HWND parent;
     std::wstring origin;
+    std::wstring profile;
     std::function<void(HRESULT)> ready;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> view;
@@ -164,29 +216,37 @@ WorkspaceView::~WorkspaceView() {
     Close();
 }
 
+HRESULT WorkspaceView::CheckRuntime() {
+    ComPtr<ICoreWebView2EnvironmentOptions> options;
+    HRESULT hr = StableOptions(options);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    LPWSTR version = nullptr;
+    hr = GetAvailableCoreWebView2BrowserVersionStringWithOptions(nullptr, options.Get(), &version);
+    const bool stable = SUCCEEDED(hr) && InstalledRuntimeVersion(version);
+    CoTaskMemFree(version);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    return stable ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
 HRESULT WorkspaceView::Open(HWND parent, const wchar_t* profile, std::uint16_t port,
                             std::function<void(HRESULT)> ready) {
     if (state_ || !IsWindow(parent) || !profile || !*profile || !port || !ready) {
         return E_INVALIDARG;
     }
-    if (HasWebViewOverride()) {
-        return HRESULT_FROM_WIN32(ERROR_INVALID_ENVIRONMENT);
-    }
-    auto options = Make<CoreWebView2EnvironmentOptions>();
-    if (!options) {
-        return E_OUTOFMEMORY;
-    }
-    ComPtr<ICoreWebView2EnvironmentOptions7> channels;
-    HRESULT hr = options.As(&channels);
-    if (FAILED(hr) ||
-        FAILED(hr = channels->put_ReleaseChannels(COREWEBVIEW2_RELEASE_CHANNELS_STABLE))) {
+    ComPtr<ICoreWebView2EnvironmentOptions> options;
+    HRESULT hr = StableOptions(options);
+    if (FAILED(hr)) {
         return hr;
     }
     state_ = std::make_shared<State>(State{
-        parent, LoopbackOrigin(port), std::move(ready), {}, {}});
+        parent, LoopbackOrigin(port), profile, std::move(ready), {}, {}});
     std::weak_ptr<State> weak = state_;
     hr = CreateCoreWebView2EnvironmentWithOptions(
-        nullptr, profile, options.Get(),
+        nullptr, state_->profile.c_str(), options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [weak](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
                 auto state = weak.lock();
@@ -195,6 +255,11 @@ HRESULT WorkspaceView::Open(HWND parent, const wchar_t* profile, std::uint16_t p
                 }
                 if (FAILED(result) || !environment) {
                     state->Complete(FAILED(result) ? result : E_UNEXPECTED);
+                    return S_OK;
+                }
+                result = CheckEnvironment(environment, state->profile);
+                if (FAILED(result)) {
+                    state->Complete(result);
                     return S_OK;
                 }
                 result = environment->CreateCoreWebView2Controller(

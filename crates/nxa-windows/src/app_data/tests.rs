@@ -64,7 +64,12 @@ fn app_areas_are_lazy_distinct_and_keep_their_ancestry_bound() -> io::Result<()>
     assert_eq!(fs::read_dir(&root)?.count(), 1);
     let sessions = storage.open_area(AppDataArea::Sessions)?;
     let logs = storage.open_area(AppDataArea::Logs)?;
-    let webview = storage.open_area(AppDataArea::WebView)?;
+    let (webview, profile) = storage.open_webview_profile()?;
+    assert_eq!(
+        BoundRoot::open(&profile)?.identity(),
+        webview.identity()?,
+        "the named profile refers to the held private directory"
+    );
     drop(storage);
     assert!(fs::rename(&root, base.join("renamed")).is_err());
 

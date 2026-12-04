@@ -2665,10 +2665,11 @@ documentation; it does not change the Stable gate.
       now binds the packaged Server, passes the bearer via private stdin,
       and checks bounded readiness and one-use login. Its kill-on-close job
       is not a graceful tool cleanup receipt; confirm the job is compatible
-      with MXC in the combined test. The launcher still needs to wire
-      **Open nxa**, **Restart Service**, and **Quit nxa** to the window and
-      owned child. Include close-to-tray, reopen, Explorer restart, and
-      exit cleanup in the packaged acceptance batch.
+      with MXC in the combined test. The `nxa.exe` build target wires the
+      tray, project picker, and WebView2 to that owner. It requires the
+      pending `--windows-beta` Server mode and does not fall back to
+      read/list-only Server. Include close-to-tray, reopen, Explorer
+      restart, and exit cleanup in the packaged acceptance batch.
 - [ ] Restrict embedded navigation to the local app origin; handle external
       links outside the privileged desktop surface. Verify native folder
       selection, close/reopen, logout, restart, and process cleanup. Use
@@ -2677,7 +2678,8 @@ documentation; it does not change the Stable gate.
       rather than silently downloading a dependency.
       The [window layer](../../packaging/windows/README.md#desktop-shell-development)
       now has origin checks and an Evergreen/static-loader build target.
-      It does not yet own a Server process or produce `nxa.exe`.
+      The launcher checks Evergreen before starting a Server and only
+      offers the official download page if the Runtime is missing.
 - [ ] Build an x64 archive for initial testing using the
       [portable packer](../../packaging/windows/README.md). Its fixed
       inventory is the paired `nxa.exe` and `nxa-server.exe`, a manifest,

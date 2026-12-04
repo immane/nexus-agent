@@ -6,13 +6,12 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_GUID, VOLUME_NAME_NONE,
+    FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    VOLUME_NAME_NONE,
 };
 
 use super::{BoundRoot, FileIdentity, file_identity, open_metadata_entry, split_child};
 
-#[cfg(any(feature = "mxc-internal", feature = "mxc-component"))]
-use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
 #[cfg(feature = "mxc-internal")]
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -94,7 +93,6 @@ pub(crate) struct HeldEntry {
     _parents: Vec<File>,
 }
 
-#[cfg(any(feature = "mxc-internal", feature = "mxc-component"))]
 pub(super) fn dos_path(file: &File) -> io::Result<PathBuf> {
     let path = normalized_name(file, VOLUME_NAME_DOS)?;
     let text = path.to_str().ok_or_else(changed_name)?;

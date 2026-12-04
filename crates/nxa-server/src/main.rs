@@ -543,8 +543,12 @@ fn main() {
     }
     let needs_auth = tools_real || !config.providers().is_empty();
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let windows_desktop_handoff =
-        std::env::var_os("NXA_WINDOWS_DESKTOP_HANDOFF").is_some_and(|value| value == "1");
+    let (windows_desktop_handoff, wants_webview_profile) =
+        match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
+            Ok("1") => (true, false),
+            Ok("2") => (true, true),
+            _ => (false, false),
+        };
     let env_token = || match auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
             Ok(value) => match nxa_server::server::validate_auth_token(&value) {
@@ -673,6 +677,13 @@ fn main() {
     } else {
         format!("{configured} configured provider(s) available for bound sessions")
     };
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let mut webview_profile = None;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if wants_webview_profile && !tools_real {
+        eprintln!("nxa-server: the desktop workspace requires a real project");
+        std::process::exit(2);
+    }
     if tools_real {
         #[cfg(unix)]
         eprintln!(
@@ -731,6 +742,17 @@ fn main() {
             );
             std::process::exit(1);
         }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if wants_webview_profile {
+            webview_profile = Some(
+                nxa_windows::app_data::AppData::open_for_project(&root)
+                    .and_then(|app| app.open_webview_profile())
+                    .unwrap_or_else(|_| {
+                        eprintln!("nxa-server: cannot open the private WebView2 profile");
+                        std::process::exit(1);
+                    }),
+            );
+        }
         #[cfg(unix)]
         if execution == ExecutionMode::Container {
             eprintln!(
@@ -768,8 +790,21 @@ fn main() {
         // The desktop owner captures this pipe from its own child. There
         // are no credentials or project data in this status record.
         let mut stdout = std::io::stdout().lock();
+        let record = match &webview_profile {
+            Some((_bound, path)) => match path.to_str() {
+                Some(path) if path.len() <= 4096 && !path.chars().any(char::is_control) => {
+                    format!("NXA_DESKTOP_READY_V2 {port}\n{path}\n")
+                }
+                _ => {
+                    eprintln!("nxa-server: cannot represent the bound WebView2 profile");
+                    std::process::exit(1);
+                }
+            },
+            None => format!("NXA_DESKTOP_READY_V1 {port}\n"),
+        };
         if port == 0
-            || writeln!(stdout, "NXA_DESKTOP_READY_V1 {port}")
+            || stdout
+                .write_all(record.as_bytes())
                 .and_then(|()| stdout.flush())
                 .is_err()
         {

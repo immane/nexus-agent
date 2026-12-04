@@ -76,6 +76,14 @@ impl AppData {
     pub fn open_area(&self, area: AppDataArea) -> io::Result<PrivateDirectory> {
         self.root.open_child(OsStr::new(area.name()))
     }
+
+    /// Bind a private profile for the native desktop. Retain the returned
+    /// directory for the lifetime of the named WebView2 handoff.
+    pub fn open_webview_profile(&self) -> io::Result<(PrivateDirectory, PathBuf)> {
+        let directory = self.open_area(AppDataArea::WebView)?;
+        let path = directory.dos_path()?;
+        Ok((directory, path))
+    }
 }
 
 /// Check whether the bound checkout can contain or reside in private

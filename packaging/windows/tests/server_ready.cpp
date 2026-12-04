@@ -26,4 +26,20 @@ int main() {
             return 1;
         }
     }
+    const auto ready =
+        nxa::desktop::ParseDesktopReady("NXA_DESKTOP_READY_V2 8471\nC:\\Users\\Example\\webview\n");
+    if (!ready || ready->port != 8471 || ready->profile != "C:\\Users\\Example\\webview") {
+        return 1;
+    }
+    for (const auto* record : {
+             "NXA_DESKTOP_READY_V2 8471\n",
+             "NXA_DESKTOP_READY_V2 8471\n\n",
+             "NXA_DESKTOP_READY_V2 8471\nrelative\\webview\n",
+             "NXA_DESKTOP_READY_V2 8471\nC:\\webview\nextra\n",
+             "NXA_DESKTOP_READY_V1 8471\n",
+         }) {
+        if (nxa::desktop::ParseDesktopReady(record)) {
+            return 1;
+        }
+    }
 }

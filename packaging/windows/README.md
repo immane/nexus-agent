@@ -32,45 +32,52 @@ not the runtime:
 ```powershell
 cmake -S packaging/windows -B target/windows-desktop -A x64 `
     -DNXA_WEBVIEW2_SDK=C:/path/to/extracted-sdk
-cmake --build target/windows-desktop --config Release `
-    --target nxa-workspace-view nxa-tray nxa-owned-server
+cmake --build target/windows-desktop --config Release --target nxa
 ```
 
-Before producing `nxa.exe`, connect the parent window, the private
-profile directory, the tray actions, the owned Server, and startup/close
-diagnostics. Keep blocking login and stop operations off the UI thread.
+This produces the `nxa.exe` launcher on native Windows. It prompts for a
+project folder and asks the sibling Server for `--windows-beta` explicitly.
+Until that Server mode is implemented, startup fails closed with a
+diagnostic; a pre-Beta read/list Server is not a substitute. Missing
+Evergreen Runtime prompts for the official download page only. The
+launcher never installs it or falls back to opening the workspace in a
+regular browser. Process start, login and stop run off the window thread.
 
 `nxa-tray` supplies the Windows notification icon and menu. The icon is the
 existing green `>` from `docs/icons/nxa-icon.ico`, embedded in the final
-executable rather than packaged as a loose runtime file. The launcher
-will use **Open nxa** to restore the window and **Quit nxa** to exit, and
-enable project, restart, and log actions only when supported. If Explorer
-restarts and the icon cannot be restored, the window is shown again.
+executable rather than packaged as a loose runtime file. Closing the
+workspace hides it while the tray is available. Use **Open nxa** to
+restore it, **Open Project…** or **Restart Service** to change the owned
+Server after confirmation, or **Quit nxa** to stop it and exit. The service
+log item is disabled. If Explorer restarts and the icon cannot be restored,
+the window is shown again.
 
 `nxa-owned-server` starts the trusted package's sibling `nxa-server.exe`
 without a shell or PATH lookup. It holds the package directory chain and
 the image during launch, passes a fresh bearer through the child's private
 stdin, and never puts it in an argument, environment variable, URL or log.
-With `NXA_WINDOWS_DESKTOP_HANDOFF=1` and `--port 0`, the Server emits a
-credential-free `NXA_DESKTOP_READY_V1 <port>` on its stdout pipe. The owner
-accepts only that bounded record from its child, with a deadline; it never
-adopts an existing listener. It issues a one-use login via direct loopback
-HTTP without a proxy or redirects. Only the one-use code goes in the
-workspace URL fragment.
+With `NXA_WINDOWS_DESKTOP_HANDOFF=2` and `--port 0`, the Server emits a
+bounded `NXA_DESKTOP_READY_V2 <port>` record and the path of its bound
+owner-only WebView2 profile on its stdout pipe. Version 1 (port only)
+remains for the native Server fixture; the launcher requires version 2.
+The owner accepts readiness only from its child and never adopts an
+existing listener. It issues a one-use login via loopback HTTP without a
+proxy or redirects. Only the one-use code goes in the workspace URL
+fragment.
 
 The child is assigned to a kill-on-close Windows job at creation. Before
 restarting, confirm the owned Server exited; this is not confirmation of
 graceful tool cancellation or descendant request cleanup. Validate the
 combined launcher and MXC job behavior on Windows before shipping. The
-current owner does not capture service logs; its caller still needs to
-surface startup failures and runtime requirements in the window.
+current owner does not capture service logs; the window reports startup
+and runtime failures without exposing child output.
 
-Review WebView2's system policy overrides
-before release; the window layer already refuses inherited environment
-overrides. No build step installs WebView2 on the user's machine.
+Review WebView2's system policy overrides before release. The window
+layer refuses inherited environment overrides and checks that the
+created environment reports the expected private profile. No build step
+installs WebView2 on the user's machine.
 
-The Server's Beta startup wiring is also pending. The read/list-only
-validation Server is not a packaged Beta build. Keep MXC separate and run
+The Server's Beta startup wiring is pending. Keep MXC separate and run
 the [combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
 from the packaged `nxa.exe` once both binaries are ready. Installer
 format, upgrades, uninstall, and signing are separate release work.

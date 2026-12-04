@@ -18,6 +18,8 @@ public:
     WorkspaceView(const WorkspaceView&) = delete;
     WorkspaceView& operator=(const WorkspaceView&) = delete;
 
+    static HRESULT CheckRuntime();
+
     // Setup failures are returned synchronously or delivered once to ready.
     // On successful completion, the launcher can start its one-use login.
     HRESULT Open(HWND parent, const wchar_t* profile, std::uint16_t port,

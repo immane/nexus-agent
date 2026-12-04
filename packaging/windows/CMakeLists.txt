@@ -58,4 +58,8 @@ if(WIN32)
     target_compile_definitions(nxa-workspace-view PUBLIC UNICODE _UNICODE)
     target_include_directories(nxa-workspace-view PRIVATE "${sdk_native}/include")
     target_link_libraries(nxa-workspace-view PRIVATE "${loader}" ole32 oleaut32 shlwapi version)
+
+    add_executable(nxa WIN32 main.cpp)
+    target_compile_options(nxa PRIVATE /utf-8)
+    target_link_libraries(nxa PRIVATE nxa-workspace-view nxa-tray nxa-owned-server ole32 gdi32 uuid)
 endif()
