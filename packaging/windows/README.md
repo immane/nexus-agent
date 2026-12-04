@@ -27,6 +27,13 @@ artifact, not a public Release. Download the ZIP and checksum from that
 artifact for the combined Windows acceptance. `package.py` is the lower
 level packer for already-staged matching binaries and Loader notices.
 
+The **Windows native tests (x64)** CI job runs against disposable local
+fixtures without the real MXC archive. Once the pinned MXC Release asset is
+published, use `verify_mxc_release=true` in the same workflow to verify the
+archive and its private installation and offline reuse. The opt-in job does
+not launch MXC or replace the packaged desktop acceptance. macOS/Linux CI
+still runs the synthetic archive verifier tests, not the real-asset check.
+
 ## Desktop shell development
 
 `workspace_view.cpp` is the WebView2 window layer, not an application

@@ -70,12 +70,15 @@ jobs:
       # Optional low-value targets are not even built by default locally.
       # CI also exercises ignored redundancy checks so they cannot rot.
       # Run the full suite once, rather than repeating the behavioral suite.
-      # The Docker isolation check requires an explicitly provisioned cached
-      # gateway image and daemon; keep it opt-in on both hosted platforms.
+      # Exclude only fixtures that need external artifacts: the cached Docker
+      # gateway and the exact MXC release ZIP. Windows port owns MXC release
+      # verification; synthetic MXC tests still run here.
       - name: Tests (complete suite)
         run: >-
           cargo nextest run --workspace --all-features --locked --no-fail-fast --run-ignored all
-          -E 'not (package(=nxa-container) and test(=gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes))'
+          -E 'not
+          ((package(=nxa-container) and test(=gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes))
+          or (package(=nxa-windows) and test(=mxc::component::tests::verifies_the_real_candidate_without_launching_it)))'
 
       - name: Benchmark tooling tests (offline)
         run: python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'

@@ -25,6 +25,10 @@ on:
         description: Build and upload the Windows x64 portable Beta candidate (no release)
         type: boolean
         default: false
+      verify_mxc_release:
+        description: Test the pinned MXC release ZIP and private offline reuse (requires the published asset)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,6 +84,7 @@ jobs:
           retention-days: 14
 
   desktop-build:
+    name: Windows native tests (x64)
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -87,8 +92,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test native Windows primitives and synthetic MXC fixtures
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-beta --lib
       - name: Check Windows Server desktop handoff
-        run: cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked --features windows-beta --test behavior windows_native::
+        run: >-
+          cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked
+          --features windows-beta --test behavior windows_native::
       - name: Check Windows Beta MXC command port and native fixtures
         run: cargo check -p nxa-tools --target x86_64-pc-windows-msvc --locked --tests --features windows-exec-beta
       - name: Test scope-bound Windows file creation
@@ -105,8 +114,6 @@ jobs:
         run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
       - name: Test Windows desktop history with disposable fixtures
         run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- windows_snapshots::store::tests
-      - name: Test Windows project-scoped history identity
-        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib project_history_is_exclusive
       - name: Build native desktop process owner and tray without WebView2
         shell: pwsh
         run: |
@@ -115,6 +122,31 @@ jobs:
           cmake --build target/windows-desktop-check --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir target/windows-desktop-check -C Release --output-on-failure
+
+  mxc-release-test:
+    name: Windows MXC release verification (x64)
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_mxc_release
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download the pinned release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $asset = 'nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip'
+          $path = Join-Path $env:RUNNER_TEMP $asset
+          gh release download mxc-component-v1.1.0 --repo immane/nxa --pattern $asset --output $path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NXA_MXC_COMPONENT_ZIP=$path" >> $env:GITHUB_ENV
+      - name: Verify archive pins without launching MXC
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-component --lib -- mxc::component::tests::verifies_the_real_candidate_without_launching_it --exact --ignored
+      - name: Verify private installation resumes and reuses the ZIP offline
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-component --lib -- mxc::component::install::tests::resumes_a_verified_partial_install_and_reuses_it_offline --exact --ignored
 
   desktop-package:
     if: github.event_name == 'workflow_dispatch' && inputs.package_desktop
