@@ -21,7 +21,8 @@ use serde_json::Value;
 const SCHEMA: &str = r#"{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}},"required":["argv"],"additionalProperties":false}"#;
 
 /// Host-selected fixture locations and the checkout-bound private request
-/// store. The host must hold the previously verified MXC installation.
+/// store. The host selects a trusted MXC installation; the native launcher
+/// checks and holds the pinned executable before use.
 pub struct FixturePaths {
     pub executor: PathBuf,
     pub staging: InternalStaging,

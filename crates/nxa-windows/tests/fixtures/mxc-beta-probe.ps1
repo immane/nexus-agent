@@ -9,19 +9,23 @@ param(
     [switch]$PrivateStaging,
     [switch]$Protection,
     [switch]$RuntimeApproval,
-    [switch]$NetworkMapping
+    [switch]$NetworkMapping,
+    [switch]$ExecutorBinding
 )
 
 $ErrorActionPreference = 'Stop'
-if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging, $Protection, $RuntimeApproval, $NetworkMapping).Where({ $_ }).Count -gt 1) {
+if (@($LaunchSmoke, $LaunchLifecycle, $HostExec, $PrivateStaging, $Protection, $RuntimeApproval, $NetworkMapping, $ExecutorBinding).Where({ $_ }).Count -gt 1) {
     throw 'Select one launch fixture group.'
 }
 . (Join-Path $PSScriptRoot 'mxc-test-host.ps1')
 $executor = Get-Item -LiteralPath $MxcExecutor
 if ($executor -isnot [IO.FileInfo]) { throw 'Expected a verified MXC executor file.' }
-# Keep the same file protected against write and delete while the hash is
-# verified and the selected fixture runs. Use a trusted installation path.
-$held = [IO.File]::Open($executor.FullName, 'Open', 'Read', 'Read')
+# Keep the executor protected in the legacy fixtures. The binding batch
+# tests the Rust launch path without relying on a PowerShell share lock.
+$held = $null
+if (-not $ExecutorBinding) {
+    $held = [IO.File]::Open($executor.FullName, 'Open', 'Read', 'Read')
+}
 try {
     $testHost = Get-MxcTestHost $executor.FullName
     $root = New-MxcTestRoot $testHost
@@ -82,6 +86,12 @@ try {
             Write-Host 'Internal MXC network mapping: tests use only a disposable local loopback listener.'
             & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_network_exec:: -- --ignored --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'The native MXC network mapping batch failed.' }
+        } elseif ($ExecutorBinding) {
+            Write-Host 'MXC executor binding: Rust verifies and holds the pinned executor before launch.'
+            & cargo test -p nxa-windows --target x86_64-pc-windows-msvc --features mxc-internal --locked --lib mxc::launcher::executor::tests:: -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'The native MXC executor binding tests failed.' }
+            & cargo test -p nxa-tools --target x86_64-pc-windows-msvc --features windows-exec-internal --locked --test behavior windows_exec::approved_call_launches_and_reports_bounded_output -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'Launch with the Rust-verified MXC executor failed.' }
         } elseif ($HostExec -or $PrivateStaging) {
             Write-Host 'Internal host_exec: the verified MXC executor may emit required host lifecycle diagnostics.'
             $stagingCode = 0
@@ -106,5 +116,5 @@ try {
         [IO.Directory]::Delete($root, $true)
     }
 } finally {
-    $held.Dispose()
+    if ($held) { $held.Dispose() }
 }

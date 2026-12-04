@@ -7,6 +7,7 @@ use crate::app_data::{AppData, AppDataArea};
 use crate::mxc::ProcessRequest;
 use crate::ntfs::{BoundRoot, EphemeralFile, FileIdentity, PrivateDirectory};
 
+use super::executor::VerifiedExecutor;
 use super::protection::InternalProtection;
 use super::staging::hold_regular_file;
 use super::{Completion, Mode, PROBE_TIMEOUT, executor_command, run_controlled, validate_probe};
@@ -97,9 +98,9 @@ pub enum InternalFailure {
     Unconfirmed,
 }
 
-/// One call from the internal ToolPort fixture. The host supplies a
-/// hash-verified executor installation and a checkout-bound private store.
-/// This is not a general command-registration API.
+/// One call from the internal ToolPort fixture. The host selects a trusted
+/// installation and checkout-bound private store. The launcher verifies
+/// and holds the pinned executor before staging any request.
 pub fn run_internal(
     executor: &Path,
     staging: &InternalStaging,
@@ -131,10 +132,10 @@ pub fn run_internal(
     {
         return Err(Refused);
     }
-    let executor_root = BoundRoot::open(executor.parent().ok_or(Refused)?).map_err(|_| Refused)?;
+    let executor = VerifiedExecutor::open(executor).map_err(|_| Refused)?;
     let workload = Path::new(request.executable);
     let workload_root = BoundRoot::open(workload.parent().ok_or(Refused)?).map_err(|_| Refused)?;
-    for root in [&executor_root, &workload_root] {
+    for root in [&executor.directory, &workload_root] {
         snapshot.check_grant(root).map_err(|_| Refused)?;
         if root
             .has_ancestor(checkout.identity())
@@ -155,7 +156,6 @@ pub fn run_internal(
         }
         read_only.push(granted);
     }
-    let _executor = hold_regular_file(executor).map_err(|_| Refused)?;
     let _workload = hold_regular_file(workload).map_err(|_| Refused)?;
     let denied_paths = snapshot.denied_paths().map_err(|_| Refused)?;
     let mut denied: Vec<_> = denied_paths.iter().map(String::as_str).collect();
@@ -177,9 +177,10 @@ pub fn run_internal(
         locked
             .write_request(encoded.as_bytes())
             .map_err(|_| Refused)?;
-        let mut probe = executor_command(executor, &config, Mode::Probe).map_err(|_| Refused)?;
+        let mut probe =
+            executor_command(&executor.path, &config, Mode::Probe).map_err(|_| Refused)?;
         let mut launch =
-            executor_command(executor, &config, Mode::FixtureLaunch).map_err(|_| Refused)?;
+            executor_command(&executor.path, &config, Mode::FixtureLaunch).map_err(|_| Refused)?;
         let result = run_controlled(&mut probe, remaining()?.min(PROBE_TIMEOUT), |_, _| {
             Ok(cancelled())
         });

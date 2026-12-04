@@ -1790,6 +1790,33 @@ remained. This clears the initial `70d2fb9` child-result failure and verifies
 wiring through the internal ToolPort only; frontend CLI, Server, and Server →
 Web network acceptance remain separate.
 
+#### Rust-side pinned MXC executor binding
+
+Before staging a request, the internal launcher now opens the host-selected
+executor relative to its bound local NTFS parent, rejects reparse and
+multiply linked files, and verifies the pinned MXC v1.1.0 x64 SHA-256 from
+the open file. It holds the image without write or delete sharing and
+retains its parent chain while probing and launching by the verified name.
+The existing request, approval and network boundaries are unchanged.
+
+The hash authenticates the selected image against the pin; it does not
+prove that an arbitrary installation directory or that image's DLL loading
+environment is trustworthy. Only use a trusted installation outside the
+checkout. Selecting and validating the production installation and
+documenting lifecycle diagnostics remain frontend opt-in prerequisites.
+This change does not register `host_exec` in Server or Web.
+
+```powershell
+& .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 -MxcExecutor $mxc -ExecutorBinding
+```
+
+Two binding tests cover refusal of wrong bytes/names and multiply linked
+images, and confirm a pinned image is held against write and rename until
+release. One existing synthetic launch is run against the newly verified
+path without an outer PowerShell lock, to verify compatible MXC startup
+and request cleanup. Do not rerun the browser, network, or lifecycle matrix
+for this slice.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for

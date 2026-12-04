@@ -136,6 +136,28 @@ impl BoundRoot {
         })
     }
 
+    #[cfg(feature = "mxc-internal")]
+    pub(crate) fn hold_file_for_read(&self, name: &Path) -> io::Result<OpenedFile> {
+        let wide: Vec<_> = name.as_os_str().encode_wide().collect();
+        let (leaf, parents) = split_child(&wide)?;
+        if !parents.is_empty() {
+            return Err(unsupported_entry());
+        }
+        let file = open_at(
+            self.parent(&[]),
+            leaf,
+            FILE_READ_DATA,
+            FILE_SHARE_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        Ok(OpenedFile {
+            file: check_opened_type(file, false)?,
+            _directories: Vec::new(),
+            _root: Arc::clone(&self.directories),
+        })
+    }
+
     fn open_parents(&self, parents: &[&[u16]]) -> io::Result<Vec<File>> {
         let mut directories = Vec::with_capacity(parents.len());
         for child in parents {
@@ -234,6 +256,11 @@ pub struct FileStamp {
 impl FileStamp {
     pub fn identity(self) -> FileIdentity {
         self.identity
+    }
+
+    #[cfg(feature = "mxc-internal")]
+    pub(crate) fn size(self) -> u64 {
+        self.size
     }
 
     /// A conservative read policy can refuse files that may have other names.

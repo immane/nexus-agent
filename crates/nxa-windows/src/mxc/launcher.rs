@@ -13,6 +13,8 @@ use super::NetworkPolicy;
 use super::admission::{MAX_PROBE_BYTES, validate_probe};
 
 #[cfg(feature = "mxc-internal")]
+mod executor;
+#[cfg(feature = "mxc-internal")]
 mod internal;
 #[cfg(feature = "mxc-internal")]
 pub use internal::{
