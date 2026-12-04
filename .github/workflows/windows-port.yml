@@ -7,6 +7,7 @@ on:
       - 'crates/nxa-windows/**'
       - 'crates/nxa-server/src/main.rs'
       - 'crates/nxa-server/tests/windows_native.rs'
+      - 'crates/nxa-tools/**'
       - 'packaging/windows/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -75,7 +76,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Check Windows Server desktop handoff
-        run: cargo check -p nxa-server --target x86_64-pc-windows-msvc --locked --bin nxa-server --test behavior
+        run: cargo check -p nxa-server --target x86_64-pc-windows-msvc --locked --features windows-beta --bin nxa-server --test behavior
+      - name: Check approval-gated Windows Beta command port
+        run: cargo check -p nxa-tools --target x86_64-pc-windows-msvc --locked --tests --features windows-exec-beta
       - name: Build native desktop process owner and tray without WebView2
         shell: pwsh
         run: |

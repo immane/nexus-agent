@@ -1451,6 +1451,8 @@ function configModeLabel(mode) {
       return 'Strict tools';
     case 'windows-read-only':
       return 'Windows read/list only';
+    case 'windows-beta':
+      return 'Windows Beta (MXC)';
     case 'container':
       return 'Container tools';
     case 'fakes':
@@ -1480,9 +1482,19 @@ function renderProjectsList() {
   }
   const network = state.projects.network_access === false ? 'disabled'
     : state.projects.network_access === true ? 'enabled (host reachability)' : 'not reported';
-  dom.projectsNote.textContent = state.projects.mode === 'windows-read-only'
-    ? 'Windows read/list only · startup workspace · command execution is unavailable.'
-    : `${configModeLabel(state.projects.mode)} · tool network ${network} · sessions use the selected root for project/temp tools.`;
+  switch (state.projects.mode) {
+    case 'windows-read-only':
+      dom.projectsNote.textContent = 'Windows read/list only · startup workspace · command execution is unavailable.';
+      break;
+    case 'windows-beta': {
+      const betaNetwork = state.projects.network_access === true ? 'public egress and host loopback'
+        : state.projects.network_access === false ? 'disabled (including loopback)' : 'not reported';
+      dom.projectsNote.textContent = `Windows Beta (MXC) · tool network ${betaNetwork} · startup workspace. Commands require approval; NTFS hard links are not isolated by object.`;
+      break;
+    }
+    default:
+      dom.projectsNote.textContent = `${configModeLabel(state.projects.mode)} · tool network ${network} · sessions use the selected root for project/temp tools.`;
+  }
   const addItem = (project, removable) => {
     const item = node('div', 'config-item');
     const text = node('div', 'config-item-text');
@@ -1511,7 +1523,8 @@ function renderProjectsList() {
 
 function updateProjectFormControls() {
   const busy = Boolean(state.projectPicking || state.projectSaving);
-  const available = state.connected && state.projects?.enabled && state.projects.mode !== 'windows-read-only';
+  const available = state.connected && state.projects?.enabled
+    && !['windows-read-only', 'windows-beta'].includes(state.projects.mode);
   dom.projectName.disabled = dom.projectPath.disabled = !available || busy;
   dom.chooseProjectFolder.disabled = !available || busy;
   dom.chooseProjectFolder.textContent = state.projectPicking ? 'Choosing folder…' : 'Choose folder…';
@@ -7339,6 +7352,7 @@ function updateToolsModeChip() {
     development: ['Auto in project', 'Project and temporary file changes and sandboxed commands run automatically. External paths ask first.'],
     strict: ['Ask first', 'Edits and commands wait for your approval. Reads stay inside the project.'],
     'windows-read-only': ['Windows read/list only', 'Project reads and listings are available. Edits and command execution are unavailable.'],
+    'windows-beta': ['Windows Beta (MXC)', 'PowerShell commands require approval. NTFS hard links are not isolated by object.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
     container: ['Container', 'Tools run in the configured container.'],
   };

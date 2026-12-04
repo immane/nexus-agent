@@ -35,10 +35,16 @@ cmake -S packaging/windows -B target/windows-desktop -A x64 `
 cmake --build target/windows-desktop --config Release --target nxa
 ```
 
-This produces the `nxa.exe` launcher on native Windows. It prompts for a
-project folder and asks the sibling Server for `--windows-beta` explicitly.
-Until that Server mode is implemented, startup fails closed with a
-diagnostic; a pre-Beta read/list Server is not a substitute. Missing
+This produces the `nxa.exe` launcher on native Windows. Build its
+matching `nxa-server.exe` from the same revision:
+
+```powershell
+cargo build -p nxa-server --release --target x86_64-pc-windows-msvc --locked --features windows-beta
+```
+
+The launcher prompts for a project folder and asks the sibling Server for
+`--windows-beta` explicitly. An unavailable or invalid MXC component blocks
+startup; a pre-Beta read/list Server is not a substitute. Missing
 Evergreen Runtime prompts for the official download page only. The
 launcher never installs it or falls back to opening the workspace in a
 regular browser. Process start, login and stop run off the window thread.
@@ -77,7 +83,7 @@ layer refuses inherited environment overrides and checks that the
 created environment reports the expected private profile. No build step
 installs WebView2 on the user's machine.
 
-The Server's Beta startup wiring is pending. Keep MXC separate and run
+The pinned MXC GitHub Release asset is not published yet. Keep MXC separate and run
 the [combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
 from the packaged `nxa.exe` once both binaries are ready. Installer
 format, upgrades, uninstall, and signing are separate release work.

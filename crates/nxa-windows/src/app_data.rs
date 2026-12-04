@@ -8,6 +8,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+use windows_sys::core::GUID;
 
 use crate::ntfs::{BoundRoot, PrivateDirectory};
 use crate::path::MAX_PATH_UNITS;
@@ -123,15 +124,18 @@ impl Drop for KnownFolderPath {
     }
 }
 
-fn known_local_app_data() -> io::Result<PathBuf> {
+pub(crate) fn known_local_app_data() -> io::Result<PathBuf> {
+    known_folder(&FOLDERID_LocalAppData)
+}
+
+pub(crate) fn known_folder(folder: &GUID) -> io::Result<PathBuf> {
     let mut result = KnownFolderPath(null_mut());
     // SAFETY: the GUID and output slot are valid. Flags zero request
     // verification without creation, and a null token means current user.
-    let status =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut result.0) };
+    let status = unsafe { SHGetKnownFolderPath(folder, 0, null_mut(), &mut result.0) };
     if status < 0 {
         return Err(io::Error::other(format!(
-            "Windows Local AppData lookup failed (HRESULT 0x{:08x})",
+            "Windows Known Folder lookup failed (HRESULT 0x{:08x})",
             status as u32,
         )));
     }
@@ -151,7 +155,7 @@ fn known_local_app_data() -> io::Result<PathBuf> {
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
-        "Windows Local AppData path is invalid",
+        "Windows Known Folder path is invalid",
     ))
 }
 

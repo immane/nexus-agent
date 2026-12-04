@@ -141,6 +141,22 @@ fn unavailable_modes_fail_before_listening() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "windows-beta")]
+#[test]
+fn beta_refuses_fake_tools_and_a_missing_startup_project_without_fetching() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let mut fake = fixture.command();
+    fake.args(["--windows-beta", "--tools", "fake"]);
+    let mut no_root = fixture.command();
+    no_root.args(["--windows-beta", "--tools", "real", "--strict-tools"]);
+    for command in [&mut fake, &mut no_root] {
+        let (code, stderr) = refused(command)?;
+        assert_eq!(code, Some(2));
+        assert!(stderr.contains("Windows Beta requires --tools real --strict-tools"));
+    }
+    Ok(())
+}
+
 #[test]
 fn desktop_handoff_reports_owned_ephemeral_port_and_one_use_auth() -> io::Result<()> {
     let fixture = Fixture::new()?;

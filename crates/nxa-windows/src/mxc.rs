@@ -3,6 +3,13 @@
 use std::io;
 
 mod admission;
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "mxc-beta"
+))]
+pub mod beta;
 #[cfg(feature = "mxc-component")]
 pub mod component;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

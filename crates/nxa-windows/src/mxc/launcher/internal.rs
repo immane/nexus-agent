@@ -70,6 +70,15 @@ impl InternalStaging {
             "private MXC request names exhausted",
         ))
     }
+
+    #[cfg(feature = "mxc-beta")]
+    pub(crate) fn private_root(&self) -> io::Result<BoundRoot> {
+        BoundRoot::open(
+            self.path.parent().ok_or_else(|| {
+                super::super::invalid("MXC request staging has no private parent")
+            })?,
+        )
+    }
 }
 
 fn path_text(path: &Path) -> io::Result<&str> {
@@ -109,6 +118,20 @@ pub fn run_internal(
     deadline: Instant,
     cancelled: impl Fn() -> bool,
 ) -> Result<InternalOutput, InternalFailure> {
+    run_with_private_root(
+        executor, staging, protection, request, None, deadline, cancelled,
+    )
+}
+
+pub(crate) fn run_with_private_root(
+    executor: &Path,
+    staging: &InternalStaging,
+    protection: &InternalProtection,
+    request: &ProcessRequest<'_>,
+    private_root: Option<&BoundRoot>,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Result<InternalOutput, InternalFailure> {
     use InternalFailure::{CancelledBeforeLaunch, DeadlineBeforeLaunch, Refused, Unconfirmed};
 
     let remaining = || {
@@ -132,9 +155,24 @@ pub fn run_internal(
     {
         return Err(Refused);
     }
+    let check_private_grant = |granted: &BoundRoot| -> Result<(), InternalFailure> {
+        if let Some(private_root) = private_root
+            && (granted
+                .has_ancestor(private_root.identity())
+                .map_err(|_| Refused)?
+                || private_root
+                    .has_ancestor(granted.identity())
+                    .map_err(|_| Refused)?)
+        {
+            return Err(Refused);
+        }
+        Ok(())
+    };
+    check_private_grant(&checkout)?;
     let executor = VerifiedExecutor::open(executor).map_err(|_| Refused)?;
     let workload = Path::new(request.executable);
     let workload_root = BoundRoot::open(workload.parent().ok_or(Refused)?).map_err(|_| Refused)?;
+    check_private_grant(&workload_root)?;
     for root in [&executor.directory, &workload_root] {
         snapshot.check_grant(root).map_err(|_| Refused)?;
         if root
@@ -145,11 +183,11 @@ pub fn run_internal(
         }
     }
     let stage_id = staging.area.identity().map_err(|_| Refused)?;
-    // This fixture accepts read-only tool directories. Do not allow a
-    // more specific grant to reopen a child of the staging deny.
+    // A more specific grant must not reopen a child of the staging deny.
     let mut read_only = Vec::with_capacity(request.read_only_paths.len());
     for path in request.read_only_paths {
         let granted = BoundRoot::open(Path::new(path)).map_err(|_| Refused)?;
+        check_private_grant(&granted)?;
         snapshot.check_grant(&granted).map_err(|_| Refused)?;
         if granted.has_ancestor(stage_id).map_err(|_| Refused)? {
             return Err(Refused);
@@ -159,7 +197,11 @@ pub fn run_internal(
     let _workload = hold_regular_file(workload).map_err(|_| Refused)?;
     let denied_paths = snapshot.denied_paths().map_err(|_| Refused)?;
     let mut denied: Vec<_> = denied_paths.iter().map(String::as_str).collect();
-    denied.push(path_text(&staging.path).map_err(|_| Refused)?);
+    let private_path = private_root
+        .map(BoundRoot::dos_path)
+        .transpose()
+        .map_err(|_| Refused)?;
+    denied.push(path_text(private_path.as_deref().unwrap_or(&staging.path)).map_err(|_| Refused)?);
     let encoded = ProcessRequest {
         checkout: path_text(&snapshot.checkout_dos).map_err(|_| Refused)?,
         denied_paths: &denied,
@@ -181,6 +223,16 @@ pub fn run_internal(
             executor_command(&executor.path, &config, Mode::Probe).map_err(|_| Refused)?;
         let mut launch =
             executor_command(&executor.path, &config, Mode::FixtureLaunch).map_err(|_| Refused)?;
+        if private_root.is_some() {
+            // The Beta host uses the bound Windows and Known Folder paths,
+            // not the parent environment's versions of these launch values.
+            for command in [&mut probe, &mut launch] {
+                command
+                    .env("SystemRoot", request.system_root)
+                    .env("SystemDrive", &request.system_root[..2])
+                    .env("LOCALAPPDATA", request.local_app_data);
+            }
+        }
         let result = run_controlled(&mut probe, remaining()?.min(PROBE_TIMEOUT), |_, _| {
             Ok(cancelled())
         });

@@ -31,6 +31,14 @@ test('project settings display reported tool networking without guessing old-ser
   assert.match(dom.projectsNote.textContent, /Windows read\/list only.*command execution is unavailable/);
   assert.equal(dom.addProject.disabled, true);
   assert.equal(dom.chooseProjectFolder.disabled, true);
+  for (const [access, label] of [[true, 'public egress and host loopback'], [false, 'disabled (including loopback)']]) {
+    state.projects = { enabled: true, mode: 'windows-beta', projects: [], network_access: access };
+    vm.runInContext('renderProjectsList()', context);
+    assert.match(dom.projectsNote.textContent, /Windows Beta \(MXC\).*Commands require approval.*hard links/);
+    assert.ok(dom.projectsNote.textContent.includes(`tool network ${label}`));
+    assert.equal(dom.addProject.disabled, true);
+    assert.equal(dom.chooseProjectFolder.disabled, true);
+  }
   state.projects = { enabled: false, mode: 'container', network_access: false };
   vm.runInContext('renderProjectsList()', context);
   assert.ok(dom.projectsNote.textContent.includes('Tool network disabled'));

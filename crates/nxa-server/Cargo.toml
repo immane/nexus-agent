@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+windows-beta = ["nxa-tools/windows-exec-beta"]
 container = [
     "nxa-runtime/container",
     "dep:nxa-container",

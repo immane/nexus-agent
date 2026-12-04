@@ -95,6 +95,15 @@ pub use windows_project::{project_read_tools, windows_workspace_read_tools};
 #[doc(hidden)]
 pub mod windows_exec;
 
+#[cfg(all(
+    feature = "windows-exec-beta",
+    any(
+        test,
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    )
+))]
+mod windows_beta_args;
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod fs {
     pub use crate::windows_read::{

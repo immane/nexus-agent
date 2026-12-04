@@ -2543,8 +2543,7 @@ archive digest must be pinned by the distributing nxa build, not selected by
 local installation for offline startup. A missing or invalid component that
 cannot be obtained or installed blocks startup with a diagnostic and a retry
 path; it does not silently enter the read/list-only validation mode. The
-component acquisition API is implemented; Server Beta startup does not
-call it yet.
+component acquisition API is called by the explicit Server Beta mode.
 
 Candidate asset: `nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip`, built without
 installing npm or executing the upstream image:
@@ -2610,10 +2609,26 @@ body limit. The ZIP still has to match the embedded digest before any
 component files are installed. No Microsoft endpoint, model input, or
 per-command network setting selects the download source.
 
+The non-default `windows-exec-beta` command port binds the checkout, actual
+Windows profile and system PowerShell before using this acquisition API.
+The initial command shape is the full system PowerShell path followed by
+`-NoLogo -NoProfile -NonInteractive -Command` and one script argument.
+The tool checks the Runtime's run and command scope, keeps the operator's
+network snapshot, and rejects caller-selected working directories, grants,
+and network overrides. Its MXC policy denies the private `Local App Data`
+application root, separate from the checkout. Native x64 MSVC Server
+builds with `--features windows-beta` register the port only when
+`--windows-beta --tools real --strict-tools --tools-root <checkout>` is
+selected with authentication. The regular read/list entry point and
+fixed internal fixture remain separate. The Web shows the Beta label,
+hard-link limit, and actual operator network selection. This is path-based
+only and does not satisfy the Stable object-aware gate.
+
 **Combined Windows acceptance.** Keep the candidate ZIP for the packaged
 Windows application test; do not schedule a separate component-only run.
-First wire verified component acquisition and Beta `host_exec` into the
-existing Server → Web path, then package the Windows launcher and Server.
+The initial Beta command port and component acquisition are wired into
+the existing Server → Web path. Package the Windows launcher and Server
+before testing them together; do not infer acceptance from portable tests.
 On a clean Windows 11 x64 host without the MXC SDK, start from the packaged
 application EXE, not `cargo run` or a preinstalled executor. In one batch,
 check first-run acquisition and verification, offline reuse, and clear
@@ -2678,7 +2693,7 @@ documentation; it does not change the Stable gate.
       is not a graceful tool cleanup receipt; confirm the job is compatible
       with MXC in the combined test. The `nxa.exe` build target wires the
       tray, project picker, and WebView2 to that owner. It requires the
-      pending `--windows-beta` Server mode and does not fall back to
+      explicit `--windows-beta` Server mode and does not fall back to
       read/list-only Server. Include close-to-tray, reopen, Explorer
       restart, and exit cleanup in the packaged acceptance batch.
 - [ ] Restrict embedded navigation to the local app origin; handle external

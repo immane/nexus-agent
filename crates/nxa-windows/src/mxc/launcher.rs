@@ -16,6 +16,8 @@ use super::admission::{MAX_PROBE_BYTES, validate_probe};
 mod executor;
 #[cfg(feature = "mxc-internal")]
 mod internal;
+#[cfg(feature = "mxc-beta")]
+pub(super) use internal::run_with_private_root;
 #[cfg(feature = "mxc-internal")]
 pub use internal::{
     InternalCompletion, InternalFailure, InternalOutput, InternalStaging, run_internal,

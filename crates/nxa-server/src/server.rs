@@ -867,6 +867,13 @@ pub struct Server {
     /// Tool wiring for sessions created after the call. Startup-only: set
     /// before serving, alongside [`Server::set_config`].
     tools_mode: ToolsMode,
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    windows_beta: Option<Arc<nxa_tools::windows_exec::WindowsBetaExec>>,
     #[cfg(unix)]
     mutation_ownership: nxa_tools::MutationOwnership,
     #[cfg(unix)]
@@ -996,6 +1003,13 @@ impl Server {
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
             tools_mode: ToolsMode::Fakes,
+            #[cfg(all(
+                target_os = "windows",
+                target_arch = "x86_64",
+                target_env = "msvc",
+                feature = "windows-beta"
+            ))]
+            windows_beta: None,
             #[cfg(unix)]
             mutation_ownership: Default::default(),
             #[cfg(unix)]
@@ -1041,6 +1055,18 @@ impl Server {
     /// Real roots are validated eagerly so an unreadable jail fails at
     /// startup, never at the first submit.
     pub fn set_tools_mode(&mut self, mode: ToolsMode) -> Result<(), nxa_core::AgentError> {
+        #[cfg(all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_env = "msvc",
+            feature = "windows-beta"
+        ))]
+        if self.windows_beta.is_some() {
+            return Err(
+                SessionError::new(409, "Windows Beta tool mode is already bound")
+                    .into_agent_error(),
+            );
+        }
         #[cfg(unix)]
         {
             if let ToolsMode::RealFiles { root } | ToolsMode::Development { root } = &mode {
@@ -1076,6 +1102,40 @@ impl Server {
             }
         }
         self.tools_mode = mode;
+        Ok(())
+    }
+
+    /// Bind Windows Beta to the authenticated startup workspace. Failure
+    /// is a startup error; it never silently changes the command backend.
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    pub fn enable_windows_beta(&mut self) -> std::io::Result<()> {
+        let ToolsMode::RealFiles { root } = &self.tools_mode else {
+            return Err(std::io::Error::other(
+                "Windows Beta needs a validated startup workspace",
+            ));
+        };
+        if self.auth_token.is_none()
+            || self.windows_beta.is_some()
+            || self.session_store.is_some()
+            || !self
+                .sessions
+                .get_mut()
+                .expect("sessions lockable")
+                .is_empty()
+        {
+            return Err(std::io::Error::other(
+                "Windows Beta must bind before serving authenticated sessions",
+            ));
+        }
+        self.windows_beta = Some(nxa_tools::windows_exec::WindowsBetaExec::open(
+            root,
+            &self.tools_settings,
+        )?);
         Ok(())
     }
 
@@ -1137,6 +1197,15 @@ impl Server {
             .expect("static safe settings message builds")
         };
         settings.validate().map_err(|_| invalid())?;
+        #[cfg(all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_env = "msvc",
+            feature = "windows-beta"
+        ))]
+        if self.windows_beta.is_some() {
+            return Err(invalid());
+        }
         if !self.sessions.lock().expect("sessions lockable").is_empty()
             || self.pending_sessions.load(Ordering::Acquire) != 0
         {
@@ -1626,6 +1695,18 @@ impl Server {
             }
             #[cfg(not(unix))]
             ToolsMode::RealFiles { root } => {
+                #[cfg(all(
+                    target_os = "windows",
+                    target_arch = "x86_64",
+                    target_env = "msvc",
+                    feature = "windows-beta"
+                ))]
+                if self.windows_beta.is_some() && project_root.is_some() {
+                    return Err(SessionError::new(
+                        409,
+                        "Windows Beta uses only the startup project",
+                    ));
+                }
                 let tools = nxa_tools::windows_workspace_read_tools(
                     project_root.unwrap_or(root),
                     &self.tools_settings,
@@ -1633,6 +1714,19 @@ impl Server {
                 .map_err(|_| {
                     SessionError::new(500, "Windows project read tools are unavailable")
                 })?;
+                #[cfg(all(
+                    target_os = "windows",
+                    target_arch = "x86_64",
+                    target_env = "msvc",
+                    feature = "windows-beta"
+                ))]
+                let tools = {
+                    let mut tools = tools;
+                    if let Some(command) = &self.windows_beta {
+                        tools.push(command.registration());
+                    }
+                    tools
+                };
                 Ok((Policy::m0_test(), tools))
             }
             #[cfg(not(unix))]
@@ -2757,7 +2851,21 @@ impl Server {
             #[cfg(unix)]
             ToolsMode::RealFiles { root } => ("strict", true, Some(root)),
             #[cfg(not(unix))]
-            ToolsMode::RealFiles { root } => ("windows-read-only", true, Some(root)),
+            ToolsMode::RealFiles { root } => {
+                let mode = "windows-read-only";
+                #[cfg(all(
+                    target_os = "windows",
+                    target_arch = "x86_64",
+                    target_env = "msvc",
+                    feature = "windows-beta"
+                ))]
+                let mode = if self.windows_beta.is_some() {
+                    "windows-beta"
+                } else {
+                    mode
+                };
+                (mode, true, Some(root))
+            }
             ToolsMode::Fakes => ("fakes", false, None),
             #[cfg(feature = "container")]
             ToolsMode::Container { .. } => ("container", false, None),

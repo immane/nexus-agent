@@ -73,6 +73,15 @@ fn usage() -> ! {
     eprintln!(
         "  Windows: --tools real --strict-tools enables project-local read/list only. Development, container, and --session-store are unavailable."
     );
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    eprintln!(
+        "  --windows-beta explicitly adds approval-gated MXC commands to a strict startup project. NTFS hard-link isolation is not guaranteed."
+    );
     #[cfg(feature = "container")]
     eprintln!(
         "  container mode requires --tools real and both immutable image references; --tools-root defaults to the current directory. Isolation is unvalidated."
@@ -92,6 +101,7 @@ enum CliAction {
     /// and tool wiring.
     Run {
         network_access: Option<bool>,
+        windows_beta: bool,
         port: Option<u16>,
         config: Option<String>,
         tools: Option<nxa_config::ServerToolsMode>,
@@ -120,6 +130,7 @@ enum ExecutionMode {
 
 fn parse_args(argv: &[String]) -> CliAction {
     let mut network_access = None;
+    let mut windows_beta = false;
     let mut port = None;
     let mut config: Option<String> = None;
     let mut tools = None;
@@ -140,6 +151,19 @@ fn parse_args(argv: &[String]) -> CliAction {
         match arg.as_str() {
             "--help" | "-h" => return CliAction::Usage,
             "--strict-tools" => strict_tools = true,
+            "--windows-beta" => {
+                if windows_beta
+                    || !cfg!(all(
+                        target_os = "windows",
+                        target_arch = "x86_64",
+                        target_env = "msvc",
+                        feature = "windows-beta"
+                    ))
+                {
+                    return CliAction::Usage;
+                }
+                windows_beta = true;
+            }
             "--network" => {
                 if network_access.is_some() {
                     return CliAction::Usage;
@@ -245,6 +269,7 @@ fn parse_args(argv: &[String]) -> CliAction {
     }
     CliAction::Run {
         network_access,
+        windows_beta,
         port,
         config,
         tools,
@@ -376,6 +401,7 @@ fn main() {
     }
     let (
         network_access,
+        windows_beta,
         port,
         explicit_config,
         tools,
@@ -394,6 +420,7 @@ fn main() {
     ) = match parse_args(&argv) {
         CliAction::Run {
             network_access,
+            windows_beta,
             port,
             config,
             tools,
@@ -411,6 +438,7 @@ fn main() {
             print_effective_config,
         } => (
             network_access,
+            windows_beta,
             port,
             config,
             tools,
@@ -470,6 +498,19 @@ fn main() {
         },
         settings.launch(),
     );
+    if windows_beta
+        && (!tools_real
+            || !strict_tools
+            || tools_root.is_none()
+            || execution != ExecutionMode::Local
+            || session_store.is_some()
+            || benchmark_pilot)
+    {
+        eprintln!(
+            "nxa-server: Windows Beta requires --tools real --strict-tools and an explicit startup project"
+        );
+        std::process::exit(2);
+    }
     let gateway_image = gateway_image.or_else(|| {
         (execution == ExecutionMode::Container)
             .then(|| config.gateway_image().map(str::to_owned))
@@ -742,6 +783,21 @@ fn main() {
             );
             std::process::exit(1);
         }
+        #[cfg(all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_env = "msvc",
+            feature = "windows-beta"
+        ))]
+        if windows_beta {
+            eprintln!(
+                "nxa-server: Windows Beta commands use path-based isolation; NTFS hard links are not isolated by object."
+            );
+            if let Err(error) = server.enable_windows_beta() {
+                eprintln!("nxa-server: Windows Beta command setup failed ({error})");
+                std::process::exit(1);
+            }
+        }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if wants_webview_profile {
             webview_profile = Some(
@@ -769,9 +825,16 @@ fn main() {
             );
         }
         #[cfg(not(unix))]
-        eprintln!(
-            "nxa-server loopback API on 127.0.0.1:{port} (Windows project read/list only, {providers}, authenticated; never expose)"
-        );
+        {
+            let tool_mode = if windows_beta {
+                "Windows Beta MXC commands (approval required)"
+            } else {
+                "Windows project read/list only"
+            };
+            eprintln!(
+                "nxa-server loopback API on 127.0.0.1:{port} ({tool_mode}, {providers}, authenticated; never expose)"
+            );
+        }
     } else {
         eprintln!(
             "nxa-server M0 TEST-ONLY demo: loopback API on 127.0.0.1:{port} (scripted fakes by default, {providers}, {}; never expose)",
@@ -924,6 +987,36 @@ mod cov_main_args {
         ] {
             assert!(matches!(parse_args(&argv(&flags)), CliAction::Usage));
         }
+    }
+
+    #[test]
+    fn windows_beta_flag_is_not_a_default_or_a_non_windows_mode() {
+        assert!(matches!(
+            parse_args(&argv(&[])),
+            CliAction::Run {
+                windows_beta: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            matches!(
+                parse_args(&argv(&["--windows-beta"])),
+                CliAction::Run {
+                    windows_beta: true,
+                    ..
+                }
+            ),
+            cfg!(all(
+                target_os = "windows",
+                target_arch = "x86_64",
+                target_env = "msvc",
+                feature = "windows-beta"
+            ))
+        );
+        assert!(matches!(
+            parse_args(&argv(&["--windows-beta", "--windows-beta"])),
+            CliAction::Usage
+        ));
     }
 
     #[test]

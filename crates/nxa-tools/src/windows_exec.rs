@@ -18,6 +18,11 @@ use nxa_windows::mxc::{
 };
 use serde_json::Value;
 
+#[cfg(feature = "windows-exec-beta")]
+mod beta;
+#[cfg(feature = "windows-exec-beta")]
+pub use beta::WindowsBetaExec;
+
 const SCHEMA: &str = r#"{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}},"required":["argv"],"additionalProperties":false}"#;
 
 /// Host-selected fixture locations and the checkout-bound private request
@@ -142,10 +147,7 @@ impl ToolPort for FixtureExec {
 
 impl FixtureExec {
     fn run(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
-        use ExecutionStatus::{Cancelled, Denied, Failed, Succeeded, TimedOut};
-        use InternalFailure::{
-            CancelledBeforeLaunch, CleanupUnconfirmed, DeadlineBeforeLaunch, Refused, Unconfirmed,
-        };
+        use ExecutionStatus::{Cancelled, Denied, TimedOut};
 
         let matches_call = match &self.expected_call {
             FixtureCall::Exact(expected) => call == expected,
@@ -201,46 +203,59 @@ impl FixtureExec {
             network: self.network,
             timeout_ms: NonZeroU32::new(60_000).unwrap(),
         };
-        match run_internal(
-            &self.paths.executor,
-            &self.paths.staging,
-            &self.protection,
-            &request,
-            deadline,
-            || context.is_cancelled(),
-        ) {
-            Ok(output) => match output.completion {
-                InternalCompletion::Exited { success } => ToolOutcome::from_bounded_content(
-                    if success { Succeeded } else { Failed },
-                    EffectState::Unknown,
-                    Evidence::HostObserved,
-                    String::from_utf8_lossy(&output.stdout).into_owned(),
-                    false,
-                )
-                .expect("bounded executor output"),
-                InternalCompletion::Cancelled => {
-                    uncertain(Cancelled, "command cancelled; effects may have occurred")
-                }
-                InternalCompletion::Deadline => uncertain(
-                    TimedOut,
-                    "command deadline exceeded; effects may have occurred",
-                ),
-            },
-            Err(CancelledBeforeLaunch) => not_started(Cancelled, "command cancelled before launch"),
-            Err(DeadlineBeforeLaunch) => {
-                not_started(TimedOut, "command deadline exceeded before launch")
+        launch_outcome(
+            run_internal(
+                &self.paths.executor,
+                &self.paths.staging,
+                &self.protection,
+                &request,
+                deadline,
+                || context.is_cancelled(),
+            ),
+            "MXC could not admit the fixture policy",
+        )
+    }
+}
+
+fn launch_outcome(
+    result: Result<nxa_windows::mxc::InternalOutput, InternalFailure>,
+    refusal: &'static str,
+) -> ToolOutcome {
+    use ExecutionStatus::{Cancelled, Denied, Failed, Succeeded, TimedOut};
+    use InternalFailure::{
+        CancelledBeforeLaunch, CleanupUnconfirmed, DeadlineBeforeLaunch, Refused, Unconfirmed,
+    };
+
+    match result {
+        Ok(output) => match output.completion {
+            InternalCompletion::Exited { success } => ToolOutcome::from_bounded_content(
+                if success { Succeeded } else { Failed },
+                EffectState::Unknown,
+                Evidence::HostObserved,
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                false,
+            )
+            .expect("bounded executor output"),
+            InternalCompletion::Cancelled => {
+                uncertain(Cancelled, "command cancelled; effects may have occurred")
             }
-            Err(Refused) => not_started(Denied, "MXC could not admit the fixture policy"),
-            Err(CleanupUnconfirmed {
-                launch_attempted: false,
-            }) => not_started(Failed, "private MXC request cleanup could not be confirmed"),
-            Err(CleanupUnconfirmed {
-                launch_attempted: true,
-            }) => uncertain(Failed, "private MXC request cleanup could not be confirmed"),
-            Err(Unconfirmed) => {
-                uncertain(Failed, "command outcome or cleanup could not be confirmed")
-            }
+            InternalCompletion::Deadline => uncertain(
+                TimedOut,
+                "command deadline exceeded; effects may have occurred",
+            ),
+        },
+        Err(CancelledBeforeLaunch) => not_started(Cancelled, "command cancelled before launch"),
+        Err(DeadlineBeforeLaunch) => {
+            not_started(TimedOut, "command deadline exceeded before launch")
         }
+        Err(Refused) => not_started(Denied, refusal),
+        Err(CleanupUnconfirmed {
+            launch_attempted: false,
+        }) => not_started(Failed, "private MXC request cleanup could not be confirmed"),
+        Err(CleanupUnconfirmed {
+            launch_attempted: true,
+        }) => uncertain(Failed, "private MXC request cleanup could not be confirmed"),
+        Err(Unconfirmed) => uncertain(Failed, "command outcome or cleanup could not be confirmed"),
     }
 }
 
