@@ -11,6 +11,7 @@ import platform
 from pathlib import Path
 import pty
 import signal
+import struct
 import subprocess
 import sys
 import tarfile
@@ -20,8 +21,11 @@ import zipfile
 from unittest.mock import patch
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def load(name, path=None):
+    spec = importlib.util.spec_from_file_location(name, path or SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -30,7 +34,7 @@ def load(name):
 package = load("package-release")
 installer = load("install-release")
 mxc = load("package-windows-mxc")
-SCRIPTS = Path(__file__).resolve().parent
+windows_package = load("package-windows", SCRIPTS.parent / "packaging/windows/package.py")
 PRIVATE = Path("libexec/nxa")
 
 
@@ -110,6 +114,87 @@ class WindowsMxcPackageTests(unittest.TestCase):
         ]:
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 self.build(self.source(entries))
+
+
+class WindowsPortablePackageTests(unittest.TestCase):
+    REVISION = "1" * 40
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        (self.root / "crates/nxa-server").mkdir(parents=True)
+        (self.root / "crates/nxa-server/Cargo.toml").write_text('[package]\nversion = "1.0.0-beta.1"\n')
+        (self.root / "packaging/windows").mkdir(parents=True)
+        (self.root / "packaging/windows/START-HERE.txt").write_text("fixture instructions")
+        (self.root / "LICENSE").write_text("fixture license")
+        (self.stage / "nxa.exe").write_bytes(self.image(subsystem=2))
+        (self.stage / "nxa-server.exe").write_bytes(self.image(subsystem=3))
+
+    @staticmethod
+    def image(*, machine=0x8664, subsystem=3):
+        # Synthetic PE headers only. Never executed or shipped.
+        image = bytearray(64 + 24 + 112 + 40)
+        image[:2] = b"MZ"
+        struct.pack_into("<I", image, 60, 64)
+        image[64:68] = b"PE\0\0"
+        struct.pack_into("<HH", image, 68, machine, 1)
+        struct.pack_into("<HH", image, 84, 112, 0x0002)
+        struct.pack_into("<H", image, 88, 0x020B)
+        struct.pack_into("<H", image, 88 + 68, subsystem)
+        return image
+
+    def package(self, out="dist", revision=REVISION):
+        return windows_package.create_archive(self.root, self.stage, self.root / out, revision)
+
+    def test_fixed_portable_layout_does_not_ship_mxc_or_other_staged_files(self):
+        (self.stage / "wxc-exec.exe").write_bytes(b"not part of the base package")
+        (self.stage / "not-for-release.dll").write_bytes(b"also excluded")
+        package_path = self.package()
+        self.assertEqual(package_path.name, "nxa-1.0.0-beta.1-x86_64-pc-windows-msvc.zip")
+        prefix = package_path.stem + "/"
+        expected = {"nxa.exe", "nxa-server.exe", "LICENSE", "START-HERE.txt"}
+        with zipfile.ZipFile(package_path) as archive:
+            self.assertEqual(set(archive.namelist()), {prefix + name for name in expected | {"manifest.json"}})
+            manifest = json.loads(archive.read(prefix + "manifest.json"))
+            self.assertEqual(manifest["build_revision"], self.REVISION)
+            self.assertEqual(set(manifest["files"]), expected)
+            for name, entry in manifest["files"].items():
+                data = archive.read(prefix + name)
+                self.assertEqual(entry, {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        digest = hashlib.sha256(package_path.read_bytes()).hexdigest()
+        self.assertEqual(package_path.with_suffix(".zip.sha256").read_text().split(),
+                         [digest, package_path.name])
+        self.assertEqual(package_path.read_bytes(), self.package("repeat").read_bytes())
+        with self.assertRaises(FileExistsError):
+            self.package()
+
+    def test_rejects_wrong_target_or_non_desktop_launcher_before_writing(self):
+        launcher = self.stage / "nxa.exe"
+        for image, reason in [
+            (b"not a PE file", "Windows x64 PE"),
+            (self.image(machine=0xAA64, subsystem=2), "Windows x64 PE"),
+            (self.image(), "subsystem"),
+        ]:
+            with self.subTest(reason=reason):
+                launcher.write_bytes(image)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.package()
+                self.assertFalse((self.root / "dist").exists())
+
+    def test_rejects_missing_or_duplicate_executables_and_invalid_revision(self):
+        server = self.stage / "nxa-server.exe"
+        server.unlink()
+        with self.assertRaisesRegex(ValueError, "missing staged executable"):
+            self.package()
+        server.write_bytes(self.image(subsystem=2))
+        with self.assertRaisesRegex(ValueError, "distinct launcher"):
+            self.package()
+        with self.assertRaisesRegex(ValueError, "Git revision"):
+            self.package(revision="unknown")
+        self.assertFalse((self.root / "dist").exists())
 
 
 class ReleaseTests(unittest.TestCase):
