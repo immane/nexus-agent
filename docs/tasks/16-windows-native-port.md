@@ -2160,6 +2160,17 @@ through `nxa-windows`, with the same session ID format and no fallback.
 The next `windows_native::` rerun also checks that two sessions receive
 distinct IDs in the existing format.
 
+**Native result at `0104713` (2026-12-04).** Both Windows Server cases passed
+in 0.54s with exit `0`. The Server started in authenticated read/list mode,
+and the positive case completed the embedded-Web, bearer, workspace, SSE,
+and NTFS read checks. The demo run reported `outcome=Completed`, `turns=2`,
+`calls=2`, and `terminal_delivery=Sent`; the scripted write dispatch remained
+absent. The session-ID fix used Windows system entropy, and the rerun checked
+distinct IDs. `unavailable_modes_fail_before_listening` also passed. No
+cleanup warning or fixture directory remained. This establishes the native
+read/list Server baseline only; browser-driven MXC approval, command
+execution, and network acceptance remain separate.
+
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,
