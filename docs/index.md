@@ -143,6 +143,13 @@ behavior.
 | [05 - TUI brief](tasks/05-tui-brief.md) | Grok Build / Pi interaction research for P5B | Draft research brief |
 | [06 - M0 lock](tasks/06-m0-lock.md) | Accepted M0 semantics for P2-P5 (P0 exit) | Accepted for M0; test-only |
 
+## Follow-on migration
+
+Finish the current [native Windows milestone](tasks/16-windows-native-port.md)
+before the [shared Engine Bootstrap and thin-client migration](tasks/17-shared-engine-bootstrap.md).
+The latter records the agreed direction, compatibility gates and packaging
+experiment; it does not describe a shipped interactive stdio backend.
+
 ## Reading Order
 
 1. Read the overview and accepted decisions for confirmed scope and defaults.
