@@ -12,6 +12,9 @@ mod path;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod ntfs;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub mod random;
+
 #[cfg(any(
     test,
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")

@@ -317,6 +317,7 @@ dependencies = [
  "nxa-session",
  "nxa-tools",
  "nxa-validation",
+ "nxa-windows",
  "serde_json",
  "tokio",
 ]

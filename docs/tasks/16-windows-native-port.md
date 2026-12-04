@@ -2151,6 +2151,15 @@ distinguishes profile overlap, checkout identity revalidation, private
 data overlap, and failure to check the Known Folder. Rerun only
 `windows_native::` to verify the fix; no read boundary has been relaxed.
 
+**Native follow-up at `423c62d`: 1 passed, 1 failed.** Windows Server
+started in authenticated read/list mode and the test reached
+`POST /sessions`, which returned HTTP `500` because session creation
+still read entropy from Unix `/dev/urandom`. Run/SSE and the NTFS read
+were not reached. The fix obtains 128 bits from Windows' system CSPRNG
+through `nxa-windows`, with the same session ID format and no fallback.
+The next `windows_native::` rerun also checks that two sessions receive
+distinct IDs in the existing format.
+
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,

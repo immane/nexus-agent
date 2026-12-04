@@ -40,7 +40,7 @@
 //! the two can never disagree about what was used.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -138,6 +138,18 @@ pub const MAX_USAGE_ASSOCIATIONS: usize = 128;
 const MAX_COMPLETION_WATCHERS: usize = MAX_USAGE_ASSOCIATIONS;
 /// Default execution profile for web-submitted tasks.
 const WEB_PROFILE: &str = "web-test";
+
+#[cfg(unix)]
+fn session_entropy() -> std::io::Result<[u8; 16]> {
+    use std::io::Read;
+
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use nxa_windows::random::random_128 as session_entropy;
 
 /// Tool wiring for demo sessions. Fakes are the default: nothing touches
 /// the real filesystem. `RealFiles` executes jailed `host_read`, `host_list`,
@@ -1235,9 +1247,7 @@ impl Server {
         // Session identities outlive a server process when storage is enabled.
         // Use OS entropy rather than a process-local counter or wall clock;
         // failure must not silently fall back to a reusable identity.
-        let mut bytes = [0_u8; 16];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut source| source.read_exact(&mut bytes))
+        let bytes = session_entropy()
             .map_err(|_| SessionError::new(500, "session identity could not be generated"))?;
         let token = format!("sess-web-{:032x}", u128::from_be_bytes(bytes));
         let session = SessionId::new(&token).expect("random session id is valid");

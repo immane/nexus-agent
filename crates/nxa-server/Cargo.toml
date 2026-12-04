@@ -53,3 +53,6 @@ serde_json = "1"
 # `time` (SSE heartbeats), `sync` (event channels), `macros` (`select!`).
 # No `net`/`io-util`: sockets stay plain blocking std I/O.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+nxa-windows = { path = "../nxa-windows" }

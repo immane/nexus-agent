@@ -55,6 +55,17 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     )?;
     assert_eq!(session["delegation"], false);
     let session = session["session"].as_str().unwrap();
+    assert_session_identity(session);
+    let second = json_request(
+        port,
+        "POST",
+        "/sessions",
+        201,
+        Some(&json!({"project":"default"})),
+    )?;
+    let second = second["session"].as_str().unwrap();
+    assert_session_identity(second);
+    assert_ne!(session, second);
     let task = json_request(
         port,
         "POST",
@@ -87,6 +98,15 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     assert!(!fixture.root.join("config.json").try_exists()?);
     assert!(!fixture.root.join("projects.json").try_exists()?);
     Ok(())
+}
+
+fn assert_session_identity(id: &str) {
+    let hex = id.strip_prefix("sess-web-").expect("session ID prefix");
+    assert_eq!(hex.len(), 32);
+    assert!(
+        hex.bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
 }
 
 #[test]
