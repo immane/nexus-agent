@@ -1,4 +1,4 @@
-//! Placement and offline reuse; the caller supplies the release transport.
+//! Placement and offline reuse.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -19,6 +19,13 @@ pub struct InstalledComponent {
 }
 
 impl InstalledComponent {
+    /// Obtain the pinned nxa GitHub Release asset only if the private
+    /// installation needs files. No override URL, upstream fallback, or
+    /// unverified installation is admitted.
+    pub fn open_release(project: &Path) -> io::Result<Self> {
+        Self::open_or_install(project, super::release::download_release)
+    }
+
     /// Reuse a complete verified installation without invoking `fetch`.
     /// Otherwise verify the complete incoming ZIP before creating missing
     /// files. Leave altered files untouched and report the installation error.

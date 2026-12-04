@@ -2542,8 +2542,9 @@ archive digest must be pinned by the distributing nxa build, not selected by
 `latest`, a remote manifest, the project, or a tool call. Reuse a verified
 local installation for offline startup. A missing or invalid component that
 cannot be obtained or installed blocks startup with a diagnostic and a retry
-path; it does not silently enter the read/list-only validation mode. This
-acquisition path is not implemented yet.
+path; it does not silently enter the read/list-only validation mode. The
+component acquisition API is implemented; Server Beta startup does not
+call it yet.
 
 Candidate asset: `nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip`, built without
 installing npm or executing the upstream image:
@@ -2596,8 +2597,18 @@ publishing missing files without replacement, with the EXE last. It
 refuses changed files or unexpected entries (including DLLs) rather than
 repairing them in place. No file from an incomplete installation is
 handed to the launcher. This is a private cache, not protection against
-arbitrary code already running as the same Windows user. The fixed GitHub
-transport and Server startup caller are not connected yet.
+arbitrary code already running as the same Windows user.
+
+`InstalledComponent::open_release` supplies the WinHTTP fetch callback
+for the exact
+[`mxc-component-v1.1.0` asset](https://github.com/immane/nxa/releases/download/mxc-component-v1.1.0/nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip).
+The release is not published yet. The host download uses Windows proxy
+settings and standard TLS certificate validation, without origin
+credentials or cookies. It allows at most one explicit HTTPS redirect to
+`release-assets.githubusercontent.com`, with I/O timeouts and an 8 MiB
+body limit. The ZIP still has to match the embedded digest before any
+component files are installed. No Microsoft endpoint, model input, or
+per-command network setting selects the download source.
 
 **Combined Windows acceptance.** Keep the candidate ZIP for the packaged
 Windows application test; do not schedule a separate component-only run.

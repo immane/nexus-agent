@@ -9,6 +9,7 @@ use super::PINNED_EXECUTOR_SHA256;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod install;
+mod release;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use install::InstalledComponent;
 
