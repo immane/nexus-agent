@@ -546,10 +546,11 @@ impl PromptInbox {
                 PromptReceiptState::Started { input, run, .. } => {
                     let mut item = input.json(&entry.id);
                     item["run"] = serde_json::json!(run.as_str());
-                    if let InboxInput::User(command, ..) = input
-                        && !command.images.is_empty()
-                    {
-                        item["image_prompt"] = serde_json::json!(command.input);
+                    match input {
+                        InboxInput::User(command, ..) if !command.images.is_empty() => {
+                            item["image_prompt"] = serde_json::json!(command.input);
+                        }
+                        _ => {}
                     }
                     Some(item)
                 }

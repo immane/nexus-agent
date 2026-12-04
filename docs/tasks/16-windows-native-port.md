@@ -2142,6 +2142,15 @@ loopback URL, enter the bearer, choose the startup workspace, and submit
 a demo task. Expect the Windows read/list-only label and the contents of
 `a` in the tool result; the scripted write must not create `b`.
 
+**Initial native Server result at `e7f283b`: 1 passed, 1 failed.**
+Unsupported startup modes were refused as expected. The positive case
+exited before readiness with a generic workspace permission denial;
+HTTP/SSE and NTFS tool dispatch were not reached. The follow-up provides
+an existing Local AppData directory for the synthetic profile and
+distinguishes profile overlap, checkout identity revalidation, private
+data overlap, and failure to check the Known Folder. Rerun only
+`windows_native::` to verify the fix; no read boundary has been relaxed.
+
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,

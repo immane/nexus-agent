@@ -65,10 +65,30 @@ fn build(
     };
     if workspace {
         if starts_with(&roots.home.location, &roots.project.location) {
-            return Err(denied());
+            return Err(error(
+                ErrorCategory::PermissionDenied,
+                "Windows project contains or is the user profile root",
+            ));
         }
-        nxa_windows::app_data::validate_project_disjoint(&roots.project.bind()?)
-            .map_err(|_| denied())?;
+        let project = roots.project.bind().map_err(|_| {
+            error(
+                ErrorCategory::PermissionDenied,
+                "Windows project root identity could not be reverified",
+            )
+        })?;
+        let overlaps =
+            nxa_windows::app_data::project_overlaps_private_data(&project).map_err(|_| {
+                error(
+                    ErrorCategory::PermissionDenied,
+                    "Windows Local AppData overlap could not be checked",
+                )
+            })?;
+        if overlaps {
+            return Err(error(
+                ErrorCategory::PermissionDenied,
+                "Windows project overlaps private application data",
+            ));
+        }
     }
     let roots = Arc::new(roots);
     [Operation::Read, Operation::List]

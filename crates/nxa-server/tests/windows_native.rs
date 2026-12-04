@@ -114,7 +114,10 @@ fn unavailable_modes_fail_before_listening() -> io::Result<()> {
             .arg(fixture.root.join("profile")),
     )?;
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("real tool root is unusable"));
+    assert!(
+        stderr.contains("Windows project contains or is the user profile root"),
+        "{stderr}"
+    );
     Ok(())
 }
 
@@ -146,7 +149,10 @@ impl Fixture {
         ));
         fs::create_dir(&root)?;
         let fixture = Self { root };
-        fs::create_dir(fixture.root.join("profile"))?;
+        // Known Folder lookup may expand %USERPROFILE% to this synthetic
+        // profile. Give it an existing Local AppData directory without
+        // creating any managed nxa state.
+        fs::create_dir_all(fixture.root.join(r"profile\AppData\Local"))?;
         let checkout = fixture.root.join("checkout");
         fs::create_dir(&checkout)?;
         fs::write(checkout.join("a"), b"synthetic-native-ntfs-read")?;
@@ -159,6 +165,7 @@ impl Fixture {
         command
             .current_dir(&self.root)
             .env("USERPROFILE", self.root.join("profile"))
+            .env("LOCALAPPDATA", self.root.join(r"profile\AppData\Local"))
             .env("NXA_NATIVE_SERVER_TEST_TOKEN", TOKEN)
             .env_remove("NXA_DESKTOP_LAUNCHER")
             .args([

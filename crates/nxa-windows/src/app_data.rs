@@ -56,7 +56,9 @@ impl AppData {
     pub(crate) fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
         let project = BoundRoot::open(project)?;
         let base = BoundRoot::open(local_app_data)?;
-        verify_disjoint(&base, &project)?;
+        if overlaps(&base, &project)? {
+            return Err(project_overlap());
+        }
         let root = PrivateDirectory::open_under(&base, OsStr::new(APP_ROOT))?;
         if project.has_ancestor(root.identity()?)? {
             return Err(project_overlap());
@@ -72,25 +74,24 @@ impl AppData {
     }
 }
 
-/// Verify that the bound checkout cannot contain or reside in private
-/// application data. Unlike opening the store, this never creates anything.
-pub fn validate_project_disjoint(project: &BoundRoot) -> io::Result<()> {
+/// Check whether the bound checkout can contain or reside in private
+/// application data. An error means the check could not be completed.
+/// Unlike opening the store, this never creates anything.
+pub fn project_overlaps_private_data(project: &BoundRoot) -> io::Result<bool> {
     let base = BoundRoot::open(&known_local_app_data()?)?;
-    verify_disjoint(&base, project)
+    overlaps(&base, project)
 }
 
-fn verify_disjoint(base: &BoundRoot, project: &BoundRoot) -> io::Result<()> {
+fn overlaps(base: &BoundRoot, project: &BoundRoot) -> io::Result<bool> {
     if base.has_ancestor(project.identity())? {
-        return Err(project_overlap());
+        return Ok(true);
     }
     // The held project ancestor chain prevents replacing an existing parent
     // between inspection and binding.
-    if let Some((id, _)) = base.inspect_entry(Path::new(APP_ROOT))?
-        && project.has_ancestor(id)?
-    {
-        return Err(project_overlap());
+    match base.inspect_entry(Path::new(APP_ROOT))? {
+        Some((id, _)) => project.has_ancestor(id),
+        None => Ok(false),
     }
-    Ok(())
 }
 
 fn project_overlap() -> io::Error {
