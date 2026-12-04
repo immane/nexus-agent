@@ -108,12 +108,8 @@ format, upgrades, uninstall, and signing are separate release work.
 ### Test provider without a real account
 
 The Windows WebView's **Connected** badge means the app reached its own
-Server, not an upstream provider. The current native Beta does not support
-saving providers or credentials in Settings. An explicit `NXA_CONFIG` with
-an environment-backed credential can connect to a local HTTP provider.
-The current HTTPS bridge still requires a compatible external OpenSSL
-helper; the Windows package does not include one. Native verified HTTPS
-and managed provider settings are separate work.
+Server, not an upstream provider. The fixture uses an explicitly supplied
+configuration and no real account.
 
 With MXC ready, on the Windows test machine run:
 
@@ -140,3 +136,93 @@ These checks cover provider selection, approval, cancellation, and one
 checkout write through the packaged application. They do not validate
 cloud HTTPS, upstream credentials, session persistence, or network
 policy for command descendants.
+
+### Try a real HTTPS model
+
+Windows uses Schannel and the Windows trust store (TLS 1.2 or later).
+There is no OpenSSL executable, certificate bypass, or credential-bearing
+redirect. Provider requests use direct TCP (not the Windows HTTP proxy)
+and are separate from the MXC tool-network setting.
+
+1. Start `nxa.exe` normally, without `NXA_CONFIG`, and select a disposable
+   checkout.
+2. Open **Settings → Providers**. Pick a provider preset or enter a custom
+   endpoint. Choose **Save API key locally**, enter your key, and save the provider.
+3. Under **Models**, add the vendor model ID and select that model instead
+   of **Demo script**. Send a plain message and verify a streamed reply.
+4. Choose **Quit nxa** from the tray, reopen the app, and verify the model
+   still replies without re-entering the key. The key field stays blank
+   when editing: leave it blank to keep the key or enter a new key to
+   rotate it.
+5. In a disposable project, request a read and an approval-gated
+   PowerShell command. Deny the first proposal and verify no write;
+   approve the intended command and verify only its expected project
+   output. Real providers may charge for these requests.
+
+The app saves credential references in the provider configuration and
+keys in a separate map within its private Windows settings snapshot.
+No key is returned by the settings API, exported in provider JSON, or
+put into command environments. The store is outside the checkout, uses
+an owner-only NTFS ACL, and is **not** encrypted or isolated from other
+programs running as the same Windows user. Saved keys require HTTPS or
+HTTP to a literal loopback address (such as `127.0.0.1` or `::1`).
+Removing the last reference removes the key from the live store; this
+does not securely erase NTFS history or backups. Saved sessions, Helpers
+and plugins remain unavailable in this Beta slice.
+
+### Supply a read-only provider file instead
+
+Use a JSON file **outside** the checkout and a credential environment
+variable if you do not want the app to persist the key. For example,
+replace the endpoint and model name with values your service supports:
+
+```json
+{
+  "revision": 2,
+  "providers": [{
+    "id": "cloud",
+    "display_name": "Cloud model",
+    "adapter": "direct",
+    "protocol": "chat_completions",
+    "endpoint": "https://api.openai.com/v1",
+    "credential": {"env": "NXA_PROVIDER_KEY"},
+    "default_model": "your-model-id"
+  }],
+  "models": [{"id": "cloud-model", "provider": "cloud", "name": "your-model-id"}]
+}
+```
+
+Set `NXA_CONFIG` to that file for a read-only override: the app will not
+edit it or fall back to managed settings if it cannot be read. To import
+it as the initial private configuration instead (without storing the
+key), initialize it once. This refuses if a managed configuration
+already exists:
+
+```powershell
+.\nxa-server.exe --initialize-windows-config C:\path\to\provider.json --tools-root C:\path\to\checkout
+```
+
+From the extracted application folder, inject the key for this launch:
+
+```powershell
+$env:NXA_CONFIG = 'C:\path\to\provider.json' # Omit this when using the initialized private copy.
+$key = Read-Host -AsSecureString 'Provider API key'
+try {
+    $env:NXA_PROVIDER_KEY = [Net.NetworkCredential]::new('', $key).Password
+    Start-Process -FilePath (Join-Path $PWD 'nxa.exe')
+} finally {
+    Remove-Item Env:NXA_PROVIDER_KEY -ErrorAction SilentlyContinue
+    $key.Dispose()
+}
+```
+
+For environment-backed credentials, launch from the same configured
+PowerShell environment each time; a later Explorer double-click does not
+inherit the key from that shell.
+
+If startup fails before opening the workspace, validate the config
+without a provider request or MXC launch:
+
+```powershell
+.\nxa-server.exe --windows-beta --tools real --strict-tools --tools-root C:\path\to\checkout --check-config
+```

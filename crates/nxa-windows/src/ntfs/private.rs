@@ -25,13 +25,13 @@ use windows_sys::Win32::Security::{
     SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, READ_CONTROL,
+    DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_READ_DATA,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, READ_CONTROL,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::create::Stage;
+use super::create::{Stage, disposition};
 use super::{
     BoundRoot, FileIdentity, check_opened_type, file_identity, file_stamp, open_at,
     open_at_with_security, split_child,
@@ -213,14 +213,79 @@ pub struct PrivateWriter<'a> {
 }
 
 impl PrivateWriter<'_> {
-    /// Stage an owner-only file, flush it and publish without replacing any
-    /// existing name. This does not promise crash durability of the rename.
-    pub fn create_new(&mut self, name: &OsStr, contents: &[u8]) -> io::Result<()> {
+    /// Hold the verified old private file without sharing so it can be
+    /// retired by handle after publishing a new, distinct name.
+    pub fn prepare_retirement(
+        &self,
+        name: &OsStr,
+        expected: &[u8],
+    ) -> io::Result<PrivateRetirement<'_>> {
         let name = data_component(name)?;
         let security = SecurityDescriptor::current_user()?;
         let directory = &self.store.directory;
         verify_descriptor(directory, &security)?;
-        let stage = Stage::create(directory, Some(&security))?;
+        let file = open_at(
+            directory,
+            &name,
+            FILE_READ_DATA | READ_CONTROL | DELETE,
+            0,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        verify_descriptor(&file, &security)?;
+        let stamp = file_stamp(&file)?.validate_replaceable()?;
+        if stamp.size != expected.len() as u64 {
+            return Err(not_private());
+        }
+        let mut buffer = [0; 8192];
+        for part in expected.chunks(buffer.len()) {
+            (&file).read_exact(&mut buffer[..part.len()])?;
+            if buffer[..part.len()] != *part {
+                return Err(not_private());
+            }
+        }
+        if file_stamp(&file)? != stamp {
+            return Err(not_private());
+        }
+        Ok(PrivateRetirement {
+            file,
+            directory,
+            security,
+            stamp,
+        })
+    }
+
+    /// Stage an owner-only file, flush it and publish without replacing any
+    /// existing name. This does not promise crash durability of the rename.
+    pub fn create_new(&mut self, name: &OsStr, contents: &[u8]) -> io::Result<()> {
+        self.publish_new(name, contents, None)
+    }
+
+    /// Use a reserved staging name so a caller can recognize and retire an
+    /// abandoned stage after a process exit. Neither name may already exist.
+    pub fn create_new_with_staging(
+        &self,
+        name: &OsStr,
+        contents: &[u8],
+        staging: &OsStr,
+    ) -> io::Result<()> {
+        self.publish_new(name, contents, Some(data_component(staging)?))
+    }
+
+    fn publish_new(
+        &self,
+        name: &OsStr,
+        contents: &[u8],
+        staging: Option<Vec<u16>>,
+    ) -> io::Result<()> {
+        let name = data_component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        let directory = &self.store.directory;
+        verify_descriptor(directory, &security)?;
+        let stage = match staging {
+            Some(staging) => Stage::create_named(directory, &staging, Some(&security)),
+            None => Stage::create(directory, Some(&security)),
+        }?;
         if let Err(error) = verify_descriptor(&stage.file, &security) {
             return Err(stage.discard(error));
         }
@@ -287,6 +352,26 @@ impl PrivateWriter<'_> {
             ));
         }
         Ok(())
+    }
+}
+
+/// Dropping this handle without committing leaves the original entry intact.
+pub struct PrivateRetirement<'a> {
+    file: File,
+    directory: &'a File,
+    security: SecurityDescriptor,
+    stamp: super::FileStamp,
+}
+
+impl PrivateRetirement<'_> {
+    /// Unlink only the opened object. Never delete whatever is now at a path.
+    pub fn retire(self) -> io::Result<()> {
+        verify_descriptor(&self.file, &self.security)?;
+        verify_descriptor(self.directory, &self.security)?;
+        if file_stamp(&self.file)? != self.stamp {
+            return Err(not_private());
+        }
+        disposition(&self.file)
     }
 }
 

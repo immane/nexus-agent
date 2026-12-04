@@ -1,11 +1,13 @@
 //! OpenAI-compatible chat completions adapter over blocking std sockets,
-//! with streaming SSE parsing and an `openssl s_client` TLS bridge.
+//! with streaming SSE parsing and platform-specific verified TLS.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{IsTerminal, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,14 @@ use nxa_core::{
     ProviderPort, RetryGuidance, TurnFinished, Usage, UsageFinality,
 };
 use serde_json::{Value, json};
+
+#[cfg(any(
+    all(test, target_os = "macos"),
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+mod native_tls_transport;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use native_tls_transport::spawn_tls;
 
 /// Maximum aggregated response content in bytes per turn, covering answer
 /// text, reasoning traces, and tool-call arguments together.
@@ -39,7 +49,9 @@ const MAX_HEAD_BYTES: usize = 16_384;
 const READ_QUANTUM: Duration = Duration::from_secs(1);
 /// The TLS stdout pump retains at most this many fixed-size chunks while the
 /// parser is behind (128 KiB total). A closed consumer releases a blocked send.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 const TLS_PUMP_CHUNKS: usize = 16;
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 const TLS_PUMP_CHUNK_BYTES: usize = 8_192;
 /// Bound distinct provider tool identities before creating accumulator state.
 const MAX_SSE_TOOL_IDENTITIES: usize = Limits::M0_TEST_TOOL_CALLS_PER_TURN as usize;
@@ -319,6 +331,17 @@ impl OpenAiProvider {
         }
         adapter.task_reasoning_effort = profile.task_reasoning_effort;
         Ok(adapter)
+    }
+
+    /// Whether this endpoint can receive a saved key without sending it over
+    /// cleartext on the network. Local HTTP requires a literal loopback IP.
+    #[must_use]
+    pub fn allows_saved_key(&self) -> bool {
+        self.use_tls
+            || self
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
     }
 
     /// Validates a resolved exploration model without credentials or network
@@ -1462,6 +1485,7 @@ fn parse_ollama_context_window(response: &[u8]) -> Option<u32> {
 /// pipe, and returns the stdout pump source. The bearer credential travels
 /// inside the pipe (argv carries only host and port, never the secret).
 /// Dropping the source terminates the helper.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 fn spawn_tls(
     host: &str,
     port: u16,
@@ -1584,6 +1608,10 @@ fn spawn_tls(
     })
 }
 
+#[cfg(any(
+    test,
+    not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+))]
 fn tls_terminal_diagnostic(mut reader: impl Read) -> bool {
     // Drain without retaining/logging diagnostics. Only a terminal-failure bit
     // crosses this boundary, with bounded rolling storage across reads.
@@ -1678,6 +1706,7 @@ impl ChunkSource for TcpSource<'_> {
 /// TLS-helper source: a pump thread forwards child-stdout bytes so the
 /// driver keeps its quantum discipline even though child pipes expose no
 /// read timeout. Dropping the source terminates the helper.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 struct TlsSource {
     receiver: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
     child: Child,
@@ -1687,12 +1716,14 @@ struct TlsSource {
     security_receiver: mpsc::Receiver<bool>,
 }
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 impl Drop for TlsSource {
     fn drop(&mut self) {
         kill_child(&mut self.child);
     }
 }
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 impl ChunkSource for TlsSource {
     fn next_chunk(
         &mut self,
@@ -2973,6 +3004,7 @@ fn take_line(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// Terminates a TLS helper without blocking the worker.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 fn kill_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -2980,6 +3012,7 @@ fn kill_child(child: &mut Child) {
 
 /// True for IP literals, which need `-verify_ip` instead of
 /// `-verify_hostname` on the `s_client` command line.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 fn is_ip_literal(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok()
 }
@@ -3955,6 +3988,31 @@ impl ProviderPort for OpenAiProvider {
             )];
         }
         self.stream_with_sink_impl(&body, request, context, sink)
+    }
+}
+
+#[cfg(test)]
+mod saved_key_tests {
+    use super::*;
+
+    #[test]
+    fn saved_keys_allow_verified_https_and_literal_loopback_only() {
+        for (endpoint, allowed) in [
+            ("https://example.invalid/v1", true),
+            ("http://127.0.0.1:11434/v1", true),
+            ("http://[::1]:11434/v1", true),
+            ("http://localhost:11434/v1", false),
+            ("http://192.0.2.4/v1", false),
+        ] {
+            let adapter = OpenAiProvider::new_for_protocol(
+                endpoint,
+                CredentialRef::stored("synthetic").unwrap(),
+                "fixture",
+                ProtocolKind::ChatCompletions,
+            )
+            .unwrap();
+            assert_eq!(adapter.allows_saved_key(), allowed, "{endpoint}");
+        }
     }
 }
 

@@ -847,9 +847,11 @@ pub struct Server {
     /// this one lock so a run's usage record and the redacted summary can
     /// never observe a half-applied change.
     config: Arc<Mutex<UserConfig>>,
-    /// File the configuration is persisted to. `None` keeps every change in
-    /// memory: a server without a configured path never writes a file.
+    /// Explicit provider document path. Managed Windows saves use their
+    /// bound private store instead.
     config_path: Option<PathBuf>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    windows_config: Option<nxa_config::WindowsConfigStore>,
     #[cfg(unix)]
     plugins: plugins::Catalog,
     /// Finite runtime limits applied to sessions created after startup.
@@ -992,6 +994,8 @@ impl Server {
             project_picker: Mutex::new(()),
             config: Arc::new(Mutex::new(UserConfig::default_config())),
             config_path: None,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            windows_config: None,
             #[cfg(unix)]
             plugins: plugins::Catalog::default(),
             limits: nxa_config::SettingsProfile::Server.default_limits(),
@@ -1223,6 +1227,16 @@ impl Server {
     pub fn set_config(&mut self, config: UserConfig, path: Option<PathBuf>) {
         *self.config.lock().expect("config lockable") = config;
         self.config_path = path;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            self.windows_config = None;
+        }
+    }
+
+    /// Bind the verified managed store corresponding to the startup config.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub fn set_windows_config_store(&mut self, store: nxa_config::WindowsConfigStore) {
+        self.windows_config = Some(store);
     }
 
     /// Installs the HTTP bearer credential before serving. The configured
@@ -1776,7 +1790,7 @@ impl Server {
         SessionError,
     > {
         let unknown_provider = || SessionError::new(400, "selected provider is unknown");
-        let profile = {
+        let (profile, entry, context_management, adapter) = {
             let config = self.config.lock().expect("config lockable");
             let profile = config.provider(id).ok_or_else(unknown_provider)?.clone();
             let entry = match model {
@@ -1802,32 +1816,55 @@ impl Server {
                 config.task_reasoning_effort_for(id, model).map_err(|_| {
                     SessionError::new(400, "selected model thinking configuration is invalid")
                 })?;
-            (profile, entry, context_management)
-        };
-        let (profile, entry, context_management) = profile;
-        if !profile.enabled {
-            return Err(SessionError::new(400, "selected provider is disabled"));
-        }
-        let vendor = entry
-            .as_ref()
-            .map_or(profile.default_model.as_str(), |entry| &entry.name);
-        let credential_value =
-            resolve_credential_at(&profile.credential, self.credentials_path().as_deref())
+            if !profile.enabled {
+                return Err(SessionError::new(400, "selected provider is disabled"));
+            }
+            let vendor = entry
+                .as_ref()
+                .map_or(profile.default_model.as_str(), |entry| &entry.name);
+            let credential_value = self
+                .resolve_provider_credential(&config, &profile.credential)
                 .map_err(|_| SessionError::new(503, "provider credential is unavailable"))?;
-        nxa_openai::OpenAiProvider::from_profile(&profile, vendor)
-            .and_then(|adapter| adapter.with_operational_settings(&self.provider_settings))
-            .map(|adapter| {
-                let adapter = adapter
-                    .with_resolved_credential(credential_value)
-                    .with_context_management(context_management);
-                let adapter = if adapter.supports_context_discovery() {
-                    adapter.discover_context_management()
-                } else {
-                    adapter
-                };
-                (adapter, entry.map(|entry| (profile, entry)))
-            })
-            .map_err(|_| SessionError::new(400, "selected provider is invalid"))
+            let adapter = nxa_openai::OpenAiProvider::from_profile(&profile, vendor)
+                .and_then(|adapter| adapter.with_operational_settings(&self.provider_settings))
+                .map_err(|_| SessionError::new(400, "selected provider is invalid"))?;
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if matches!(&profile.credential, CredentialRef::Stored { .. })
+                && !adapter.allows_saved_key()
+            {
+                return Err(SessionError::new(
+                    400,
+                    "saved API keys require HTTPS or a literal loopback address",
+                ));
+            }
+            (
+                profile,
+                entry,
+                context_management,
+                adapter.with_resolved_credential(credential_value),
+            )
+        };
+        let adapter = adapter.with_context_management(context_management);
+        let adapter = if adapter.supports_context_discovery() {
+            adapter.discover_context_management()
+        } else {
+            adapter
+        };
+        Ok((adapter, entry.map(|entry| (profile, entry))))
+    }
+
+    fn resolve_provider_credential(
+        &self,
+        _config: &UserConfig,
+        credential: &CredentialRef,
+    ) -> Result<String, ConfigError> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let (Some(store), CredentialRef::Stored { provider }) =
+            (&self.windows_config, credential)
+        {
+            return store.resolve_stored(_config, provider);
+        }
+        resolve_credential_at(credential, self.credentials_path().as_deref())
     }
 
     /// Looks up a session by token.
@@ -2076,18 +2113,38 @@ impl Server {
         if matches!(
             route,
             Route::ImportSessionProjects
-                | Route::UpdateThinking
-                | Route::AddFavourite
-                | Route::RemoveFavourite { .. }
-                | Route::UpsertProvider
-                | Route::RemoveProvider { .. }
-                | Route::UpsertModel
                 | Route::AddProject
                 | Route::RemoveProject { .. }
                 | Route::RemoveProjectAndSessions { .. }
                 | Route::RenameProject { .. }
         ) {
             return Some(unavailable_on_windows());
+        }
+        #[cfg(not(unix))]
+        if matches!(
+            route,
+            Route::UpdateThinking
+                | Route::AddFavourite
+                | Route::RemoveFavourite { .. }
+                | Route::UpsertProvider
+                | Route::RemoveProvider { .. }
+                | Route::UpsertModel
+        ) {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let writable = self.windows_config.is_some();
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let writable = false;
+            if !writable {
+                if self.config_path.is_some() {
+                    return Some(json_response(
+                        501,
+                        &json::error_body(
+                            "explicit provider files are read-only on Windows; launch without --config and NXA_CONFIG to edit managed settings",
+                        ),
+                    ));
+                }
+                return Some(unavailable_on_windows());
+            }
         }
         match route {
             Route::Health => Some(json_response(200, &body_json(crate::json::health_json()))),
@@ -2835,8 +2892,9 @@ impl Server {
             _ => return json_response(400, &json::error_body("task reasoning effort is invalid")),
         };
         let mut config = self.config.lock().expect("config lockable");
-        config.set_task_reasoning_effort(effort);
-        if self.persist(&config).is_err() {
+        let mut next = config.clone();
+        next.set_task_reasoning_effort(effort);
+        if self.apply_config_edit(&mut config, next).is_err() {
             return json_response(500, &json::error_body("configuration could not be saved"));
         }
         json_response(200, &body_json(summary(&config)))
@@ -3200,8 +3258,8 @@ impl Server {
         json_response(200, &body_json(inventory))
     }
 
-    /// Adds or replaces one provider profile. Credential values are never
-    /// accepted: the body may name an environment variable or stored entry.
+    /// Adds or replaces one provider profile and optionally stores its key.
+    /// Responses contain the credential reference, not the key.
     fn upsert_provider(&self, body: &Value) -> Response {
         if self.auth_token.is_none() {
             return json_response(
@@ -3340,10 +3398,32 @@ impl Server {
         profile.context_window_tokens = context_window;
         profile.task_reasoning_effort = task_reasoning_effort;
         profile.enabled = enabled;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.windows_config.is_some()
+            && matches!(&profile.credential, CredentialRef::Stored { .. })
+            && !nxa_openai::OpenAiProvider::from_profile(&profile, &profile.default_model)
+                .is_ok_and(|adapter| adapter.allows_saved_key())
+        {
+            return json_response(
+                400,
+                &json::error_body("saved API keys require HTTPS or a literal loopback address"),
+            );
+        }
         let provider_id = profile.id.clone();
         let mut next = config.clone();
         if let Err(error) = next.upsert_provider(profile) {
             return json_response(400, &json::error_body(error.message()));
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(store) = &self.windows_config {
+            let key = api_token
+                .as_deref()
+                .map(|token| (provider_id.as_str(), token));
+            if let Err(error) = store.update(&config, &next, key) {
+                return json_response(500, &json::error_body(error.message()));
+            }
+            *config = next;
+            return json_response(200, &body_json(summary(&config)));
         }
         if let Some(token) = api_token {
             let Some(path) = self.credentials_path() else {
@@ -3353,8 +3433,7 @@ impl Server {
                 return json_response(500, &json::error_body("API token could not be saved"));
             }
         }
-        *config = next;
-        if self.persist(&config).is_err() {
+        if self.apply_config_edit(&mut config, next).is_err() {
             return json_response(500, &json::error_body("configuration could not be saved"));
         }
         json_response(200, &body_json(summary(&config)))
@@ -3382,9 +3461,12 @@ impl Server {
             };
             return json_response(status, &json::error_body(error.message()));
         }
-        *config = next;
-        if self.persist(&config).is_err() {
+        if self.apply_config_edit(&mut config, next).is_err() {
             return json_response(500, &json::error_body("configuration could not be saved"));
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.windows_config.is_some() {
+            return json_response(200, &body_json(summary(&config)));
         }
         if matches!(&existing.credential, CredentialRef::Stored { provider } if provider == id)
             && let Some(path) = self.credentials_path()
@@ -3459,10 +3541,11 @@ impl Server {
         entry.max_output_tokens = max_output;
         entry.task_reasoning_effort = task_reasoning_effort;
         entry.context_management = existing.and_then(|entry| entry.context_management);
-        if let Err(error) = config.upsert_model(entry) {
+        let mut next = config.clone();
+        if let Err(error) = next.upsert_model(entry) {
             return json_response(400, &json::error_body(error.message()));
         }
-        if self.persist(&config).is_err() {
+        if self.apply_config_edit(&mut config, next).is_err() {
             return json_response(500, &json::error_body("configuration could not be saved"));
         }
         json_response(200, &body_json(summary(&config)))
@@ -3470,9 +3553,7 @@ impl Server {
 
     /// Adds a favourite model and persists it. An unknown model is invalid
     /// input (`400`) and a full list is a conflict (`409`), matching the
-    /// distinctions the configuration model already draws. A save failure
-    /// still leaves the in-memory change applied and reports `500`: the
-    /// edit succeeded, only its durability did not.
+    /// distinctions the configuration model already draws.
     fn add_favourite(&self, body: &Value) -> Response {
         let id = match body_str(body, "id") {
             Some(id) => id.to_owned(),
@@ -3484,8 +3565,9 @@ impl Server {
         if config.model(&id).is_none() {
             return json_response(400, &json::error_body("favourite model is unknown"));
         }
-        match config.add_favourite(&id) {
-            Ok(()) => match self.persist(&config) {
+        let mut next = config.clone();
+        match next.add_favourite(&id) {
+            Ok(()) => match self.apply_config_edit(&mut config, next) {
                 Ok(()) => json_response(200, &Self::favourites_body(&config)),
                 Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
             },
@@ -3498,8 +3580,9 @@ impl Server {
     /// exist, which is why this is not the same refusal as `add_favourite`.
     fn remove_favourite(&self, model: &str) -> Response {
         let mut config = self.config.lock().expect("config lockable");
-        match config.remove_favourite(model) {
-            Ok(()) => match self.persist(&config) {
+        let mut next = config.clone();
+        match next.remove_favourite(model) {
+            Ok(()) => match self.apply_config_edit(&mut config, next) {
                 Ok(()) => json_response(200, &Self::favourites_body(&config)),
                 Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
             },
@@ -3512,6 +3595,23 @@ impl Server {
     /// and reached the file; a `500` means it is live in memory only.
     fn favourites_body(config: &UserConfig) -> Vec<u8> {
         body_json(serde_json::json!({ "favourites": config.favourites() }))
+    }
+
+    fn apply_config_edit(
+        &self,
+        config: &mut UserConfig,
+        next: UserConfig,
+    ) -> Result<(), ConfigError> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(store) = &self.windows_config {
+            store.update(config, &next, None)?;
+            *config = next;
+            return Ok(());
+        }
+        // Keep the existing path-based frontend behavior: report a failure
+        // if the write fails, but keep the change for this process.
+        *config = next;
+        self.persist(config)
     }
 
     /// Writes the configuration to its configured path. With no path there
@@ -4631,11 +4731,12 @@ impl Server {
             return;
         };
         let mut config = self.config.lock().expect("config lockable");
-        if let Err(error) = config.record_use(&model) {
+        let mut next = config.clone();
+        if let Err(error) = next.record_use(&model) {
             eprintln!("nxa-server: model usage was not recorded ({error})");
             return;
         }
-        if let Err(error) = self.persist(&config) {
+        if let Err(error) = self.apply_config_edit(&mut config, next) {
             eprintln!("nxa-server: configuration could not be saved ({error})");
         }
     }

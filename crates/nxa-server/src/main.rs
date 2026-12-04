@@ -82,6 +82,15 @@ fn usage() -> ! {
     eprintln!(
         "  --windows-beta explicitly adds approval-gated MXC commands to a strict startup project. NTFS hard-link isolation is not guaranteed."
     );
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    eprintln!(
+        "  --initialize-windows-config FILE --tools-root PATH saves the first private provider/model document without replacing existing configuration."
+    );
     #[cfg(feature = "container")]
     eprintln!(
         "  container mode requires --tools real and both immutable image references; --tools-root defaults to the current directory. Isolation is unvalidated."
@@ -381,8 +390,92 @@ fn load_user_config(explicit: Option<&str>) -> (UserConfig, Option<PathBuf>) {
     }
 }
 
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn windows_config_store(project: &str) -> nxa_config::WindowsConfigStore {
+    let root = std::path::absolute(project).unwrap_or_else(|_| {
+        eprintln!("nxa-server: Windows provider configuration needs a valid startup project");
+        std::process::exit(2);
+    });
+    if nxa_tools::windows_workspace_read_tools(&root, &nxa_config::ToolsSettings::default())
+        .is_err()
+    {
+        eprintln!("nxa-server: startup project cannot be bound for Windows provider configuration");
+        std::process::exit(2);
+    }
+    nxa_config::WindowsConfigStore::open_for_project(&root).unwrap_or_else(|error| {
+        eprintln!("nxa-server: {error}");
+        std::process::exit(1);
+    })
+}
+
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn load_windows_provider_document(source: &std::path::Path) -> UserConfig {
+    match load(source) {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            eprintln!("nxa-server: explicit Windows provider document was not found");
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!("nxa-server: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn initialize_windows_config(source: &str, project: &str) {
+    let config = load_windows_provider_document(std::path::Path::new(source));
+    if config.providers().iter().any(|provider| {
+        matches!(
+            &provider.credential,
+            nxa_config::CredentialRef::Stored { .. }
+        )
+    }) {
+        eprintln!(
+            "nxa-server: Windows provider configuration requires environment credential references"
+        );
+        std::process::exit(2);
+    }
+    windows_config_store(project)
+        .initialize(&config)
+        .unwrap_or_else(|error| {
+            eprintln!("nxa-server: {error}");
+            std::process::exit(1);
+        });
+    println!("Initialized private Windows provider configuration.");
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if let [_, flag, source, root_flag, project] = argv.as_slice()
+        && flag == "--initialize-windows-config"
+        && root_flag == "--tools-root"
+    {
+        initialize_windows_config(source, project);
+        return;
+    }
     if let [_, flag, path] = argv.as_slice()
         && flag == "--check-project-root"
     {
@@ -457,7 +550,20 @@ fn main() {
         ),
         CliAction::Usage => usage(),
     };
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    )))]
     let (config, path) = load_user_config(explicit_config.as_deref());
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    let file_config = (!windows_beta).then(|| load_user_config(explicit_config.as_deref()));
     let settings_profile = if benchmark_pilot {
         nxa_config::SettingsProfile::Benchmark
     } else {
@@ -470,13 +576,31 @@ fn main() {
                 std::process::exit(2);
             });
     settings.override_tool_network(network_access);
-    if check_config {
-        println!("Configuration is valid.");
-        std::process::exit(0);
-    }
-    if print_effective_config {
-        println!("{}", nxa_config::settings_json(&settings));
-        std::process::exit(0);
+    let print_config_check = || {
+        if check_config {
+            println!("Configuration is valid.");
+            std::process::exit(0);
+        }
+        if print_effective_config {
+            println!("{}", nxa_config::settings_json(&settings));
+            std::process::exit(0);
+        }
+    };
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    )))]
+    print_config_check();
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if file_config.is_some() {
+        print_config_check();
     }
     let ServerLaunchOptions {
         port,
@@ -511,6 +635,35 @@ fn main() {
         );
         std::process::exit(2);
     }
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    let (config, path, managed_config) = match file_config {
+        Some((config, path)) => (config, path, None),
+        None => {
+            if let Some(path) = resolve_path(explicit_config.as_deref()) {
+                let config = load_windows_provider_document(&path);
+                print_config_check();
+                (config, Some(path), None)
+            } else {
+                let store =
+                    windows_config_store(tools_root.as_deref().expect("validated startup project"));
+                let config = store.load().unwrap_or_else(|error| {
+                    eprintln!("nxa-server: {error}");
+                    std::process::exit(1);
+                });
+                print_config_check();
+                (
+                    config.unwrap_or_else(UserConfig::default_config),
+                    None,
+                    Some(store),
+                )
+            }
+        }
+    };
     let gateway_image = gateway_image.or_else(|| {
         (execution == ExecutionMode::Container)
             .then(|| config.gateway_image().map(str::to_owned))
@@ -713,6 +866,15 @@ fn main() {
     // moves the document into the server.
     let configured = config.providers().len();
     server.set_config(config, path);
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if let Some(store) = managed_config {
+        server.set_windows_config_store(store);
+    }
     let providers = if configured == 0 {
         "no configured providers (all sessions serve the demo script)".to_owned()
     } else {

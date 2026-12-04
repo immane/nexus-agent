@@ -12,8 +12,14 @@ nxa-core = { path = "../nxa-core" }
 # time through the documented helper, never from stored text.
 nxa-config = { path = "../nxa-config" }
 # JSON for Chat Completions bodies and responses. No HTTP framework is
-# used; HTTPS uses the verified system openssl bridge.
+# used; HTTPS uses the platform-specific verified TLS transport.
 serde_json = "1"
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+native-tls = "0.2.18"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+native-tls = "0.2.18"
 
 [dev-dependencies]
 nxa-runtime = { path = "../nxa-runtime" }

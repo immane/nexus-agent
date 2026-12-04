@@ -33,6 +33,30 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     assert!(html.contains("app.js"));
     assert_eq!(request(port, "GET", "/assets/app.js", false, None)?.0, 200);
     assert_eq!(request(port, "GET", "/projects", false, None)?.0, 401);
+    // The standalone read-only server never accepts an API key for storage.
+    let provider_edit = json!({"id": "synthetic", "api_token": "synthetic-unused-key"});
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/config/providers",
+            false,
+            Some(&provider_edit)
+        )?
+        .0,
+        401
+    );
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/config/providers",
+            true,
+            Some(&provider_edit)
+        )?
+        .0,
+        501
+    );
     let projects = json_request(port, "GET", "/projects", 200, None)?;
     assert_eq!(projects["mode"], "windows-read-only");
     assert_eq!(projects["default"]["id"], "default");
@@ -154,6 +178,28 @@ fn beta_refuses_fake_tools_and_a_missing_startup_project_without_fetching() -> i
         assert_eq!(code, Some(2));
         assert!(stderr.contains("Windows Beta requires --tools real --strict-tools"));
     }
+    Ok(())
+}
+
+#[cfg(feature = "windows-beta")]
+#[test]
+fn missing_explicit_beta_provider_document_does_not_fall_back_to_demo() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let (code, stderr) = refused(
+        fixture
+            .command()
+            .args([
+                "--windows-beta",
+                "--tools",
+                "real",
+                "--strict-tools",
+                "--tools-root",
+            ])
+            .arg(fixture.root.join("checkout")),
+    )?;
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("explicit Windows provider document was not found"));
+    assert!(!fixture.root.join("config.json").try_exists()?);
     Ok(())
 }
 

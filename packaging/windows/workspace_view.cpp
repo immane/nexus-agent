@@ -105,6 +105,13 @@ HRESULT RestrictWorkspace(ICoreWebView2* view, const std::wstring& origin, HWND 
         FAILED(hr = settings->put_AreDefaultContextMenusEnabled(FALSE))) {
         return hr;
     }
+    ComPtr<ICoreWebView2Settings4> form_storage;
+    hr = settings.As(&form_storage);
+    if (FAILED(hr) ||
+        FAILED(hr = form_storage->put_IsPasswordAutosaveEnabled(FALSE)) ||
+        FAILED(hr = form_storage->put_IsGeneralAutofillEnabled(FALSE))) {
+        return hr;
+    }
     ComPtr<ICoreWebView2Settings9> chrome;
     hr = settings.As(&chrome);
     if (FAILED(hr) || FAILED(hr = chrome->put_IsNonClientRegionSupportEnabled(TRUE))) {

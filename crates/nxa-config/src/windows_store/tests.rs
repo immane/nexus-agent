@@ -132,10 +132,110 @@ fn busy_writer_prevents_initialization_until_released() -> Result<(), Box<dyn st
         error.message(),
         "private Windows configuration writer is busy"
     );
-    assert!(store.load()?.is_none());
+    assert!(store.load().is_err());
+    assert!(store.load_initial()?.is_none());
     drop(writer);
     store.initialize(&config)?;
     assert_eq!(store.load()?, Some(config));
+    Ok(())
+}
+
+#[test]
+fn managed_key_reopens_survives_other_edits_rotates_and_is_removed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let first = "synthetic-first-key";
+    let second = "synthetic-second-key";
+    let fixture = Fixture::new()?;
+    let store = fixture.store("config")?;
+    let initial = UserConfig::default_config();
+    let mut registered = config();
+    let mut profile = registered.provider("synthetic").unwrap().clone();
+    profile.credential = CredentialRef::stored("synthetic")?;
+    registered.upsert_provider(profile)?;
+    store.update(&initial, &registered, Some(("synthetic", first)))?;
+    drop(store);
+    let store = fixture.store("config")?;
+    assert_eq!(store.load()?.as_ref(), Some(&registered));
+    assert_eq!(store.resolve_stored(&registered, "synthetic")?, first);
+    assert!(!crate::summary(&registered).to_string().contains(first));
+    assert!(!registered.to_json().contains(first));
+
+    let mut next = registered.clone();
+    next.add_favourite("fixture-model")?;
+    store.update(&registered, &next, None)?;
+    assert!(store.resolve_stored(&registered, "synthetic").is_err());
+    assert_eq!(store.resolve_stored(&next, "synthetic")?, first);
+    store.update(&next, &next, Some(("synthetic", second)))?;
+    assert_eq!(store.resolve_stored(&next, "synthetic")?, second);
+    let folder = fixture.0.join("config");
+    assert!(!folder.join(SLOTS[1]).exists());
+    assert!(!fs::read_to_string(folder.join(SLOTS[0]))?.contains(first));
+    store.update(&next, &initial, None)?;
+    assert!(store.resolve_stored(&initial, "synthetic").is_err());
+    assert!(!folder.join(SLOTS[0]).exists());
+    assert!(!fs::read_to_string(folder.join(SLOTS[1]))?.contains(second));
+    Ok(())
+}
+
+#[test]
+fn interrupted_save_recovers_published_slot_but_discards_unpublished_stage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let store = fixture.store("config")?;
+    let initial = config();
+    store.initialize(&initial)?;
+    let mut next = initial.clone();
+    next.add_favourite("fixture-model")?;
+    store.update(&initial, &next, None)?;
+    let newer = snapshot_bytes(2, &initial, &Map::new())?;
+    let folder = fixture.0.join("config");
+    store
+        .directory
+        .try_writer()?
+        .create_new(OsStr::new(STAGING), &newer[..8])?;
+    assert_eq!(store.load()?.as_ref(), Some(&next));
+    assert!(!folder.join(STAGING).exists());
+    store
+        .directory
+        .try_writer()?
+        .create_new(OsStr::new(SLOTS[1]), &newer)?;
+    assert_eq!(store.load()?.as_ref(), Some(&initial));
+    assert!(!folder.join(SLOTS[0]).exists());
+    assert_eq!(
+        fs::read_to_string(folder.join(CONFIG_FILE_NAME))?,
+        initial.to_json()
+    );
+    assert!(store.update(&next, &next, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn aliased_or_locked_snapshot_never_gets_replaced_or_downgraded()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let store = fixture.store("config")?;
+    let base = config();
+    store.initialize(&base)?;
+    let mut initial = base.clone();
+    initial.add_favourite("fixture-model")?;
+    store.update(&base, &initial, None)?;
+    let folder = fixture.0.join("config");
+    let current = folder.join(SLOTS[0]);
+    let original = fs::read(&current)?;
+    let mut next = initial.clone();
+    next.remove_favourite("fixture-model")?;
+
+    // A write that cannot retire the old object must fail before publication.
+    let reader = fs::File::open(&current)?;
+    assert!(store.update(&initial, &next, None).is_err());
+    assert!(!folder.join(SLOTS[1]).exists());
+    drop(reader);
+    let alias = folder.join("TEST.NXA");
+    fs::hard_link(&current, &alias)?;
+    assert!(store.load().is_err(), "must not downgrade to initial JSON");
+    assert!(store.update(&initial, &next, None).is_err());
+    assert_eq!(fs::read(alias)?, original);
+    assert!(!folder.join(SLOTS[1]).exists());
     Ok(())
 }
 

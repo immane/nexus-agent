@@ -19,7 +19,7 @@ pub use directory::{
 pub(crate) use names::HeldEntry;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use private::EphemeralFile;
-pub use private::{PrivateDirectory, PrivateWriter};
+pub use private::{PrivateDirectory, PrivateRetirement, PrivateWriter};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};

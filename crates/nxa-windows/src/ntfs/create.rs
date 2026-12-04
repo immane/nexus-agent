@@ -82,23 +82,8 @@ impl Stage {
                 .wrapping_add(NEXT_STAGE.fetch_add(1, Ordering::Relaxed)))
                 & 0x0fff_ffff;
             let name: Vec<_> = format!("N{id:07X}.NXA").encode_utf16().collect();
-            // FILE_CREATE is exclusive by name. Keep data and delete
-            // sharing disabled until publish or cleanup completes.
-            match open_at_with_security(
-                parent,
-                &name,
-                GENERIC_WRITE | DELETE, // Generic write includes READ_CONTROL.
-                0,
-                FILE_CREATE,
-                FILE_NON_DIRECTORY_FILE,
-                security,
-            ) {
-                Ok(file) => {
-                    return Ok(Self {
-                        file,
-                        cleanup_pending: true,
-                    });
-                }
+            match Self::create_named(parent, &name, security) {
+                Ok(stage) => return Ok(stage),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
@@ -107,6 +92,27 @@ impl Stage {
             io::ErrorKind::AlreadyExists,
             "NTFS staging name space exhausted",
         ))
+    }
+
+    pub(super) fn create_named(
+        parent: &File,
+        name: &[u16],
+        security: Option<&SecurityDescriptor>,
+    ) -> io::Result<Self> {
+        // Keep data and delete sharing disabled until publish or cleanup.
+        let file = open_at_with_security(
+            parent,
+            name,
+            GENERIC_WRITE | DELETE,
+            0,
+            FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE,
+            security,
+        )?;
+        Ok(Self {
+            file,
+            cleanup_pending: true,
+        })
     }
 
     pub(super) fn discard(mut self, error: io::Error) -> io::Error {
@@ -131,7 +137,7 @@ impl Drop for Stage {
     }
 }
 
-fn disposition(file: &File) -> io::Result<()> {
+pub(super) fn disposition(file: &File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
     // SAFETY: FileDispositionInformation consumes FILE_DISPOSITION_INFORMATION.
     unsafe { set_information(file, FileDispositionInformation, &info) }

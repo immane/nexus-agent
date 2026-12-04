@@ -2649,8 +2649,20 @@ with the `Demo script` selected. That shows desktop startup, not live
 provider or command acceptance. The
 [loopback provider fixture](../../packaging/windows/README.md#test-provider-without-a-real-account)
 exercises real provider selection and the Web approval path without
-credentials or an external account. Native HTTPS and provider Settings
-writes are still not prerequisites that this fixture can verify.
+credentials or an external account. The separate
+[real HTTPS provider procedure](../../packaging/windows/README.md#try-a-real-https-model)
+uses Schannel, an explicit provider/model JSON or a first private config,
+and either an environment reference or a key saved through the existing
+Web Providers form. Only the managed Windows store supports edits.
+It publishes the provider document and separate credential map together
+under a fresh name and retires the previous owner-only NTFS file by
+handle. It never replaces an existing name; a process interrupted
+between publication and retirement is reconciled under the writer
+lock. This Windows-only snapshot envelope preserves the existing
+provider JSON and key-map schemas; it is not a new export format.
+Verify model streaming after relaunch and an approved checkout workflow
+together from the packaged app. Do not count the fixture reply as
+verified cloud HTTPS. Session history remains unavailable.
 
 **Package-layout diagnostic if the combined run fails to launch MXC.**
 Transfer the candidate ZIP and its
