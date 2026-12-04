@@ -5,16 +5,11 @@ use std::ptr::null;
 use windows_sys::Win32::Foundation::STATUS_SUCCESS;
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
+use crate::mxc::PINNED_EXECUTOR_SHA256;
 use crate::ntfs::{BoundRoot, OpenedFile};
 
 const EXECUTOR_NAME: &str = "wxc-exec.exe";
 const MAX_EXECUTOR_BYTES: u64 = 32 * 1024 * 1024;
-// Microsoft @microsoft/mxc-sdk 1.1.0, package/bin/x64/wxc-exec.exe.
-const PINNED_SHA256: [u8; 32] = [
-    0x6d, 0x46, 0x6c, 0x6b, 0x01, 0x09, 0xba, 0xb4, 0xbc, 0xac, 0xe6, 0x73, 0x8e, 0x11, 0xf8, 0x86,
-    0xd8, 0x01, 0xea, 0x97, 0x73, 0x46, 0xdb, 0x49, 0x70, 0x74, 0x88, 0xfc, 0xbd, 0x3a, 0xfc, 0x8a,
-];
-
 /// The verified image and its ancestors stay held through probe and launch.
 /// The host still owns installation trust; the digest covers only the image.
 pub(super) struct VerifiedExecutor {
@@ -39,7 +34,9 @@ impl VerifiedExecutor {
         }
         let mut bytes = Vec::with_capacity(size as usize);
         (&mut image).take(size + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size || sha256(&bytes)? != PINNED_SHA256 || image.stamp()? != stamp
+        if bytes.len() as u64 != size
+            || sha256(&bytes)? != PINNED_EXECUTOR_SHA256
+            || image.stamp()? != stamp
         {
             return Err(refused());
         }

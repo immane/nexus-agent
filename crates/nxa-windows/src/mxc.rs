@@ -1,8 +1,10 @@
-//! Request and admission for the Windows Beta MXC boundary. No workload launch.
+//! Request, admission, and component verification for the Windows Beta MXC boundary.
 
 use std::io;
 
 mod admission;
+#[cfg(feature = "mxc-component")]
+pub mod component;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod launcher;
 mod request;
@@ -20,6 +22,21 @@ pub use launcher::{
     run_internal,
 };
 pub use request::{NetworkPolicy, ProcessRequest};
+
+// Microsoft @microsoft/mxc-sdk 1.1.0, package/bin/x64/wxc-exec.exe.
+#[cfg(any(
+    feature = "mxc-component",
+    all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "mxc-internal"
+    )
+))]
+const PINNED_EXECUTOR_SHA256: [u8; 32] = [
+    0x6d, 0x46, 0x6c, 0x6b, 0x01, 0x09, 0xba, 0xb4, 0xbc, 0xac, 0xe6, 0x73, 0x8e, 0x11, 0xf8, 0x86,
+    0xd8, 0x01, 0xea, 0x97, 0x73, 0x46, 0xdb, 0x49, 0x70, 0x74, 0x88, 0xfc, 0xbd, 0x3a, 0xfc, 0x8a,
+];
 
 // The Windows command-line limit of 32,767 UTF-16 units includes the NUL.
 const MAX_LINE_UNITS: usize = 32_766;

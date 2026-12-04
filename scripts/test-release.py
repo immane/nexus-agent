@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline packaging and installation regression tests (no Cargo build)."""
 
+import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import platform
@@ -10,9 +12,11 @@ from pathlib import Path
 import pty
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 
@@ -25,8 +29,87 @@ def load(name):
 
 package = load("package-release")
 installer = load("install-release")
+mxc = load("package-windows-mxc")
 SCRIPTS = Path(__file__).resolve().parent
 PRIVATE = Path("libexec/nxa")
+
+
+class WindowsMxcPackageTests(unittest.TestCase):
+    EXECUTOR = "package/bin/x64/wxc-exec.exe"
+    LICENSE = "package/LICENSE.md"
+    IMAGE = b"synthetic executor"
+
+    def source(self, entries=None):
+        if entries is None:
+            entries = [
+                (self.EXECUTOR, self.IMAGE),
+                (self.LICENSE, b"synthetic license"),
+                ("package/bin/x64/mxc_ffi.dll", b"not part of this component"),
+                ("package/bin/arm64/wxc-exec.exe", b"wrong target"),
+            ]
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w:gz") as archive:
+            for name, data in entries:
+                item = tarfile.TarInfo(name)
+                if data is None:
+                    item.type, item.linkname = tarfile.SYMTYPE, "elsewhere"
+                    archive.addfile(item)
+                else:
+                    item.size = len(data)
+                    archive.addfile(item, io.BytesIO(data))
+        return output.getvalue()
+
+    def build(self, raw, pinned_source=None):
+        pinned = raw if pinned_source is None else pinned_source
+        integrity = "sha512-" + base64.b64encode(hashlib.sha512(pinned).digest()).decode("ascii")
+        with patch.multiple(
+            mxc,
+            UPSTREAM_INTEGRITY=integrity,
+            EXECUTOR_SHA256=hashlib.sha256(self.IMAGE).hexdigest(),
+        ):
+            return mxc.build_asset(raw)
+
+    def test_asset_is_deterministic_and_contains_only_the_x64_image_and_license(self):
+        source = self.source()
+        asset = self.build(source)
+        self.assertEqual(asset, self.build(source))
+        with zipfile.ZipFile(io.BytesIO(asset)) as archive:
+            self.assertEqual(archive.namelist(), ["LICENSE.md", "manifest.json", "wxc-exec.exe"])
+            self.assertEqual(archive.read("wxc-exec.exe"), self.IMAGE)
+            self.assertEqual(archive.read("LICENSE.md"), b"synthetic license")
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["target"], "x86_64-pc-windows-msvc")
+            self.assertEqual(set(manifest["files"]), {"wxc-exec.exe", "LICENSE.md"})
+            for path, metadata in manifest["files"].items():
+                content = archive.read(path)
+                self.assertEqual(metadata["bytes"], len(content))
+                self.assertEqual(metadata["sha256"], hashlib.sha256(content).hexdigest())
+
+    def test_refuses_modified_archive_or_incorrect_executor(self):
+        source = self.source()
+        with self.assertRaisesRegex(ValueError, "archive integrity mismatch"):
+            self.build(source + b"tampered", source)
+        wrong_image = self.source([(self.EXECUTOR, b"wrong"), (self.LICENSE, b"license")])
+        with self.assertRaisesRegex(ValueError, "executor checksum mismatch"):
+            self.build(wrong_image)
+
+    def test_help_points_to_pinned_manual_downloads(self):
+        help_text = subprocess.check_output(
+            [sys.executable, "-B", SCRIPTS / "package-windows-mxc.py", "--help"], text=True
+        )
+        self.assertIn("https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-1.1.0.tgz", help_text)
+        self.assertIn("https://github.com/microsoft/mxc/releases/tag/v1.1.0", help_text)
+        self.assertIn("different binaries; not accepted", help_text)
+        self.assertIn("no automatic download", help_text)
+
+    def test_refuses_missing_duplicate_and_link_entries(self):
+        for entries, reason in [
+            ([(self.EXECUTOR, self.IMAGE)], "missing"),
+            ([(self.EXECUTOR, self.IMAGE)] * 2, "invalid"),
+            ([(self.EXECUTOR, None), (self.LICENSE, b"license")], "invalid"),
+        ]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.build(self.source(entries))
 
 
 class ReleaseTests(unittest.TestCase):

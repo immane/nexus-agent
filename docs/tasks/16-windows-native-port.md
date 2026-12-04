@@ -42,11 +42,13 @@ prerequisites for the applicable release have been verified.
 
 The project owner approved the [Codex MXC filesystem boundary](https://github.com/openai/codex/tree/main/codex-rs/mxc-sandbox)
 for **Windows Beta only**. This allows work on a native, explicitly
-opted-in MXC ProcessContainer backend for the existing checkout with its
-original ACLs. MXC enforces filesystem grants and denies by path. An allowed
-hard-link name can expose the same contents as a denied name, or make an
-object writable through a name within scope even if another name is outside
-the authorized write scope. Deny-read globs, if used, apply to paths matched
+selected Windows Beta distribution using MXC ProcessContainer for the
+existing checkout with its original ACLs. Selecting that distribution is
+the opt-in; MXC is required for normal Beta startup, not a separate
+per-launch or per-command opt-in. MXC enforces filesystem grants and denies
+by path. An allowed hard-link name can expose the same contents as a denied
+name, or make an object writable through a name within scope even if another
+name is outside the authorized write scope. Deny-read globs, if used, apply to paths matched
 at process launch; do not advertise them as live protection of future matches.
 Disclose these restrictions before enabling the Beta command mode and in its
 release notes. Existing probe failures remain failures under the stable
@@ -1817,6 +1819,14 @@ path without an outer PowerShell lock, to verify compatible MXC startup
 and request cleanup. Do not rerun the browser, network, or lifecycle matrix
 for this slice.
 
+**Native executor binding result at `3a3a77e`: 3 passed, 0 failed,
+exit `0`.** The pinned image was held against write and rename until
+release; unpinned bytes and wrong names were refused. The internal MXC
+launch also passed without the outer PowerShell lock: the workload could
+not open the protected project/profile paths or list the staging area,
+output remained bounded, and no request remained. This verifies native
+image binding and launch, not installation trust or frontend opt-in.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
@@ -2522,6 +2532,117 @@ assumptions. These are separate from the native command sandbox.
       passing workload does not establish general isolation.
 
 ### E. Package and verify the Windows release
+
+#### Separate MXC component for Windows Beta
+
+The base Windows download does not carry the MXC SDK. Normal Windows Beta
+startup will fetch the compatible component from a fixed nxa GitHub Release
+when it is not already installed. The release tag, asset name and expected
+archive digest must be pinned by the distributing nxa build, not selected by
+`latest`, a remote manifest, the project, or a tool call. Reuse a verified
+local installation for offline startup. A missing or invalid component that
+cannot be obtained or installed blocks startup with a diagnostic and a retry
+path; it does not silently enter the read/list-only validation mode. This
+acquisition path is not implemented yet.
+
+Candidate asset: `nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip`, built without
+installing npm or executing the upstream image:
+
+```sh
+python3 scripts/package-windows-mxc.py /path/to/mxc-sdk-1.1.0.tgz --output-dir dist
+```
+
+For release preparation, manually download the pinned
+[Microsoft npm archive](https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-1.1.0.tgz).
+Microsoft also provides
+[`mxc-release-binaries.zip`](https://github.com/microsoft/mxc/releases/download/v1.1.0/mxc-release-binaries.zip)
+on its [v1.1.0 release page](https://github.com/microsoft/mxc/releases/tag/v1.1.0).
+It is a multi-binary archive, not a standalone EXE download. Its
+`x64/wxc-exec.exe` has SHA-256
+`cb8f9253a2288bbb5e980d63216068ea3b640ebaf845ba3fccc0d3fe822f7a0d`
+and is **not** the pinned npm binary. For manual nxa validation, extract
+`package/bin/x64/wxc-exec.exe` from the npm archive and verify SHA-256
+`6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a`.
+The packer accepts only the pinned npm archive; neither Microsoft link
+is downloaded automatically or used as a runtime fallback for the nxa
+GitHub Release. The packer verifies the archive and x64 executable against
+embedded pins. It writes a deterministic ZIP with `wxc-exec.exe`, the
+upstream MIT `LICENSE.md`, and a provenance and file-hash manifest; it never
+publishes. Record the resulting archive digest for the selected build;
+do not assume identical Deflate output across compression toolchains.
+Static PE and delay-load import inspection of the pinned binary
+showed Windows system libraries/API sets only, including a delay import for
+`winhvplatform.dll`, and no SDK companion DLL in these tables. This is not
+evidence about all dynamic loads. Verify probe and launch from the installed
+component directory on a clean native Windows host and review loaded
+modules during packaged application acceptance, before promoting the
+component for public Beta use. Preserve applicable upstream notices. Base
+Windows, macOS, and Linux packages do not include this asset.
+
+A local build from the official pinned archive produced a 4,483,093-byte
+ZIP; a second build with the same toolchain was byte-identical. This is
+candidate size evidence, not a published asset or a native launch result.
+Retain that exact ZIP for the combined acceptance build: the
+`nxa-windows/mxc-component` verifier checks the embedded archive digest
+before opening it, accepts only the three bounded entries, and checks the
+executor against the same pin used by the launcher. It does not install
+anything or enable a Server mode.
+
+**Combined Windows acceptance.** Keep the candidate ZIP for the packaged
+Windows application test; do not schedule a separate component-only run.
+First wire verified component acquisition and Beta `host_exec` into the
+existing Server → Web path, then package the Windows launcher and Server.
+On a clean Windows 11 x64 host without the MXC SDK, start from the packaged
+application EXE, not `cargo run` or a preinstalled executor. In one batch,
+check first-run acquisition and verification, offline reuse, and clear
+startup refusal if the required component cannot be verified or obtained.
+From the packaged UI, check Runtime approval and denial, a permitted
+checkout write, protected-path refusal, effective network policy for
+commands and descendants, and cancellation with request cleanup. Use
+synthetic data. Reuse the settled native fixture results rather than
+repeating them. Record the application revision, Windows build, and
+component digest together. A locally supplied fixture does not validate
+the actual GitHub Release download.
+
+**Package-layout diagnostic if the combined run fails to launch MXC.**
+Transfer the candidate ZIP and its
+build-reported SHA-256 to a clean Windows 11 x64 test host without the MXC
+SDK installed. From the repository root in non-elevated 64-bit Windows
+PowerShell, set `$zip` to the transferred ZIP and `$expected` to the digest
+recorded by the trusted build (for the 4,483,093-byte candidate above:
+`d68b7f612d9c73da85a42f91a20321d4c3c3499c72cdc74162be44d5bfcfc228`).
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
+    throw 'MXC component archive digest mismatch.'
+}
+$layout = Join-Path ([IO.Path]::GetTempPath()) ('nxa-mxc-component-' + [Guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $layout) { throw 'Component fixture path already exists.' }
+New-Item -ItemType Directory -Path $layout | Out-Null
+try {
+    Expand-Archive -LiteralPath $zip -DestinationPath $layout
+    & .\crates\nxa-windows\tests\fixtures\mxc-beta-probe.ps1 `
+        -MxcExecutor (Join-Path $layout 'wxc-exec.exe') -ComponentLayout
+} finally {
+    [IO.Directory]::Delete($layout, $true)
+}
+```
+
+Expect exactly one passing launch test: the Rust launcher must admit and
+run the fixed offline workload from the three-file layout, deny the known
+protected opens and staging listing, and leave no request behind. Record
+the Windows build, ZIP digest, and test result. This does not rerun the
+settled binding unit tests or network/lifecycle matrices, and is not a
+loaded-module inventory. It establishes whether this candidate launches
+without bundled DLLs on the tested host only.
+
+The future installer must verify the archive before interpreting entries,
+accept only the pinned inventory, and publish a complete private,
+versioned installation outside project roots. It must not execute from
+the download directory, search `PATH`, modify system settings, or relax
+Runtime approval. Keep the Beta hard-link limitation in install and release
+documentation; it does not change the Stable gate.
 
 - [ ] Put a thin WebView2 launcher in `packaging/windows/`. Reuse the existing
       embedded Web UI and one-use desktop login flow. Use a trusted bundled
