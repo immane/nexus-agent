@@ -1,0 +1,246 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "workspace_view.h"
+
+#include "loopback_origin.h"
+
+#include <objbase.h>
+#include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
+#include <wrl.h>
+
+#include <utility>
+
+namespace nxa::desktop {
+namespace {
+
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::Make;
+
+bool HasWebViewOverride() {
+    // Refuse inherited overrides rather than silently honoring settings that
+    // can change the profile, runtime, browser arguments, or debugger.
+    for (const wchar_t* name : {
+             L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+             L"WEBVIEW2_USER_DATA_FOLDER",
+             L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+             L"WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+             L"WEBVIEW2_CHANNEL_SEARCH_KIND",
+             L"WEBVIEW2_RELEASE_CHANNELS",
+             L"WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+             L"WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+         }) {
+        SetLastError(ERROR_SUCCESS);
+        if (GetEnvironmentVariableW(name, nullptr, 0) != 0 ||
+            GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+            return true;
+        }
+    }
+    return false;
+}
+
+HRESULT RestrictWorkspace(ICoreWebView2* view, const std::wstring& origin) {
+    ComPtr<ICoreWebView2Settings> settings;
+    HRESULT hr = view->get_Settings(&settings);
+    if (FAILED(hr) ||
+        FAILED(hr = settings->put_AreHostObjectsAllowed(FALSE)) ||
+        FAILED(hr = settings->put_IsWebMessageEnabled(FALSE)) ||
+        FAILED(hr = settings->put_AreDevToolsEnabled(FALSE)) ||
+        FAILED(hr = settings->put_AreDefaultContextMenusEnabled(FALSE))) {
+        return hr;
+    }
+
+    EventRegistrationToken token{};
+    hr = view->add_NavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [origin](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
+                LPWSTR url = nullptr;
+                const HRESULT result = args->get_Uri(&url);
+                const bool allowed = SUCCEEDED(result) && url && IsWorkspaceNavigation(url, origin);
+                CoTaskMemFree(url);
+                return allowed ? S_OK : args->put_Cancel(TRUE);
+            }).Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    hr = view->add_FrameNavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
+                return args->put_Cancel(TRUE);
+            }).Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    hr = view->add_NewWindowRequested(
+        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) {
+                return args->put_Handled(TRUE);
+            }).Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    hr = view->add_PermissionRequested(
+        Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) {
+                return args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            }).Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    ComPtr<ICoreWebView2_4> downloads;
+    hr = view->QueryInterface(IID_PPV_ARGS(&downloads));
+    if (FAILED(hr)) {
+        return hr;
+    }
+    hr = downloads->add_DownloadStarting(
+        Callback<ICoreWebView2DownloadStartingEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) {
+                return args->put_Cancel(TRUE);
+            }).Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    ComPtr<ICoreWebView2_18> external;
+    hr = view->QueryInterface(IID_PPV_ARGS(&external));
+    if (FAILED(hr)) {
+        return hr;
+    }
+    return external->add_LaunchingExternalUriScheme(
+        Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) {
+                return args->put_Cancel(TRUE);
+            }).Get(),
+        &token);
+}
+
+}  // namespace
+
+struct WorkspaceView::State {
+    HWND parent;
+    std::wstring origin;
+    std::function<void(HRESULT)> ready;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> view;
+
+    void Close() {
+        if (controller) {
+            controller->Close();
+            view.Reset();
+            controller.Reset();
+        }
+    }
+
+    void Complete(HRESULT hr) {
+        if (FAILED(hr)) {
+            Close();
+        }
+        if (auto callback = std::exchange(ready, nullptr)) {
+            callback(hr);
+        }
+    }
+
+    HRESULT Attach(ICoreWebView2Controller* created) {
+        controller = created;
+        HRESULT hr = controller->get_CoreWebView2(&view);
+        if (FAILED(hr) || FAILED(hr = RestrictWorkspace(view.Get(), origin))) {
+            return hr;
+        }
+        RECT bounds{};
+        if (!GetClientRect(parent, &bounds)) {
+            return E_FAIL;
+        }
+        hr = controller->put_Bounds(bounds);
+        return FAILED(hr) ? hr : controller->put_IsVisible(TRUE);
+    }
+};
+
+WorkspaceView::~WorkspaceView() {
+    Close();
+}
+
+HRESULT WorkspaceView::Open(HWND parent, const wchar_t* profile, std::uint16_t port,
+                            std::function<void(HRESULT)> ready) {
+    if (state_ || !IsWindow(parent) || !profile || !*profile || !port || !ready) {
+        return E_INVALIDARG;
+    }
+    if (HasWebViewOverride()) {
+        return HRESULT_FROM_WIN32(ERROR_INVALID_ENVIRONMENT);
+    }
+    auto options = Make<CoreWebView2EnvironmentOptions>();
+    if (!options) {
+        return E_OUTOFMEMORY;
+    }
+    ComPtr<ICoreWebView2EnvironmentOptions7> channels;
+    HRESULT hr = options.As(&channels);
+    if (FAILED(hr) ||
+        FAILED(hr = channels->put_ReleaseChannels(COREWEBVIEW2_RELEASE_CHANNELS_STABLE))) {
+        return hr;
+    }
+    state_ = std::make_shared<State>(State{
+        parent, LoopbackOrigin(port), std::move(ready), {}, {}});
+    std::weak_ptr<State> weak = state_;
+    hr = CreateCoreWebView2EnvironmentWithOptions(
+        nullptr, profile, options.Get(),
+        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            [weak](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
+                auto state = weak.lock();
+                if (!state) {
+                    return S_OK;
+                }
+                if (FAILED(result) || !environment) {
+                    state->Complete(FAILED(result) ? result : E_UNEXPECTED);
+                    return S_OK;
+                }
+                result = environment->CreateCoreWebView2Controller(
+                    state->parent,
+                    Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                        [weak](HRESULT status, ICoreWebView2Controller* controller) -> HRESULT {
+                            if (auto current = weak.lock()) {
+                                if (SUCCEEDED(status)) {
+                                    status = controller ? current->Attach(controller) : E_UNEXPECTED;
+                                }
+                                current->Complete(status);
+                            } else if (controller) {
+                                controller->Close();
+                            }
+                            return S_OK;
+                        }).Get());
+                if (FAILED(result)) {
+                    state->Complete(result);
+                }
+                return S_OK;
+            }).Get());
+    if (FAILED(hr)) {
+        Close();
+    }
+    return hr;
+}
+
+HRESULT WorkspaceView::Navigate(const wchar_t* url) const {
+    if (!state_ || !state_->view || !url || !IsWorkspaceNavigation(url, state_->origin)) {
+        return E_ACCESSDENIED;
+    }
+    return state_->view->Navigate(url);
+}
+
+void WorkspaceView::Resize() const {
+    RECT bounds{};
+    if (state_ && state_->controller && GetClientRect(state_->parent, &bounds)) {
+        state_->controller->put_Bounds(bounds);
+    }
+}
+
+void WorkspaceView::Close() {
+    if (auto state = std::exchange(state_, nullptr)) {
+        state->ready = nullptr;
+        state->Close();
+    }
+}
+
+}  // namespace nxa::desktop

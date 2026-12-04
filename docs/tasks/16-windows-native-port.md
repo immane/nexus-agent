@@ -2666,10 +2666,16 @@ documentation; it does not change the Stable gate.
       [WebView2 Evergreen](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
       as the candidate; detect a missing Runtime and report the requirement
       rather than silently downloading a dependency.
-- [ ] Build an x64 archive for initial testing, then select the public installer
-      format and signing approach. Include versioned artifacts, checksums,
-      license, build provenance and documented prerequisites. A checksum
-      detects corruption; it is not a publisher signature.
+      The [window layer](../../packaging/windows/README.md#desktop-shell-development)
+      now has origin checks and an Evergreen/static-loader build target.
+      It does not yet own a Server process or produce `nxa.exe`.
+- [ ] Build an x64 archive for initial testing using the
+      [portable packer](../../packaging/windows/README.md). Its fixed
+      inventory is the paired `nxa.exe` and `nxa-server.exe`, a manifest,
+      the license and startup instructions; MXC remains a separate asset.
+      The packer is ready but needs both actual Windows Beta executables.
+      Select the public installer format and signing approach separately.
+      A checksum detects corruption; it is not a publisher signature.
 - [ ] On a clean Windows 11 x64 system, verify install, first launch, upgrade,
       uninstall, and a supported recovery path. Preserve user data across
       normal upgrades and uninstalls. No machine-wide configuration changes
