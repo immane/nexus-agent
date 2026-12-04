@@ -185,6 +185,14 @@ test('the draft edit control clears on Read only, disabled teamwork, or ineligib
     assert.equal(state.allowHelperEditsNextTask, false);
     Object.assign(state, original);
   }
+  state.projects.mode = 'windows-read-only';
+  state.readOnlyNextTask = state.allowHelperEditsNextTask = true;
+  vm.runInContext('updateToolsModeChip()', context);
+  assert.equal(dom.toolsMode.hidden, false);
+  assert.equal(dom.toolsMode.disabled, true);
+  assert.equal(dom.toolsModeAuto.textContent, 'Windows read/list only');
+  assert.equal(state.readOnlyNextTask, false);
+  assert.equal(state.allowHelperEditsNextTask, false);
 });
 
 test('child completion renders as a helper card through the safe Markdown path', () => {

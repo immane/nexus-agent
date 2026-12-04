@@ -66,7 +66,7 @@ function fixture() {
   vm.runInContext(`
     const MAX_TOOL_CHARS = 64000;
     const HIDDEN_TOOL_NAMES = new Set(['host_read', 'host_list']);
-    const state = { tools: new Map(), delegateJobs: new Map(), approvals: new Map(), run: 'run-1', session: 'session-1' };
+    const state = { tools: new Map(), delegateJobs: new Map(), approvals: new Map(), run: 'run-1', session: 'session-1', lastSeq: null };
     function appendNode(card) {
       closeCommandGroup(dom.conversation.lastElementChild);
       if (state.historyRender) card.dataset.historySequence = String(state.historyRender.sequence);
@@ -74,6 +74,7 @@ function fixture() {
       dom.conversation.append(card);
     }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
+    ${source.slice(source.indexOf('function handleEvent('), source.indexOf('/* Markdown */'))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
     ${source.slice(source.indexOf('function showApproval('), source.indexOf('/* Usage */'))}
   `, context);
@@ -127,6 +128,37 @@ test('tool denial closes the pending approval even when the tool never starts', 
   assert.equal(run(`state.approvals.get('approval').attempted`), true);
   assert.equal(run(`state.approvals.get('approval').result.textContent`), 'tool registration was revoked');
   assert.equal(run(`state.pendingApprovalSeen`), false);
+});
+
+test('Windows read-only transcript renders a read result and a pre-dispatch denial from SSE', () => {
+  const { cards, run } = fixture();
+  run(`
+    state.projects = { mode: 'windows-read-only' };
+    handleEvent({ seq: 1, kind: 'tool-started', detail: { call: 'read', tool: 'host_read', args_preview: 'host_read {"path":"a"}' } });
+    handleEvent({ seq: 2, kind: 'tool-finished', detail: { call: 'read', outcome: { status: 'Succeeded', content: 'nxa-web-smoke-ok\\r\\n' } } });
+    const denied = { call: 'unstarted', outcome: { status: 'Denied', effect: 'NotStarted', content: 'unknown tool' } };
+    handleEvent({ seq: 3, kind: 'tool-finished', detail: denied });
+    handleEvent({ seq: 4, kind: 'tool-finished', detail: denied });
+  `);
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].textContent, /host_readaCompleted/);
+  assert.equal(cards[0].open, false);
+  assert.equal(run("state.tools.get('read').outputSection.hidden"), false);
+  assert.equal(run("state.tools.get('read').outputText.data"), 'nxa-web-smoke-ok\r\n');
+  assert.match(cards[1].textContent, /Tool not runDeniedunknown tool/);
+  assert.equal(cards[1].open, true);
+  assert.equal(run('state.approvals.size'), 0);
+});
+
+test('Unix read cards and unstarted denials keep their existing presentation', () => {
+  const { cards, run } = fixture();
+  run(`
+    state.projects = { mode: 'strict' };
+    startTool({ call: 'read', tool: 'host_read' });
+    finishTool({ call: 'read', outcome: { status: 'Succeeded', content: 'read bytes' } });
+    finishTool({ call: 'unstarted', outcome: { status: 'Denied', effect: 'NotStarted', content: 'unknown tool' } });
+  `);
+  assert.equal(cards.length, 0);
 });
 
 test('exec starts compact, shows safely quoted argv and keeps complete output', () => {

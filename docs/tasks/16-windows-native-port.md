@@ -2171,6 +2171,18 @@ cleanup warning or fixture directory remained. This establishes the native
 read/list Server baseline only; browser-driven MXC approval, command
 execution, and network acceptance remain separate.
 
+**Browser follow-up at `fd52cc3`: UI acceptance failed.** The operator
+authenticated, selected Startup workspace and Demo, and completed a
+run. SSE confirmed `host_read` returned the synthetic file contents
+and the unregistered write was denied without approval or a `b` file.
+The browser showed assistant text but not the Windows mode or tool
+activity. The Web fix shows a non-switchable Windows read/list label,
+exposes read/list results in expandable cards in that mode, and shows
+a generic denied card for calls without a start event. Such an event
+does not carry the tool name; the UI does not infer it. Rerun the
+browser smoke only and expand the read card; this does not reopen
+the proven native Server baseline.
+
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,

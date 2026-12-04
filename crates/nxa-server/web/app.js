@@ -5281,6 +5281,10 @@ function toolPresentation(tool, preview) {
     return delegatePresentation(tool, args && typeof args === 'object' && !Array.isArray(args) ? args : {});
   }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return result;
+  if (HIDDEN_TOOL_NAMES.has(tool) && typeof args.path === 'string') {
+    result.target = args.path;
+    result.targetKnown = true;
+  }
   if (kind === 'search' && typeof args.query === 'string' && typeof args.path === 'string') {
     result.target = `${JSON.stringify(args.query)} in ${args.path === '.' ? 'project root' : args.path}`;
     result.targetKnown = true;
@@ -5814,9 +5818,10 @@ function startTool(detail) {
   const toolName = typeof detail.tool === 'string' ? detail.tool : 'tool';
   if (HIDDEN_TOOL_NAMES.has(toolName)) {
     setRunStatus(toolName === 'host_list' ? 'Listing project files…' : 'Reading project file…', 'busy');
-    return;
+    if (state.projects?.mode !== 'windows-read-only') return;
+  } else {
+    setRunStatus(toolName === 'host_search' ? 'Searching files…' : `Running tool: ${toolName}`, 'busy');
   }
-  setRunStatus(toolName === 'host_search' ? 'Searching files…' : `Running tool: ${toolName}`, 'busy');
 
   const root = node('details', 'tool-card');
   root.dataset.state = 'running';
@@ -5927,9 +5932,13 @@ function updateToolOutput(detail) {
 function finishTool(detail) {
   const call = String(detail.call ?? '');
   const outcome = detail.outcome && typeof detail.outcome === 'object' ? detail.outcome : {};
-  if (outcome.status === 'Denied' && outcome.effect === 'NotStarted') {
+  const deniedBeforeStart = outcome.status === 'Denied' && outcome.effect === 'NotStarted';
+  let hadApproval = false;
+  if (deniedBeforeStart) {
     for (const approval of state.approvals.values()) {
-      if (approval.call !== call || approval.root.dataset.decision) continue;
+      if (approval.call !== call) continue;
+      hadApproval = true;
+      if (approval.root.dataset.decision) continue;
       approval.settled = true;
       approval.attempted = true;
       approval.root.dataset.decision = 'denied';
@@ -5942,7 +5951,27 @@ function finishTool(detail) {
     }
   }
   const record = state.tools.get(call);
-  if (!record || record.finished) return;
+  if (!record) {
+    if (call && deniedBeforeStart && !hadApproval && state.projects?.mode === 'windows-read-only') {
+      // No ToolStarted was emitted; the finish event has no tool name.
+      flushText();
+      if (!state.historyRender) markStreamingDone();
+      const root = node('details', 'tool-card');
+      root.dataset.state = 'error';
+      root.open = true;
+      const summary = node('summary');
+      summary.append(node('span', 'tool-name', 'Tool not run'), node('span', 'tool-status', 'Denied'));
+      root.append(summary);
+      const body = node('div', 'tool-body');
+      const reason = typeof outcome.content === 'string' ? clip(outcome.content, MAX_TOOL_CHARS) : '';
+      if (reason) body.append(node('pre', '', reason));
+      root.append(body);
+      appendNode(root);
+      state.tools.set(call, { root, finished: true });
+    }
+    return;
+  }
+  if (record.finished) return;
   flushText();
   record.finished = true;
   const status = typeof outcome.status === 'string' ? outcome.status : 'Unknown';
@@ -7309,6 +7338,7 @@ function updateToolsModeChip() {
   const labels = {
     development: ['Auto in project', 'Project and temporary file changes and sandboxed commands run automatically. External paths ask first.'],
     strict: ['Ask first', 'Edits and commands wait for your approval. Reads stay inside the project.'],
+    'windows-read-only': ['Windows read/list only', 'Project reads and listings are available. Edits and command execution are unavailable.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
     container: ['Container', 'Tools run in the configured container.'],
   };
