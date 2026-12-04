@@ -2103,6 +2103,45 @@ Server → Web path for real frontend acceptance if Server can start
 natively on Windows. Record that baseline before the Server Bootstrap
 extraction in task 17.
 
+#### Native Server and embedded Web startup
+
+This startup slice keeps the existing loopback Server and Web assets.
+Use `--tools real --strict-tools` on Windows to expose only `host_read`
+and `host_list` under one startup NTFS workspace. The workspace is bound
+without following reparse points; broad profile roots and overlap with
+private application data are refused. The Server requires a bearer for
+real tools and still applies its existing Host and Origin checks.
+
+The Windows read/list mode has no command executor, so `/projects`
+reports `network_access: null`. Development, container, project catalog
+changes, project images/browsing, Skills, Helpers, plugins, Web config
+edits and `--session-store` are not enabled in this slice. The Server may
+read explicitly selected config; it does not fall back to path-based
+private persistence. `--tools fake` remains an explicitly scripted demo.
+
+Run the narrowly scoped native batch with ordinary stable Rust:
+
+```powershell
+cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked --test behavior windows_native:: -- --nocapture
+```
+
+The tests spawn the actual Server binary on loopback. They check readiness
+and embedded assets, bearer gating, default workspace selection, real
+NTFS read data in SSE using the scripted provider, and absence of write
+dispatch. They also check that unsupported startup modes and an
+overbroad workspace are refused. No MXC executor, browser driver, live
+provider or external network is used. A pass establishes the native
+read/list Server baseline; browser-driven MXC approval, command
+execution, and network acceptance are still separate.
+
+For a browser smoke check, put a synthetic file `a` in a disposable NTFS
+checkout, supply a fresh 64-hex-character bearer through the environment
+variable named by `--auth-token-env`, and start the same binary with
+`--tools real --strict-tools --tools-root <checkout>`. Open the printed
+loopback URL, enter the bearer, choose the startup workspace, and submit
+a demo task. Expect the Windows read/list-only label and the contents of
+`a` in the tool result; the scripted write must not create `b`.
+
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,

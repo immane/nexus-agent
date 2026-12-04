@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use nxa_config::{UserConfig, load, resolve_path};
-use nxa_server::projects::{ProjectCatalog, path_near_config};
+use nxa_server::projects::ProjectCatalog;
+#[cfg(unix)]
+use nxa_server::projects::path_near_config;
 use nxa_server::{Server, ToolsMode};
 
 /// Default loopback port.
@@ -51,6 +53,7 @@ fn usage() -> ! {
     eprintln!(
         "  --check-config validates all selected config; --print-effective-config prints resolved operational settings."
     );
+    #[cfg(unix)]
     eprintln!(
         "  --session-store opts into private original-source and tool-operation records in a dedicated directory; no session restore API."
     );
@@ -58,11 +61,17 @@ fn usage() -> ! {
     eprintln!(
         "  --auth-token-env reads a 64-hex-character bearer token from the named environment variable."
     );
+    #[cfg(unix)]
     eprintln!(
         "  --tools real executes filesystem tools and sandboxed host_exec with --tools-root as the project (default: working directory);"
     );
+    #[cfg(unix)]
     eprintln!(
         "  real tools default to development mode; --strict-tools requires approval for writes/exec. Fake tools touch no real files."
+    );
+    #[cfg(not(unix))]
+    eprintln!(
+        "  Windows: --tools real --strict-tools enables project-local read/list only. Development, container, and --session-store are unavailable."
     );
     #[cfg(feature = "container")]
     eprintln!(
@@ -352,7 +361,14 @@ fn main() {
     if let [_, flag, path] = argv.as_slice()
         && flag == "--check-project-root"
     {
-        if nxa_server::projects::validate_project_root(std::path::Path::new(path)).is_err() {
+        let path = std::path::Path::new(path);
+        #[cfg(unix)]
+        let valid = nxa_server::projects::validate_project_root(path).is_ok();
+        #[cfg(not(unix))]
+        let valid =
+            nxa_tools::windows_workspace_read_tools(path, &nxa_config::ToolsSettings::default())
+                .is_ok();
+        if !valid {
             eprintln!("nxa-server: project directory is unavailable or is not an allowed root");
             std::process::exit(2);
         }
@@ -475,9 +491,25 @@ fn main() {
     ) {
         usage();
     }
+    #[cfg(not(unix))]
+    {
+        if execution != ExecutionMode::Local || benchmark_pilot || (tools_real && !strict_tools) {
+            eprintln!(
+                "nxa-server: Windows real tools require --tools real --strict-tools (read/list only)"
+            );
+            std::process::exit(2);
+        }
+        if session_store.is_some() {
+            eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
+            std::process::exit(2);
+        }
+    }
+    #[cfg(unix)]
     let projects_path = (tools_real && execution == ExecutionMode::Local)
         .then(|| path.as_ref().map(|path| path_near_config(path)))
         .flatten();
+    #[cfg(not(unix))]
+    let projects_path = None::<PathBuf>;
     let project_catalog = match projects_path.as_deref() {
         Some(path) => match ProjectCatalog::load(path) {
             Ok(Some(catalog)) => catalog,
@@ -544,6 +576,7 @@ fn main() {
         eprintln!("nxa-server: cannot bind 127.0.0.1:{port} ({error})");
         std::process::exit(1);
     });
+    let port = listener.local_addr().map_or(port, |address| address.port());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
@@ -552,8 +585,10 @@ fn main() {
             std::process::exit(1);
         });
     let mut server = Server::new(runtime.handle().clone());
+    #[cfg(unix)]
     let desktop_launcher =
         std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
+    #[cfg(unix)]
     if desktop_launcher {
         server.set_desktop_launcher();
     }
@@ -613,6 +648,7 @@ fn main() {
         format!("{configured} configured provider(s) available for bound sessions")
     };
     if tools_real {
+        #[cfg(unix)]
         eprintln!(
             "nxa-server: tool network {} ({execution:?}; filesystem and approvals unchanged)",
             if settings.tools().network_access {
@@ -624,6 +660,7 @@ fn main() {
         // Fail fast on an unreadable jail: a missing default working
         // directory and an explicit bad root are both startup errors.
         let root = tools_root.unwrap_or_else(|| ".".to_owned());
+        #[cfg(unix)]
         let root = if desktop_launcher {
             nxa_server::projects::validate_project_root(std::path::Path::new(&root)).unwrap_or_else(
                 |_| {
@@ -634,6 +671,11 @@ fn main() {
         } else {
             PathBuf::from(root)
         };
+        #[cfg(not(unix))]
+        let root = std::path::absolute(&root).unwrap_or_else(|_| {
+            eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
+            std::process::exit(2);
+        });
         let mode = match execution {
             ExecutionMode::Local if strict_tools => ToolsMode::RealFiles { root: root.clone() },
             ExecutionMode::Local => ToolsMode::Development { root: root.clone() },
@@ -663,6 +705,7 @@ fn main() {
             );
             std::process::exit(1);
         }
+        #[cfg(unix)]
         if execution == ExecutionMode::Container {
             eprintln!(
                 "SECURITY WARNING: container isolation is not validated on native Linux; workspace is live-mounted and public egress/host-LAN-metadata denial are unverified."
@@ -677,6 +720,10 @@ fn main() {
                 root.display()
             );
         }
+        #[cfg(not(unix))]
+        eprintln!(
+            "nxa-server loopback API on 127.0.0.1:{port} (Windows project read/list only, {providers}, authenticated; never expose)"
+        );
     } else {
         eprintln!(
             "nxa-server M0 TEST-ONLY demo: loopback API on 127.0.0.1:{port} (scripted fakes by default, {providers}, {}; never expose)",

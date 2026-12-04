@@ -24,27 +24,53 @@ pub fn project_read_tools(
     root: &Path,
     settings: &ToolsSettings,
 ) -> Result<Vec<ToolRegistration>, AgentError> {
+    project_tools(root, settings, false)
+}
+
+/// Windows frontend composition additionally refuses broad roots and overlap
+/// with host-owned application data, without opening or creating that store.
+pub fn windows_workspace_read_tools(
+    root: &Path,
+    settings: &ToolsSettings,
+) -> Result<Vec<ToolRegistration>, AgentError> {
+    project_tools(root, settings, true)
+}
+
+fn project_tools(
+    root: &Path,
+    settings: &ToolsSettings,
+    workspace: bool,
+) -> Result<Vec<ToolRegistration>, AgentError> {
     let home = std::env::var_os("USERPROFILE").ok_or_else(|| {
         error(
             ErrorCategory::InvalidInput,
             "Windows profile is unavailable",
         )
     })?;
-    build(root, Path::new(&home), settings)
+    build(root, Path::new(&home), settings, workspace)
 }
 
 fn build(
     root: &Path,
     home: &Path,
     settings: &ToolsSettings,
+    workspace: bool,
 ) -> Result<Vec<ToolRegistration>, AgentError> {
     settings
         .validate()
         .map_err(|_| error(ErrorCategory::InvalidInput, "tools settings are invalid"))?;
-    let roots = Arc::new(Roots {
+    let roots = Roots {
         project: Root::new(root, "Windows project root is invalid")?,
         home: Root::new(home, "Windows profile is invalid")?,
-    });
+    };
+    if workspace {
+        if starts_with(&roots.home.location, &roots.project.location) {
+            return Err(denied());
+        }
+        nxa_windows::app_data::validate_project_disjoint(&roots.project.bind()?)
+            .map_err(|_| denied())?;
+    }
+    let roots = Arc::new(roots);
     [Operation::Read, Operation::List]
         .into_iter()
         .map(|operation| {

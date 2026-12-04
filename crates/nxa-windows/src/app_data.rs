@@ -56,17 +56,7 @@ impl AppData {
     pub(crate) fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
         let project = BoundRoot::open(project)?;
         let base = BoundRoot::open(local_app_data)?;
-        if base.has_ancestor(project.identity())? {
-            return Err(project_overlap());
-        }
-        // The project holds its entire ancestor chain open without delete
-        // sharing. If nxa is an ancestor, it already exists and cannot be
-        // swapped out between inspection and private binding.
-        if let Some((id, _)) = base.inspect_entry(Path::new(APP_ROOT))?
-            && project.has_ancestor(id)?
-        {
-            return Err(project_overlap());
-        }
+        verify_disjoint(&base, &project)?;
         let root = PrivateDirectory::open_under(&base, OsStr::new(APP_ROOT))?;
         if project.has_ancestor(root.identity()?)? {
             return Err(project_overlap());
@@ -80,6 +70,27 @@ impl AppData {
     pub fn open_area(&self, area: AppDataArea) -> io::Result<PrivateDirectory> {
         self.root.open_child(OsStr::new(area.name()))
     }
+}
+
+/// Verify that the bound checkout cannot contain or reside in private
+/// application data. Unlike opening the store, this never creates anything.
+pub fn validate_project_disjoint(project: &BoundRoot) -> io::Result<()> {
+    let base = BoundRoot::open(&known_local_app_data()?)?;
+    verify_disjoint(&base, project)
+}
+
+fn verify_disjoint(base: &BoundRoot, project: &BoundRoot) -> io::Result<()> {
+    if base.has_ancestor(project.identity())? {
+        return Err(project_overlap());
+    }
+    // The held project ancestor chain prevents replacing an existing parent
+    // between inspection and binding.
+    if let Some((id, _)) = base.inspect_entry(Path::new(APP_ROOT))?
+        && project.has_ancestor(id)?
+    {
+        return Err(project_overlap());
+    }
+    Ok(())
 }
 
 fn project_overlap() -> io::Error {

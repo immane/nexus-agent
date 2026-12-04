@@ -1,0 +1,253 @@
+//! Test the actual Server executable using only synthetic data and loopback.
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const WAIT: Duration = Duration::from_secs(15);
+const SERVER: &str = env!("CARGO_BIN_EXE_nxa-server");
+
+#[test]
+fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let launched = fixture
+        .command()
+        .args(["--tools", "real", "--strict-tools", "--network", "enabled"])
+        .arg("--tools-root")
+        .arg(fixture.root.join("checkout"))
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut child = ServerChild(launched);
+    let port = child.port();
+
+    assert_eq!(request(port, "GET", "/health", false, None)?.0, 200);
+    let (status, html) = request(port, "GET", "/", false, None)?;
+    assert_eq!(status, 200);
+    assert!(html.contains("app.js"));
+    assert_eq!(request(port, "GET", "/assets/app.js", false, None)?.0, 200);
+    assert_eq!(request(port, "GET", "/projects", false, None)?.0, 401);
+    let projects = json_request(port, "GET", "/projects", 200, None)?;
+    assert_eq!(projects["mode"], "windows-read-only");
+    assert_eq!(projects["default"]["id"], "default");
+    assert_eq!(projects["writable_helpers"], false);
+    assert!(projects["network_access"].is_null());
+    for path in ["/skills", "/plugins"] {
+        assert_eq!(request(port, "GET", path, true, None)?.0, 501);
+    }
+    assert_eq!(
+        request(port, "POST", "/projects", true, Some(&json!({})))?.0,
+        501
+    );
+
+    let session = json_request(
+        port,
+        "POST",
+        "/sessions",
+        201,
+        Some(&json!({"project":"default","delegation":true})),
+    )?;
+    assert_eq!(session["delegation"], false);
+    let session = session["session"].as_str().unwrap();
+    let task = json_request(
+        port,
+        "POST",
+        &format!("/sessions/{session}/runs"),
+        201,
+        Some(&json!({"input":"Run the synthetic demo."})),
+    )?;
+    let run = task["run"].as_str().unwrap();
+    let (status, body) = request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/runs/{run}/events"),
+        true,
+        None,
+    )?;
+    assert_eq!(status, 200);
+    let events: Vec<Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|item| serde_json::from_str(item).unwrap())
+        .collect();
+    assert!(events.iter().any(|event| event["kind"] == "run-finished"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["kind"] == "approval-required")
+    );
+    assert!(body.contains("synthetic-native-ntfs-read"));
+    assert!(!fixture.root.join("checkout").join("b").try_exists()?);
+    assert!(!fixture.root.join("config.json").try_exists()?);
+    assert!(!fixture.root.join("projects.json").try_exists()?);
+    Ok(())
+}
+
+#[test]
+fn unavailable_modes_fail_before_listening() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    for (flags, expected) in [
+        (
+            ["--tools", "real"],
+            "Windows real tools require --tools real --strict-tools",
+        ),
+        (
+            ["--session-store", "not-created"],
+            "--session-store is unavailable",
+        ),
+    ] {
+        let (code, stderr) = refused(fixture.command().args(flags))?;
+        assert_eq!(code, Some(2));
+        assert!(stderr.contains(expected));
+        assert!(!fixture.root.join("not-created").try_exists()?);
+    }
+    let (code, stderr) = refused(
+        fixture
+            .command()
+            .args(["--tools", "real", "--strict-tools", "--tools-root"])
+            .arg(fixture.root.join("profile")),
+    )?;
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("real tool root is unusable"));
+    Ok(())
+}
+
+fn refused(command: &mut Command) -> io::Result<(Option<i32>, String)> {
+    let mut child = ServerChild(command.stderr(Stdio::piped()).spawn()?);
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if let Some(status) = child.0.try_wait()? {
+            let mut stderr = String::new();
+            child.0.stderr.take().unwrap().read_to_string(&mut stderr)?;
+            return Ok((status.code(), stderr));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("unsupported startup did not exit");
+}
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> io::Result<Self> {
+        let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-server-native-{}-{}",
+            std::process::id(),
+            serial.as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let fixture = Self { root };
+        fs::create_dir(fixture.root.join("profile"))?;
+        let checkout = fixture.root.join("checkout");
+        fs::create_dir(&checkout)?;
+        fs::write(checkout.join("a"), b"synthetic-native-ntfs-read")?;
+        fs::write(fixture.root.join("base.jsonc"), r#"{"revision":1}"#)?;
+        Ok(fixture)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(SERVER);
+        command
+            .current_dir(&self.root)
+            .env("USERPROFILE", self.root.join("profile"))
+            .env("NXA_NATIVE_SERVER_TEST_TOKEN", TOKEN)
+            .env_remove("NXA_DESKTOP_LAUNCHER")
+            .args([
+                "--port",
+                "0",
+                "--auth-token-env",
+                "NXA_NATIVE_SERVER_TEST_TOKEN",
+            ])
+            .arg("--config")
+            .arg(self.root.join("config.json"))
+            .arg("--base-config")
+            .arg(self.root.join("base.jsonc"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        command
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct ServerChild(Child);
+
+impl ServerChild {
+    fn port(&mut self) -> u16 {
+        let stderr = self.0.stderr.take().unwrap();
+        let (ready, wait) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(port) = line
+                    .strip_prefix("nxa-server: embedded web client at http://127.0.0.1:")
+                    .and_then(|suffix| suffix.strip_suffix('/'))
+                    .and_then(|port| port.parse::<u16>().ok())
+                {
+                    let _ = ready.try_send(port);
+                } else {
+                    eprintln!("{line}");
+                }
+            }
+        });
+        wait.recv_timeout(WAIT).expect("server did not start")
+    }
+}
+
+impl Drop for ServerChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn json_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    expected: u16,
+    body: Option<&Value>,
+) -> io::Result<Value> {
+    let (status, text) = request(port, method, path, true, body)?;
+    assert_eq!(status, expected, "{path}: {text}");
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    authenticated: bool,
+    body: Option<&Value>,
+) -> io::Result<(u16, String)> {
+    let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), WAIT)?;
+    stream.set_read_timeout(Some(WAIT))?;
+    stream.set_write_timeout(Some(WAIT))?;
+    let body = body.map_or_else(String::new, Value::to_string);
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n",
+        body.len()
+    )?;
+    if authenticated {
+        write!(stream, "Authorization: Bearer {TOKEN}\r\n")?;
+    }
+    write!(stream, "\r\n{body}")?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text)?;
+    let (headers, body) = text.split_once("\r\n\r\n").expect("HTTP response framing");
+    let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+    Ok((status, body.to_owned()))
+}

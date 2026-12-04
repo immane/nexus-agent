@@ -1449,6 +1449,8 @@ function configModeLabel(mode) {
       return 'Development tools';
     case 'strict':
       return 'Strict tools';
+    case 'windows-read-only':
+      return 'Windows read/list only';
     case 'container':
       return 'Container tools';
     case 'fakes':
@@ -1478,7 +1480,9 @@ function renderProjectsList() {
   }
   const network = state.projects.network_access === false ? 'disabled'
     : state.projects.network_access === true ? 'enabled (host reachability)' : 'not reported';
-  dom.projectsNote.textContent = `${configModeLabel(state.projects.mode)} · tool network ${network} · sessions use the selected root for project/temp tools.`;
+  dom.projectsNote.textContent = state.projects.mode === 'windows-read-only'
+    ? 'Windows read/list only · startup workspace · command execution is unavailable.'
+    : `${configModeLabel(state.projects.mode)} · tool network ${network} · sessions use the selected root for project/temp tools.`;
   const addItem = (project, removable) => {
     const item = node('div', 'config-item');
     const text = node('div', 'config-item-text');
@@ -1507,7 +1511,7 @@ function renderProjectsList() {
 
 function updateProjectFormControls() {
   const busy = Boolean(state.projectPicking || state.projectSaving);
-  const available = state.connected && state.projects?.enabled;
+  const available = state.connected && state.projects?.enabled && state.projects.mode !== 'windows-read-only';
   dom.projectName.disabled = dom.projectPath.disabled = !available || busy;
   dom.chooseProjectFolder.disabled = !available || busy;
   dom.chooseProjectFolder.textContent = state.projectPicking ? 'Choosing folder…' : 'Choose folder…';

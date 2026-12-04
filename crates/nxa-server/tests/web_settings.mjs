@@ -25,6 +25,12 @@ test('project settings display reported tool networking without guessing old-ser
     vm.runInContext('renderProjectsList()', context);
     assert.ok(dom.projectsNote.textContent.includes(`tool network ${label}`));
   }
+  state.connected = true;
+  state.projects = { enabled: true, mode: 'windows-read-only', projects: [], network_access: null };
+  vm.runInContext('renderProjectsList()', context);
+  assert.match(dom.projectsNote.textContent, /Windows read\/list only.*command execution is unavailable/);
+  assert.equal(dom.addProject.disabled, true);
+  assert.equal(dom.chooseProjectFolder.disabled, true);
   state.projects = { enabled: false, mode: 'container', network_access: false };
   vm.runInContext('renderProjectsList()', context);
   assert.ok(dom.projectsNote.textContent.includes('Tool network disabled'));
