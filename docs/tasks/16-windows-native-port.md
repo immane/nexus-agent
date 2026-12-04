@@ -2183,6 +2183,29 @@ does not carry the tool name; the UI does not infer it. Rerun the
 browser smoke only and expand the read card; this does not reopen
 the proven native Server baseline.
 
+**Browser follow-up result at `7c69def` (2026-12-04).** The rebuilt Server
+passed the browser smoke. The page showed a non-switchable
+`Windows read/list only` label and two tool cards:
+
+```text
+Tool not run / Denied / unknown tool
+host_read a / Completed
+```
+
+Expanding the read card showed:
+
+```text
+OUTPUT
+nxa-web-smoke-ok
+Effect: KnownNotApplied
+Evidence: HostObserved
+```
+
+The run ended `Completed`; no write approval appeared, and the scripted
+write did not create `b`. The Server was stopped and the disposable smoke
+directory removed. This closes the UI-acceptance gap without reopening the
+native Server baseline.
+
 **Private NTFS storage primitives.**
 `nxa-windows::ntfs::PrivateDirectory` takes a host-selected, existing local
 NTFS parent and manages one directory beneath it. It assigns an explicit,
