@@ -1,21 +1,31 @@
 # Windows x64 portable package
 
-Build the application binaries with the native `x86_64-pc-windows-msvc`
-toolchain. Stage the WebView2 desktop launcher as `nxa.exe` and its
-matching embedded-Web server as `nxa-server.exe` in the same directory.
-Then run from the repository root:
+From a clean checkout on native Windows x64, with Python 3.11+, CMake,
+Visual Studio C++ build tools and the native Rust MSVC toolchain:
 
 ```powershell
-python packaging/windows/package.py --bin-dir C:\path\to\stage `
-    --build-revision <full-git-revision-from-the-build> --output-dir dist
+python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist
 ```
 
-The packer checks the staged files' PE architecture and subsystem, then
-writes a versioned ZIP and SHA-256 sidecar. The archive includes a file
-manifest, the project license, and `START-HERE.txt`. It does not build or
-launch the binaries, attest their origin or capabilities, download anything,
-or publish. Only supply the intended, trusted Beta build outputs. The base
-package does not ship MXC or the WebView2 Evergreen Runtime.
+This builds the launcher and `windows-beta` Server from the same Git
+revision with a static C runtime, then writes a versioned ZIP and SHA-256
+sidecar. `--fetch-build-sdk` downloads and verifies the fixed Microsoft
+WebView2 **build SDK** from NuGet; it does not install or download
+Evergreen Runtime, MXC, or any other runtime component. For an offline
+build, use `--offline --webview2-sdk-archive <path-to-nupkg>` with cached
+Cargo dependencies. The pinned SDK is `1.0.4314.35`.
+
+The ZIP contains the two x64 executables, a file manifest with the build
+revision and SDK pin, NXA's license, the WebView2 Loader license and
+notices, and `START-HERE.txt`. It ships neither MXC, Evergreen Runtime
+nor a loader DLL. The script does not run the built application or
+publish anything.
+
+The **Windows port** workflow can also be run manually with
+`package_desktop=true` to build and upload `nxa-windows-beta-x64` as a CI
+artifact, not a public Release. Download the ZIP and checksum from that
+artifact for the combined Windows acceptance. `package.py` is the lower
+level packer for already-staged matching binaries and Loader notices.
 
 ## Desktop shell development
 

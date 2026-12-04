@@ -6,6 +6,9 @@ on:
       - '.github/workflows/windows-port.yml'
       - 'crates/nxa-windows/**'
       - 'crates/nxa-server/src/main.rs'
+      - 'crates/nxa-server/src/server.rs'
+      - 'crates/nxa-server/Cargo.toml'
+      - 'crates/nxa-server/web/**'
       - 'crates/nxa-server/tests/windows_native.rs'
       - 'crates/nxa-tools/**'
       - 'packaging/windows/**'
@@ -13,6 +16,11 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
   workflow_dispatch:
+    inputs:
+      package_desktop:
+        description: Build and upload the Windows x64 portable Beta candidate (no release)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -87,3 +95,27 @@ jobs:
           cmake --build target/windows-desktop-check --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir target/windows-desktop-check -C Release --output-on-failure
+
+  desktop-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.package_desktop
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the native x64 Beta package
+        shell: pwsh
+        run: |
+          python -B packaging/windows/build.py --fetch-build-sdk --output-dir (Join-Path $env:RUNNER_TEMP 'nxa-windows-package')
+      - name: Upload the unpack-and-run validation candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nxa-windows-beta-x64
+          path: ${{ runner.temp }}/nxa-windows-package/
+          if-no-files-found: error
+          retention-days: 14

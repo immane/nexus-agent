@@ -14,7 +14,9 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 BINARIES = ("nxa.exe", "nxa-server.exe")
+SDK_NOTICES = ("WebView2Loader-LICENSE.txt", "WebView2Loader-NOTICE.txt")
 MAX_IMAGE_BYTES = 128 * 1024 * 1024
+MAX_NOTICE_BYTES = 64 * 1024
 
 
 def read_image(path, *, require_gui):
@@ -53,7 +55,7 @@ def read_image(path, *, require_gui):
     return image
 
 
-def create_archive(root, binary_dir, destination, revision):
+def create_archive(root, binary_dir, destination, revision, build_inputs=None):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected the full Git revision from the Windows build")
     manifest_path = root / "crates/nxa-server/Cargo.toml"
@@ -71,6 +73,12 @@ def create_archive(root, binary_dir, destination, revision):
     files = {leaf: read_image(binary_dir / leaf, require_gui=leaf == "nxa.exe") for leaf in BINARIES}
     if files["nxa.exe"] == files["nxa-server.exe"]:
         raise ValueError("expected distinct launcher and Server executables")
+    for leaf in SDK_NOTICES:
+        with (binary_dir / leaf).open("rb") as source:
+            notice = source.read(MAX_NOTICE_BYTES + 1)
+        if not 0 < len(notice) <= MAX_NOTICE_BYTES:
+            raise ValueError(f"invalid WebView2 Loader notice: {leaf}")
+        files[leaf] = notice
     files["LICENSE"] = (root / "LICENSE").read_bytes()
     files["START-HERE.txt"] = (root / "packaging/windows/START-HERE.txt").read_bytes()
     manifest = {
@@ -83,6 +91,8 @@ def create_archive(root, binary_dir, destination, revision):
             for leaf, data in sorted(files.items())
         },
     }
+    if build_inputs is not None:
+        manifest["build"] = build_inputs
     files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     archive_data = io.BytesIO()
     with zipfile.ZipFile(archive_data, "w") as archive:

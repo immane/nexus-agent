@@ -2627,8 +2627,11 @@ only and does not satisfy the Stable object-aware gate.
 **Combined Windows acceptance.** Keep the candidate ZIP for the packaged
 Windows application test; do not schedule a separate component-only run.
 The initial Beta command port and component acquisition are wired into
-the existing Server → Web path. Package the Windows launcher and Server
-before testing them together; do not infer acceptance from portable tests.
+the existing Server → Web path. Use the
+[native package build](../../packaging/windows/README.md) or dispatch
+**Windows port** with `package_desktop=true` for a validation ZIP and
+checksum. Neither creates a public Release. Do not infer acceptance from
+portable tests or a hosted build.
 On a clean Windows 11 x64 host without the MXC SDK, start from the packaged
 application EXE, not `cargo run` or a preinstalled executor. In one batch,
 check first-run acquisition and verification, offline reuse, and clear
@@ -2709,8 +2712,9 @@ documentation; it does not change the Stable gate.
 - [ ] Build an x64 archive for initial testing using the
       [portable packer](../../packaging/windows/README.md). Its fixed
       inventory is the paired `nxa.exe` and `nxa-server.exe`, a manifest,
-      the license and startup instructions; MXC remains a separate asset.
-      The packer is ready but needs both actual Windows Beta executables.
+      NXA and statically linked WebView2 Loader notices and startup
+      instructions; MXC remains a separate asset. The native build entry
+      point is ready but its output is not yet verified on Windows.
       Select the public installer format and signing approach separately.
       A checksum detects corruption; it is not a publisher signature.
 - [ ] On a clean Windows 11 x64 system, verify install, first launch, upgrade,

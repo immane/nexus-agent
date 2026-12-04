@@ -35,6 +35,8 @@ package = load("package-release")
 installer = load("install-release")
 mxc = load("package-windows-mxc")
 windows_package = load("package-windows", SCRIPTS.parent / "packaging/windows/package.py")
+with patch.dict(sys.modules, {"package": windows_package}):
+    windows_build = load("build-windows", SCRIPTS.parent / "packaging/windows/build.py")
 PRIVATE = Path("libexec/nxa")
 
 
@@ -132,6 +134,8 @@ class WindowsPortablePackageTests(unittest.TestCase):
         (self.root / "LICENSE").write_text("fixture license")
         (self.stage / "nxa.exe").write_bytes(self.image(subsystem=2))
         (self.stage / "nxa-server.exe").write_bytes(self.image(subsystem=3))
+        for notice in windows_package.SDK_NOTICES:
+            (self.stage / notice).write_text(f"fixture {notice}")
 
     @staticmethod
     def image(*, machine=0x8664, subsystem=3):
@@ -151,11 +155,12 @@ class WindowsPortablePackageTests(unittest.TestCase):
 
     def test_fixed_portable_layout_does_not_ship_mxc_or_other_staged_files(self):
         (self.stage / "wxc-exec.exe").write_bytes(b"not part of the base package")
+        (self.stage / "WebView2Loader.dll").write_bytes(b"statically linked instead")
         (self.stage / "not-for-release.dll").write_bytes(b"also excluded")
         package_path = self.package()
         self.assertEqual(package_path.name, "nxa-1.0.0-beta.1-x86_64-pc-windows-msvc.zip")
         prefix = package_path.stem + "/"
-        expected = {"nxa.exe", "nxa-server.exe", "LICENSE", "START-HERE.txt"}
+        expected = {"nxa.exe", "nxa-server.exe", "LICENSE", "START-HERE.txt", *windows_package.SDK_NOTICES}
         with zipfile.ZipFile(package_path) as archive:
             self.assertEqual(set(archive.namelist()), {prefix + name for name in expected | {"manifest.json"}})
             manifest = json.loads(archive.read(prefix + "manifest.json"))
@@ -195,6 +200,84 @@ class WindowsPortablePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Git revision"):
             self.package(revision="unknown")
         self.assertFalse((self.root / "dist").exists())
+
+    def test_requires_redistribution_notices(self):
+        (self.stage / windows_package.SDK_NOTICES[0]).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.package()
+        self.assertFalse((self.root / "dist").exists())
+
+    def test_native_build_stages_both_binaries_and_records_build_inputs(self):
+        raw = WindowsBuildSdkTests.sample()
+        expected_revision = self.REVISION
+        calls = []
+
+        def compile_fixture(command, **kwargs):
+            calls.append(command)
+            if command[:2] == ["cmake", "--build"]:
+                image = Path(command[2]) / "Release/nxa.exe"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(self.image(subsystem=2))
+            if command[:2] == ["cargo", "build"]:
+                self.assertIn("windows-beta", command)
+                self.assertIn("--locked", command)
+                self.assertIn("--offline", command)
+                self.assertIn("+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
+                rust = Path(command[command.index("--target-dir") + 1])
+                image = rust / windows_package.TARGET / "release/nxa-server.exe"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(self.image(subsystem=3))
+
+        with patch.multiple(
+            windows_build,
+            require_native_x64=lambda _: None,
+            source_revision=lambda _: expected_revision,
+            read_sdk=lambda _: raw,
+            SDK_SHA256=hashlib.sha256(raw).hexdigest(),
+        ), patch.object(windows_build.subprocess, "run", side_effect=compile_fixture):
+            result = windows_build.build(self.root, self.root / "dist", Path("fixture.nupkg"), True)
+        self.assertEqual([command[0] for command in calls], ["cmake", "cmake", "cargo"])
+        with zipfile.ZipFile(result) as archive:
+            manifest = json.loads(archive.read(result.stem + "/manifest.json"))
+        self.assertEqual(manifest["build"]["server_features"], ["windows-beta"])
+        self.assertEqual(manifest["build"]["webview2_sdk"]["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(manifest["build_revision"], expected_revision)
+
+
+class WindowsBuildSdkTests(unittest.TestCase):
+    @staticmethod
+    def sample():
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            for name in (*windows_build.SDK_BUILD_FILES, *windows_build.SDK_NOTICES):
+                archive.writestr(name, name.encode())
+            archive.writestr("build/native/arm64/WebView2LoaderStatic.lib", "not x64")
+            archive.writestr("build/native/x64/WebView2Loader.dll", "not the static loader")
+        return raw.getvalue()
+
+    def test_only_pinned_build_inputs_and_notices_are_materialized(self):
+        raw = self.sample()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            windows_build, "SDK_SHA256", hashlib.sha256(raw).hexdigest()
+        ):
+            root = Path(tmp)
+            sdk, stage = root / "sdk", root / "stage"
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                windows_build.materialize_sdk(raw + b"tampered", sdk, stage)
+            self.assertFalse(sdk.exists())
+            self.assertFalse(stage.exists())
+            windows_build.materialize_sdk(raw, sdk, stage)
+            files = {path.relative_to(sdk).as_posix() for path in sdk.rglob("*") if path.is_file()}
+            self.assertEqual(files, set(windows_build.SDK_BUILD_FILES))
+            self.assertEqual({path.name for path in stage.iterdir()}, set(windows_package.SDK_NOTICES))
+
+    def test_non_windows_build_fails_before_fetching_or_creating_outputs(self):
+        with patch.object(windows_build.platform, "system", return_value="Darwin"), patch.object(
+            windows_build, "read_sdk"
+        ) as fetch:
+            with self.assertRaisesRegex(ValueError, "native Windows x64"):
+                windows_build.build(Path("."), Path("dist"), None, False)
+            fetch.assert_not_called()
 
 
 class ReleaseTests(unittest.TestCase):
