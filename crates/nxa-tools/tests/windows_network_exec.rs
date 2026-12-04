@@ -53,40 +53,52 @@ fn operator_network_setting_reaches_parent_and_child() -> io::Result<()> {
                 Instant::now() + Duration::from_secs(25),
             ),
         );
+        fixture.assert_no_requests()?;
+        let received = read_markers(&listener)?;
+        let expected_markers: &[u8] = if cli_value == "enabled" { b"CP" } else { b"" };
         assert_eq!(
             result.status(),
             ExecutionStatus::Succeeded,
-            "{phase}: {result:?}"
+            "{phase}: {result:?}; listener markers: {received:?}"
         );
         let output: Vec<_> = result.content().lines().collect();
         assert_eq!(
             output,
-            [format!("parent:{expected}"), format!("child:{expected}")]
+            [format!("parent:{expected}"), format!("child:{expected}")],
+            "{phase}: listener markers: {received:?}"
         );
-        if cli_value == "enabled" {
-            for expected in [b'P', b'C'] {
-                let (mut stream, peer) = listener.accept()?;
-                assert!(peer.ip().is_loopback());
-                stream.set_nonblocking(false)?;
-                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                let mut received = [0];
-                stream.read_exact(&mut received)?;
-                assert_eq!(received, [expected]);
-            }
-        }
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock,
-            "{phase}: unexpected connection"
-        );
-        fixture.assert_no_requests()?;
+        assert_eq!(received, expected_markers, "{phase}: {result:?}");
         eprintln!("Windows MXC network mapping: {phase} {expected} for parent and child");
     }
     Ok(())
 }
 
+fn read_markers(listener: &TcpListener) -> io::Result<Vec<u8>> {
+    let mut markers = Vec::with_capacity(2);
+    // The workload is finished; no further accepts or reads can wait
+    // indefinitely, including when a negative control leaks a connection.
+    loop {
+        match listener.accept() {
+            Ok((mut stream, peer)) => {
+                assert!(peer.ip().is_loopback());
+                assert!(markers.len() < 2, "unexpected third connection");
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut received = [0];
+                stream.read_exact(&mut received)?;
+                markers.push(received[0]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                markers.sort_unstable();
+                return Ok(markers);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn workload(port: u16) -> String {
-    fn connect(port: u16, role: &str, marker: u8) -> String {
+    fn connect(port: u16, marker: u8) -> String {
         format!(
             "$ErrorActionPreference='Stop';$connected=$false;\
              $address=[Net.IPAddress]::Loopback;\
@@ -102,14 +114,32 @@ fn workload(port: u16) -> String {
                if ($connected -or $cause -isnot [Net.Sockets.SocketException] -or \
                    $cause.SocketErrorCode -notin @('AccessDenied','TimedOut','NetworkUnreachable','HostUnreachable')) \
                {{throw}}\
-             }} finally {{$client.Dispose()}};\
-             if ($connected) {{'{role}:connected'}} else {{'{role}:blocked'}};"
+             }} finally {{$client.Dispose()}};"
         )
     }
-    let parent = connect(port, "parent", b'P');
-    let child = connect(port, "child", b'C').replace('\'', "''");
+    let parent = connect(port, b'P');
+    // Use the same explicit executable and UTF-16LE encoded argument as
+    // the native matrix. Distinct child exit codes prove it executed the
+    // connection check without relying on inherited stdout.
+    let child = format!(
+        "{}if ($connected) {{exit 10}} else {{exit 11}}",
+        connect(port, b'C')
+    )
+    .replace('\'', "''");
     format!(
-        "{parent}& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -Command '{child}';\
-         exit $LASTEXITCODE"
+        "{parent}if ($connected) {{'parent:connected'}} else {{'parent:blocked'}};\
+         $start=[Diagnostics.ProcessStartInfo]::new();\
+         $start.FileName=Join-Path $PSHOME 'powershell.exe';\
+         $start.WorkingDirectory=[IO.Directory]::GetCurrentDirectory();\
+         $start.UseShellExecute=$false;\
+         $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('{child}'));\
+         $start.Arguments='-NoLogo -NoProfile -NonInteractive -EncodedCommand '+$encoded;\
+         try {{$child=[Diagnostics.Process]::Start($start)}} catch {{'child:start-failed';exit 21}};\
+         try {{$child.WaitForExit();$childCode=$child.ExitCode}} finally {{$child.Dispose()}};\
+         switch ($childCode) {{\
+           10 {{'child:connected';exit 0}} \
+           11 {{'child:blocked';exit 0}} \
+           default {{'child:unexpected-exit='+$childCode;exit 22}}\
+         }}"
     )
 }

@@ -1763,6 +1763,17 @@ empty after each call. This verifies wiring through the internal
 ToolPort, not the frontend CLI or the previously tested backend
 network matrix. Native Server and Server → Web acceptance remain separate.
 
+**Initial native mapping result at `70d2fb9`: failed.** The first enabled
+trial reported `parent:connected` but no child result. The test stopped
+before the later trials (0 passed, 1 failed, exit `1`, 1.19 seconds).
+This confirms parent connectivity but does not distinguish child launch,
+argument parsing, output delivery, or network denial. The follow-up
+uses explicit process startup and `-EncodedCommand`, as in the earlier
+native matrix, and reports child startup failure, an unexpected exit,
+or the observed connection result from distinct child exit codes.
+Listener markers remain an independent check for both processes. Rerun
+only `-NetworkMapping`; do not treat the initial result as a pass.
+
 ### B. Implement NTFS tools and shared path identity
 
 Bind access to a verified project root. Use filesystem-aware identity for
