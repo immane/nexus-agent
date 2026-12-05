@@ -51,6 +51,7 @@ use nxa_core::{
     RestoreSessionCommand, RetryGuidance, RunEvent, RunId, RunLifecycle, RunOutcome, SessionId,
     ToolRegistration,
 };
+#[cfg(any(test, feature = "demo"))]
 use nxa_fakes::{FakeProvider, FakeTool};
 use nxa_openai::OpenAiProvider;
 use nxa_runtime::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
@@ -77,6 +78,7 @@ const DEMO_INPUT: &str = "m0 test-only demo submission";
 const TICK: Duration = Duration::from_millis(50);
 /// Periodic parser draining and burst cadence; Linux also observes input readiness.
 const INPUT_POLL: Duration = Duration::from_millis(20);
+#[cfg(any(test, feature = "demo"))]
 const HEADLESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bounded window for cancellation reconciliation before terminal restore.
 const RECONCILE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -130,6 +132,7 @@ fn build_runtime() -> io::Result<(Runtime, EventStreams)> {
     build_demo_runtime(tui_runtime_limits())
 }
 
+#[cfg(any(test, feature = "demo"))]
 fn build_demo_runtime(limits: Limits) -> io::Result<(Runtime, EventStreams)> {
     let config = RuntimeConfig {
         limits,
@@ -641,6 +644,7 @@ type LiveHandle = Arc<Mutex<LiveSelection>>;
 /// selection that exists but is unusable, so a missing credential is an
 /// explicit terminal error instead of a silent fake run.
 enum LiveResolve {
+    #[cfg(any(test, feature = "demo"))]
     Demo,
     Live(OpenAiProvider),
     Failed(ErrorCategory, &'static str),
@@ -696,7 +700,8 @@ fn resolve_live_adapter(
     lookup: impl FnOnce(&str) -> Option<String>,
 ) -> LiveResolve {
     let Some(model_id) = selection.active_model.as_deref() else {
-        if cfg!(any(test, feature = "demo")) && selection.demo {
+        #[cfg(any(test, feature = "demo"))]
+        if selection.demo {
             return LiveResolve::Demo;
         }
         return LiveResolve::Failed(
@@ -972,6 +977,7 @@ struct PerRunProvider {
 }
 
 enum ActiveProvider {
+    #[cfg(any(test, feature = "demo"))]
     Fake(FakeProvider),
     Live(OpenAiProvider),
     Unavailable(ErrorCategory, &'static str),
@@ -986,6 +992,7 @@ impl PerRunProvider {
     /// Demo-only wiring: the shared selection carries no models, so every
     /// run serves the scripted demo. Unit tests use this; production uses
     /// [`PerRunProvider::live`].
+    #[cfg(any(test, feature = "demo"))]
     fn new() -> Self {
         Self::live(Arc::new(Mutex::new(LiveSelection {
             config: UserConfig::default_config(),
@@ -998,6 +1005,7 @@ impl PerRunProvider {
     }
 
     /// Production wiring over the slot's shared selection.
+    #[cfg(any(test, feature = "demo"))]
     fn live(binding: LiveHandle) -> Self {
         Self::live_with_bindings(binding, delegation::RunBindings::default())
     }
@@ -1159,6 +1167,7 @@ impl PerRunProvider {
                 bindings.insert(request.run().clone(), selection.clone());
             }
             current.provider = match resolve_live_adapter(&selection, env_credential) {
+                #[cfg(any(test, feature = "demo"))]
                 LiveResolve::Demo => ActiveProvider::Fake(FakeProvider::demo_two_turn()),
                 LiveResolve::Live(adapter) => ActiveProvider::Live(adapter),
                 LiveResolve::Failed(category, message) => {
@@ -1167,6 +1176,7 @@ impl PerRunProvider {
             };
         }
         match &current.provider {
+            #[cfg(any(test, feature = "demo"))]
             ActiveProvider::Fake(provider) => match sink {
                 Some(sink) => provider.stream_with_sink(request, context, sink),
                 None => provider.stream(request, context),
@@ -1289,6 +1299,7 @@ fn build_live_runtime_with_store(
             }
         }
         ExecutionMode::Local => match &session_config.tools_root {
+            #[cfg(any(test, feature = "demo"))]
             None if cfg!(test) || (cfg!(feature = "demo") && session_config.demo) => (
                 vec![
                     ToolRegistration::read(Arc::new(FakeTool::read_only())),
@@ -1528,19 +1539,28 @@ async fn run() -> io::Result<()> {
                         "terminal setup failed ({error}); container execution requires an interactive terminal and cannot fall back to scripted tools"
                     )));
                 }
-                if !session_config.demo {
-                    return Err(io::Error::other(format!(
-                        "terminal setup failed ({error}); {}",
-                        if cfg!(feature = "demo") {
-                            "relaunch with --demo for the scripted transcript fallback"
-                        } else {
-                            "an interactive terminal is required"
-                        }
-                    )));
+                #[cfg(any(test, feature = "demo"))]
+                {
+                    if !session_config.demo {
+                        return Err(io::Error::other(format!(
+                            "terminal setup failed ({error}); {}",
+                            if cfg!(feature = "demo") {
+                                "relaunch with --demo for the scripted transcript fallback"
+                            } else {
+                                "an interactive terminal is required"
+                            }
+                        )));
+                    }
+                    eprintln!("terminal setup failed ({error}); demo transcript fallback");
+                    let (runtime, streams) = build_demo_runtime(session_config.settings.limits())?;
+                    headless(runtime, streams, session_config).await
                 }
-                eprintln!("terminal setup failed ({error}); demo transcript fallback");
-                let (runtime, streams) = build_demo_runtime(session_config.settings.limits())?;
-                headless(runtime, streams, session_config).await
+                #[cfg(not(any(test, feature = "demo")))]
+                {
+                    Err(io::Error::other(format!(
+                        "terminal setup failed ({error}); an interactive terminal is required"
+                    )))
+                }
             }
         }
     } else {
@@ -1549,15 +1569,24 @@ async fn run() -> io::Result<()> {
                 "container execution requires an interactive terminal; it cannot fall back to scripted tools",
             ));
         }
-        if !session_config.demo {
-            return Err(io::Error::other(if cfg!(feature = "demo") {
-                "no terminal attached; relaunch with --demo for the scripted transcript fallback"
-            } else {
-                "no terminal attached; an interactive terminal is required"
-            }));
+        #[cfg(any(test, feature = "demo"))]
+        {
+            if !session_config.demo {
+                return Err(io::Error::other(if cfg!(feature = "demo") {
+                    "no terminal attached; relaunch with --demo for the scripted transcript fallback"
+                } else {
+                    "no terminal attached; an interactive terminal is required"
+                }));
+            }
+            let (runtime, streams) = build_demo_runtime(session_config.settings.limits())?;
+            headless(runtime, streams, session_config).await
         }
-        let (runtime, streams) = build_demo_runtime(session_config.settings.limits())?;
-        headless(runtime, streams, session_config).await
+        #[cfg(not(any(test, feature = "demo")))]
+        {
+            Err(io::Error::other(
+                "no terminal attached; an interactive terminal is required",
+            ))
+        }
     }
 }
 
@@ -4878,6 +4907,7 @@ fn drain_available(
 /// outcome, applying merged events in order. Returns true when the run still
 /// has no terminal outcome: native provider/tool work may still be running,
 /// and no rollback or cleanup is claimed.
+#[cfg(any(test, feature = "demo"))]
 async fn reconcile_after_stop(
     runtime: &Runtime,
     streams: &mut EventStreams,
@@ -4999,6 +5029,7 @@ fn exit_warning(front: &Frontend) -> Option<&'static str> {
 /// path fires without a user present, so it must never resolve a live
 /// adapter or touch the network. Callers pass [`build_runtime`], never
 /// [`build_live_runtime`].
+#[cfg(any(test, feature = "demo"))]
 async fn headless(
     runtime: Runtime,
     mut streams: EventStreams,
@@ -5094,6 +5125,7 @@ async fn headless(
     Ok(())
 }
 
+#[cfg(any(test, feature = "demo"))]
 fn ensure_headless_completeness(front: &mut Frontend) {
     if !front.merger.is_finalized()
         || front
@@ -5110,6 +5142,7 @@ fn ensure_headless_completeness(front: &mut Frontend) {
 /// Applies merged headless events in order. Approvals are denied through the
 /// runtime command path (no user can confirm them); returns true when the
 /// terminal outcome was applied.
+#[cfg(any(test, feature = "demo"))]
 async fn apply_headless(runtime: &Runtime, front: &mut Frontend, events: Vec<RunEvent>) -> bool {
     for event in events {
         if let EventPayload::ApprovalRequired(notice) = event.payload() {

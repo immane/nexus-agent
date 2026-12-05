@@ -5,7 +5,7 @@ edition = "2024"
 autotests = false
 
 [features]
-demo = []
+demo = ["dep:nxa-fakes"]
 # Redundant coverage of the test-only keymap, not the binary's real keymap.
 low-value-tests = []
 container = [
@@ -48,8 +48,9 @@ nxa-session = { path = "../nxa-session" }
 # cannot end up with a second representation of it.
 nxa-config = { path = "../nxa-config" }
 # Scripted fakes, used ONLY by the `nxa-tui` binary demo wiring
-# (self-identifying M0-test stand-in, never real configuration).
-nxa-fakes = { path = "../nxa-fakes" }
+# (self-identifying M0-test stand-in, never real configuration). Optional so
+# release builds without `demo` do not depend on the crate.
+nxa-fakes = { path = "../nxa-fakes", optional = true }
 # Real OpenAI-compatible adapter for a configured provider with an available
 # credential. Scripted provider fallback requires the demo feature and flag.
 nxa-openai = { path = "../nxa-openai" }
@@ -90,3 +91,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["net"] }
 # Safe, fd-owning syscall wrappers; this crate is already in the lockfile.
 rustix = { version = "1", features = ["fs", "event", "termios"] }
+
+[dev-dependencies]
+# Test-only access to the scripted fakes regardless of the `demo` feature.
+nxa-fakes = { path = "../nxa-fakes" }
