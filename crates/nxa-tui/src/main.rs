@@ -41,9 +41,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{
     Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
-use nxa_config::{
-    AgentMode, UserConfig, load as load_config, resolve_path, resolve_with, update as update_config,
-};
+use nxa_config::{AgentMode, UserConfig, update as update_config};
 use nxa_core::{
     AgentError, ApprovalNotice, CommandReply, CommandResponse, ErrorCategory, EventPayload,
     GetSnapshotCommand, Limits, ListSessionsCommand, ModelInstructions, ModelRequest,
@@ -54,8 +52,10 @@ use nxa_core::{
 #[cfg(any(test, feature = "demo"))]
 use nxa_fakes::{FakeProvider, FakeTool};
 use nxa_openai::OpenAiProvider;
+#[cfg(any(test, feature = "demo"))]
+use nxa_runtime::Policy;
 use nxa_runtime::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
-use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig, SessionStoreHandle};
+use nxa_runtime::{EventStreams, Runtime, RuntimeConfig, SessionStoreHandle};
 use nxa_tui::decisions::{approve_notice_command, deny_notice_command};
 use nxa_tui::{
     Action, AppState, CompletionItem, Focus, ModelChoice, RefreshGate, SessionArgs, SlashCommand,
@@ -116,12 +116,25 @@ fn application_session_store() -> io::Result<SessionStoreHandle> {
             "private local session storage is unavailable on this platform",
         )
     })?;
-    let store = nxa_session::DirectorySessionStore::open(directory).map_err(io::Error::other)?;
-    Ok(SessionStoreHandle::new(Box::new(store)))
+    nxa_bootstrap::open_directory_session_store(&directory).map_err(|error| match error {
+        nxa_bootstrap::BootstrapError::DirectorySessionStoreUnavailable { detail } => {
+            io::Error::other(detail)
+        }
+        other => io::Error::other(format!("{other:?}")),
+    })
 }
 
 fn tui_runtime_limits() -> Limits {
     nxa_config::SettingsProfile::Tui.default_limits()
+}
+
+/// One mutation table per TUI process, shared by every slot's development
+/// tools so a concurrent write to the same target is rejected explicitly.
+#[cfg(unix)]
+fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
+    static OWNERSHIP: std::sync::OnceLock<nxa_tools::MutationOwnership> =
+        std::sync::OnceLock::new();
+    OWNERSHIP.get_or_init(nxa_tools::MutationOwnership::default)
 }
 
 /// Fallible production composition: the runtime validates limits, provider
@@ -217,14 +230,13 @@ fn load_session_config() -> io::Result<SessionConfig> {
         StartupAction::Help => startup_usage(true),
         StartupAction::Usage => startup_usage(false),
     };
-    let mut settings = nxa_config::load_settings(
-        nxa_config::SettingsProfile::Tui,
-        args.base_config.as_deref(),
-        &args.config_overlays,
-    )
-    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    settings.override_tool_network(args.network_access);
-    let mut session = session_config_at_with_settings(resolve_path(None), settings)?;
+    let loaded = load_tui_configuration(
+        None,
+        args.network_access,
+        args.base_config.clone(),
+        args.config_overlays.clone(),
+    )?;
+    let mut session = session_config_from_loaded(&loaded);
     if args.check_config {
         println!("Configuration is valid.");
         std::process::exit(0);
@@ -344,38 +356,56 @@ fn resolve_tools_root(cli: Option<std::path::PathBuf>) -> Option<std::path::Path
     cli.or_else(|| std::env::current_dir().ok())
 }
 
-/// Same contract as [`load_session_config`] with the resolved path supplied
-/// directly, so both the missing-file and invalid-file branches are testable
-/// without mutating the process environment.
-#[cfg(test)]
-fn session_config_at(path: Option<std::path::PathBuf>) -> io::Result<SessionConfig> {
-    let settings = nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[])
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    session_config_at_with_settings(path, settings)
+fn load_tui_configuration(
+    config: Option<String>,
+    network_access: Option<bool>,
+    base_config: Option<std::path::PathBuf>,
+    config_overlays: Vec<std::path::PathBuf>,
+) -> io::Result<nxa_bootstrap::LoadedConfiguration> {
+    let request = nxa_bootstrap::LaunchRequest {
+        config,
+        base_config,
+        config_overlays,
+        network_access,
+        windows_beta: false,
+        port: None,
+        tools: None,
+        strict_tools: false,
+        tools_root: None,
+        execution: None,
+        gateway_image: None,
+        workload_image: None,
+        auth_token_env: None,
+        benchmark_pilot: false,
+        session_store: None,
+        settings_profile: Some(nxa_config::SettingsProfile::Tui),
+    };
+    nxa_bootstrap::load_configuration(&request).map_err(configuration_error)
 }
 
-fn session_config_at_with_settings(
-    path: Option<std::path::PathBuf>,
-    settings: nxa_config::EffectiveSettings,
-) -> io::Result<SessionConfig> {
-    let config = match path.as_deref() {
-        Some(path) => load_config(path)
-            .map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid user configuration: {error}"),
-                )
-            })?
-            .unwrap_or_else(UserConfig::default_config),
-        // No platform config location at all: run on defaults and never
-        // write, rather than guessing a path.
-        None => UserConfig::default_config(),
-    };
+fn configuration_error(error: nxa_bootstrap::BootstrapError) -> io::Error {
+    match error {
+        nxa_bootstrap::BootstrapError::Configuration { error, .. } => io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid user configuration: {error}"),
+        ),
+        nxa_bootstrap::BootstrapError::InvalidOperationalSettings { error, .. } => {
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        }
+        _ => io::Error::other("configuration could not be loaded"),
+    }
+}
+
+fn session_config_from_loaded(loaded: &nxa_bootstrap::LoadedConfiguration) -> SessionConfig {
+    let config = loaded.config().clone();
     let active_model = boot_model(&config);
-    Ok(SessionConfig {
+    SessionConfig {
         diagnostics: None,
-        user_config: shared_user_config(config, path),
-        settings,
+        user_config: shared_user_config(
+            config,
+            loaded.config_path().map(std::path::Path::to_path_buf),
+        ),
+        settings: loaded.settings().clone(),
         active_model,
         tools_root: None,
         strict_tools: false,
@@ -383,7 +413,21 @@ fn session_config_at_with_settings(
         gateway_image: None,
         workload_image: None,
         demo: false,
-    })
+    }
+}
+
+/// Same contract as [`load_session_config`] with the resolved path supplied
+/// directly, so both the missing-file and invalid-file branches are testable
+/// without mutating the process environment.
+#[cfg(test)]
+fn session_config_at(path: Option<std::path::PathBuf>) -> io::Result<SessionConfig> {
+    let loaded = load_tui_configuration(
+        path.map(|path| path.display().to_string()),
+        None,
+        None,
+        Vec::new(),
+    )?;
+    Ok(session_config_from_loaded(&loaded))
 }
 
 /// Project directory for the header: the working directory this process
@@ -619,11 +663,15 @@ fn startup_usage(help: bool) -> ! {
 /// Provider selection for one slot, shared by its frontend and its
 /// runtime. Cloned into the provider at slot creation and refreshed on
 /// every model switch, so cycling models applies to the next run without
-/// a restart. The credential itself is never stored here: it is looked
-/// up from this process's inherited environment on each run.
+/// a restart. The credential itself is never stored here: it is resolved
+/// from the document's adjacent credentials file (or its environment
+/// reference) when the run first needs it.
 #[derive(Debug, Clone)]
 struct LiveSelection {
     config: UserConfig,
+    /// Path the document was loaded from; its directory holds the stored
+    /// credentials file. `None` means no path-based configuration exists.
+    config_path: Option<std::path::PathBuf>,
     provider_settings: nxa_config::settings::ProviderSettings,
     active_model: Option<String>,
     /// Scripted demo explicitly requested. The resolver serves fakes only
@@ -665,25 +713,12 @@ fn tui_provider_capabilities() -> ProviderCapabilities {
     }
 }
 
+#[cfg(test)]
 fn adapter_satisfies_tui_requirements(capabilities: &ProviderCapabilities) -> bool {
-    let limits = tui_runtime_limits();
-    capabilities.text
-        && capabilities.streaming
-        && capabilities.tool_calls
-        && capabilities.max_context_items.is_none_or(|maximum| {
-            maximum as usize
-                >= limits
-                    .retained_context_items
-                    .min(nxa_core::provider::MAX_CONVERSATION_ITEMS)
-        })
-        && capabilities.max_output_bytes.is_none_or(|maximum| {
-            maximum as usize
-                >= limits
-                    .max_tool_output_bytes
-                    .min(Limits::M0_TEST_TOOL_OUTPUT_BYTES)
-        })
+    nxa_bootstrap::session::adapter_satisfies_requirements(capabilities, &tui_runtime_limits())
 }
 
+#[cfg(test)]
 fn admit_adapter<A>(adapter: A, capabilities: &ProviderCapabilities) -> Result<A, ErrorCategory> {
     if adapter_satisfies_tui_requirements(capabilities) {
         Ok(adapter)
@@ -692,12 +727,52 @@ fn admit_adapter<A>(adapter: A, capabilities: &ProviderCapabilities) -> Result<A
     }
 }
 
+fn live_resolve_for_session_error(
+    kind: nxa_bootstrap::session::SessionBuildErrorKind,
+    message: &'static str,
+) -> LiveResolve {
+    match kind {
+        nxa_bootstrap::session::SessionBuildErrorKind::CredentialUnavailable => {
+            LiveResolve::Failed(
+                ErrorCategory::Authentication,
+                "provider credential is unavailable",
+            )
+        }
+        nxa_bootstrap::session::SessionBuildErrorKind::UnsupportedCapability => {
+            LiveResolve::Failed(
+                ErrorCategory::UnsupportedCapability,
+                "provider capabilities do not satisfy TUI runtime requirements",
+            )
+        }
+        _ => LiveResolve::Failed(ErrorCategory::InvalidInput, message),
+    }
+}
+
+fn resolve_tui_credential(
+    config: &UserConfig,
+    config_path: Option<&std::path::Path>,
+    credential: &nxa_config::CredentialRef,
+) -> Result<String, nxa_config::ConfigError> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    return nxa_bootstrap::session::resolve_provider_credential(
+        config,
+        config_path,
+        None,
+        credential,
+    );
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    nxa_bootstrap::session::resolve_provider_credential(config, config_path, credential)
+}
+
 /// Resolves the active model to a live adapter through an injected
 /// credential lookup, so the missing/empty contract is testable without
 /// touching the process environment. Values never enter the diagnostic.
 fn resolve_live_adapter(
     selection: &LiveSelection,
-    lookup: impl FnOnce(&str) -> Option<String>,
+    lookup: impl FnOnce(
+        &UserConfig,
+        &nxa_config::CredentialRef,
+    ) -> Result<String, nxa_config::ConfigError>,
 ) -> LiveResolve {
     let Some(model_id) = selection.active_model.as_deref() else {
         #[cfg(any(test, feature = "demo"))]
@@ -716,62 +791,30 @@ fn resolve_live_adapter(
     let Some(entry) = selection.config.model(model_id) else {
         return LiveResolve::Failed(ErrorCategory::InvalidInput, "selected model is unknown");
     };
-    let Some(profile) = selection.config.provider(&entry.provider) else {
-        return LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is unknown");
+    let provider_id = entry.provider.clone();
+    let selected = match nxa_bootstrap::session::select_provider(
+        &selection.config,
+        &provider_id,
+        Some(model_id),
+        &selection.provider_settings,
+        &tui_runtime_limits(),
+        lookup,
+    ) {
+        Ok(selected) => selected,
+        Err(error) => return live_resolve_for_session_error(error.kind(), error.message()),
     };
-    if !profile.enabled {
-        return LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is disabled");
-    }
-    if resolve_with(&profile.credential, lookup).is_err() {
-        return LiveResolve::Failed(
-            ErrorCategory::Authentication,
-            "provider credential is unavailable",
-        );
-    }
-    let Ok(context_management) = selection
-        .config
-        .context_management_for(&entry.provider, Some(model_id))
-    else {
-        return LiveResolve::Failed(
-            ErrorCategory::InvalidInput,
-            "selected model context configuration is invalid",
-        );
-    };
-    let mut profile = profile.clone();
-    profile.task_reasoning_effort = match selection
-        .config
-        .task_reasoning_effort_for(&entry.provider, Some(model_id))
-    {
-        Ok(effort) => effort,
-        Err(_) => {
-            return LiveResolve::Failed(
-                ErrorCategory::InvalidInput,
-                "selected model thinking configuration is invalid",
-            );
-        }
-    };
-    match OpenAiProvider::from_profile(&profile, &entry.name)
-        .and_then(|adapter| adapter.with_operational_settings(&selection.provider_settings))
-    {
-        Ok(adapter) => {
-            let adapter = adapter.with_context_management(context_management);
-            let capabilities = adapter.capabilities();
-            match admit_adapter(adapter, &capabilities) {
-                Ok(adapter) => LiveResolve::Live(adapter),
-                Err(category) => LiveResolve::Failed(
-                    category,
-                    "provider capabilities do not satisfy TUI runtime requirements",
-                ),
-            }
-        }
-        Err(_) => LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is invalid"),
-    }
+    let (adapter, _binding) = selected.into_parts();
+    LiveResolve::Live(adapter)
 }
 
-/// Reads a credential value from the process environment. Empty values
-/// count as missing; the value itself never enters a diagnostic.
-fn env_credential(var: &str) -> Option<String> {
-    std::env::var(var).ok().filter(|value| !value.is_empty())
+/// Production resolution: the credential comes from the file beside the
+/// document this slot loaded, falling back to the platform default and then
+/// the environment reference. Discovery stays deferred to the run.
+fn resolve_live_adapter_with_config(selection: &LiveSelection) -> LiveResolve {
+    let config_path = selection.config_path.as_deref();
+    resolve_live_adapter(selection, |config, credential| {
+        resolve_tui_credential(config, config_path, credential)
+    })
 }
 
 /// Terminal provider failure with a static diagnostic. A missing
@@ -996,6 +1039,7 @@ impl PerRunProvider {
     fn new() -> Self {
         Self::live(Arc::new(Mutex::new(LiveSelection {
             config: UserConfig::default_config(),
+            config_path: None,
             provider_settings: Default::default(),
             active_model: None,
             demo: true,
@@ -1166,7 +1210,7 @@ impl PerRunProvider {
                 bindings.clear();
                 bindings.insert(request.run().clone(), selection.clone());
             }
-            current.provider = match resolve_live_adapter(&selection, env_credential) {
+            current.provider = match resolve_live_adapter_with_config(&selection) {
                 #[cfg(any(test, feature = "demo"))]
                 LiveResolve::Demo => ActiveProvider::Fake(FakeProvider::demo_two_turn()),
                 LiveResolve::Live(adapter) => ActiveProvider::Live(adapter),
@@ -1231,13 +1275,7 @@ fn build_live_runtime_with_store(
     session_config: &SessionConfig,
     session_store: Option<SessionStoreHandle>,
 ) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
-    let policy = match session_config.execution {
-        ExecutionMode::Local => match &session_config.tools_root {
-            Some(root) if !session_config.strict_tools => {
-                Policy::development(root).map_err(io::Error::other)?
-            }
-            _ => Policy::m0_test(),
-        },
+    let (mode, delegation_root) = match session_config.execution {
         ExecutionMode::Container => {
             #[cfg(feature = "container")]
             {
@@ -1247,26 +1285,6 @@ fn build_live_runtime_with_store(
                         "container execution requires a workspace and development policy",
                     ));
                 }
-                Policy::container()
-            }
-            #[cfg(not(feature = "container"))]
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "container execution is not enabled in this build",
-                ));
-            }
-        }
-    };
-    let config = RuntimeConfig {
-        limits: session_config.settings.limits(),
-        policy,
-        has_approval_handler: true,
-    };
-    let (tools, delegation_root) = match session_config.execution {
-        ExecutionMode::Container => {
-            #[cfg(feature = "container")]
-            {
                 let root = session_config.tools_root.as_deref().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -1280,13 +1298,11 @@ fn build_live_runtime_with_store(
                     io::Error::new(io::ErrorKind::InvalidInput, "workload image is missing")
                 })?;
                 (
-                    nxa_container::tool_registrations_with_settings(
-                        root,
-                        gateway_image,
-                        workload_image,
-                        session_config.settings.tools(),
-                    )
-                    .map_err(io::Error::other)?,
+                    nxa_bootstrap::session::ToolsMode::Container {
+                        root: root.to_owned(),
+                        gateway_image: gateway_image.to_owned(),
+                        workload_image: workload_image.to_owned(),
+                    },
                     None,
                 )
             }
@@ -1300,13 +1316,9 @@ fn build_live_runtime_with_store(
         }
         ExecutionMode::Local => match &session_config.tools_root {
             #[cfg(any(test, feature = "demo"))]
-            None if cfg!(test) || (cfg!(feature = "demo") && session_config.demo) => (
-                vec![
-                    ToolRegistration::read(Arc::new(FakeTool::read_only())),
-                    ToolRegistration::mutation(Arc::new(FakeTool::mutation())),
-                ],
-                None,
-            ),
+            None if cfg!(test) || (cfg!(feature = "demo") && session_config.demo) => {
+                (nxa_bootstrap::session::ToolsMode::Fakes, None)
+            }
             None => return Err(io::Error::other("workspace root is unavailable")),
             Some(root) => {
                 let canonical = std::fs::canonicalize(root).map_err(|_| {
@@ -1318,21 +1330,36 @@ fn build_live_runtime_with_store(
                         "tools root is unusable",
                     ));
                 }
-                let tools = if !session_config.strict_tools {
-                    nxa_tools::development_tools_with_settings(
-                        &canonical,
-                        session_config.settings.tools(),
-                    )
+                let mode = if session_config.strict_tools {
+                    nxa_bootstrap::session::ToolsMode::RealFiles {
+                        root: canonical.clone(),
+                    }
                 } else {
-                    nxa_tools::strict_tools_with_settings(
-                        &canonical,
-                        session_config.settings.tools(),
-                    )
-                }
-                .map_err(io::Error::other)?;
-                (tools, Some(canonical))
+                    nxa_bootstrap::session::ToolsMode::Development {
+                        root: canonical.clone(),
+                    }
+                };
+                (mode, Some(canonical))
             }
         },
+    };
+    let (policy, tools) =
+        nxa_bootstrap::session::session_tools(nxa_bootstrap::session::SessionToolsRequest {
+            mode: &mode,
+            project_root: None,
+            settings: session_config.settings.tools(),
+            #[cfg(unix)]
+            mutation_ownership: Some(tui_mutation_ownership()),
+            desktop_launcher: false,
+        })
+        .map_err(|error| match error.detail() {
+            Some(detail) => io::Error::other(detail),
+            None => io::Error::other(error.message()),
+        })?;
+    let config = RuntimeConfig {
+        limits: session_config.settings.limits(),
+        policy,
+        has_approval_handler: true,
     };
     runtime_with_tools(
         session_config,
@@ -1350,8 +1377,16 @@ fn runtime_with_tools(
     session_store: Option<SessionStoreHandle>,
     delegation_root: Option<&std::path::Path>,
 ) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
+    let (user_config, config_path) = {
+        let document = session_config
+            .user_config
+            .lock()
+            .expect("user configuration lockable");
+        (document.config.clone(), document.path.clone())
+    };
     let binding = Arc::new(Mutex::new(LiveSelection {
-        config: user_config_snapshot(&session_config.user_config),
+        config: user_config,
+        config_path,
         provider_settings: session_config.settings.provider().clone(),
         active_model: session_config.active_model.clone(),
         demo: session_config.demo,
@@ -1840,8 +1875,10 @@ impl Frontend {
             let pending_run = binding.pending_run.take();
             let pending_run_id = binding.pending_run_id.take();
             let provider_settings = binding.provider_settings.clone();
+            let config_path = binding.config_path.clone();
             *binding = LiveSelection {
                 config,
+                config_path,
                 provider_settings,
                 active_model: self.active_model.clone(),
                 demo: self.demo,
@@ -8054,6 +8091,65 @@ mod cov_main_topup {
     }
 
     #[test]
+    fn capability_failure_maps_to_unsupported_capability() {
+        match live_resolve_for_session_error(
+            nxa_bootstrap::session::SessionBuildErrorKind::UnsupportedCapability,
+            "provider capabilities do not satisfy runtime requirements",
+        ) {
+            LiveResolve::Failed(ErrorCategory::UnsupportedCapability, message) => {
+                assert_eq!(
+                    message,
+                    "provider capabilities do not satisfy TUI runtime requirements"
+                );
+            }
+            _ => panic!("a capability failure must stay an unsupported-capability failure"),
+        }
+        match live_resolve_for_session_error(
+            nxa_bootstrap::session::SessionBuildErrorKind::CredentialUnavailable,
+            "provider credential is unavailable",
+        ) {
+            LiveResolve::Failed(ErrorCategory::Authentication, _) => {}
+            _ => panic!("a missing credential must stay retryable"),
+        }
+    }
+
+    #[test]
+    fn slots_sharing_one_mutation_ownership_reject_a_concurrent_claim() {
+        let root = temp_config_dir("shared-mutation-ownership");
+        std::fs::write(root.join("target.txt"), "before").expect("target writes");
+        let first = nxa_tools::EditProject::bind(&root, tui_mutation_ownership().clone())
+            .expect("first slot");
+        let second = nxa_tools::EditProject::bind(&root, tui_mutation_ownership().clone())
+            .expect("second slot");
+        let context = |scope: &str| {
+            nxa_core::ToolContext::new(
+                4096,
+                Duration::ZERO,
+                false,
+                nxa_core::ApprovedScope::new(scope).expect("scope"),
+            )
+            .expect("tool context")
+        };
+        let (_, first_lease) = first
+            .prepare(&["target.txt"], &context("helper:patch"))
+            .expect("first lease prepares");
+        let (_, second_lease) = second
+            .prepare(&["target.txt"], &context("helper:patch"))
+            .expect("second lease prepares");
+        first_lease
+            .activate(Instant::now() + Duration::from_secs(5))
+            .expect("first claim");
+        assert!(
+            second_lease
+                .activate(Instant::now() + Duration::from_secs(5))
+                .is_err(),
+            "a second slot must not mutate the same target concurrently"
+        );
+        first_lease.revoke();
+        std::fs::remove_dir_all(root).expect("temporary directory removed");
+    }
+
+    #[test]
     fn project_dir_prefers_canonical_location_and_survives_loss() {
         let canonical = std::fs::canonicalize(".").expect("cwd canonicalizes");
         assert_eq!(
@@ -8147,7 +8243,7 @@ mod cov_main_topup {
             Some("m1"),
             "later picker changes do not alter run attribution"
         );
-        let persisted = load_config(&path)
+        let persisted = nxa_config::load(&path)
             .expect("the document is readable")
             .expect("it exists");
         assert_eq!(
@@ -8178,7 +8274,7 @@ mod cov_main_topup {
 
         let expected = vec!["m1".to_owned(), "m2".to_owned()];
         assert_eq!(first.config_snapshot().recent(), expected);
-        let persisted = load_config(&path)
+        let persisted = nxa_config::load(&path)
             .expect("shared config reloads")
             .expect("shared config was saved");
         assert_eq!(persisted.recent(), expected);
@@ -8209,6 +8305,7 @@ mod cov_main_topup {
         let mut front = Frontend::with_config(session(), configured(2, &[], &[]));
         let binding = Arc::new(Mutex::new(LiveSelection {
             config: front.config_snapshot(),
+            config_path: None,
             provider_settings: nxa_config::settings::ProviderSettings {
                 fallback_call_timeout_seconds: 123,
                 ..Default::default()
@@ -8244,6 +8341,7 @@ mod cov_main_topup {
         let mut front = Frontend::with_config(session(), configured(2, &[], &[]));
         let binding = Arc::new(Mutex::new(LiveSelection {
             config: front.config_snapshot(),
+            config_path: None,
             provider_settings: Default::default(),
             active_model: Some("m0".to_owned()),
             demo: false,
@@ -8279,6 +8377,7 @@ mod cov_main_topup {
     fn provider_discards_snapshot_owned_by_a_different_run() {
         let mut selection = LiveSelection {
             config: user_config_snapshot(&configured(2, &[], &[]).user_config),
+            config_path: None,
             provider_settings: Default::default(),
             active_model: Some("m1".to_owned()),
             demo: false,
@@ -10078,6 +10177,14 @@ mod cov_live_wiring {
 
     use super::*;
 
+    fn test_directory(purpose: &str) -> std::path::PathBuf {
+        let nonce = SESSION_NONCE.fetch_add(1, Ordering::Relaxed);
+        let directory =
+            std::env::temp_dir().join(format!("nxa-tui-{purpose}-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temporary directory created");
+        directory
+    }
+
     /// Builds the full argv vector a process would receive.
     fn argv(args: &[&str]) -> Vec<String> {
         std::iter::once("nxa-tui")
@@ -10334,6 +10441,7 @@ mod cov_live_wiring {
         config.add_model(entry).expect("model admits");
         LiveSelection {
             config,
+            config_path: None,
             provider_settings: Default::default(),
             active_model: active_model.map(str::to_owned),
             demo: true,
@@ -10364,7 +10472,7 @@ mod cov_live_wiring {
             .context_management_for("demo-provider", Some("m0"))
             .unwrap();
         let LiveResolve::Live(adapter) =
-            resolve_live_adapter(&selected, |_| Some("secret".to_owned()))
+            resolve_live_adapter(&selected, |_, _| Ok("secret".to_owned()))
         else {
             panic!("configured adapter must resolve without network I/O");
         };
@@ -10386,7 +10494,7 @@ mod cov_live_wiring {
     fn inherited_task_thinking_reaches_live_resolution_without_changing_default_behavior() {
         let mut selected = selection_with(Some("m0"));
         assert!(matches!(
-            resolve_live_adapter(&selected, |_| Some("fixture".into())),
+            resolve_live_adapter(&selected, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Live(_)
         ));
         selected
@@ -10395,7 +10503,7 @@ mod cov_live_wiring {
         // This endpoint is deliberately not Ollama. Reject before any connection
         // instead of silently ignoring the inherited task-generation override.
         assert!(matches!(
-            resolve_live_adapter(&selected, |_| Some("fixture".into())),
+            resolve_live_adapter(&selected, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is invalid")
         ));
         let mut latest = selected.clone();
@@ -10409,7 +10517,7 @@ mod cov_live_wiring {
             Some(nxa_core::ReasoningEffort::Disabled)
         );
         assert!(matches!(
-            resolve_live_adapter(&snapshot, |_| Some("fixture".into())),
+            resolve_live_adapter(&snapshot, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is invalid")
         ));
         assert_eq!(binding.lock().unwrap().config.task_reasoning_effort(), None);
@@ -10447,13 +10555,14 @@ mod cov_live_wiring {
     fn no_selection_without_demo_fails_instead_of_serving_fakes() {
         let mut selection = LiveSelection {
             config: UserConfig::default_config(),
+            config_path: None,
             provider_settings: Default::default(),
             active_model: None,
             demo: false,
             pending_run: None,
             pending_run_id: None,
         };
-        let resolved = resolve_live_adapter(&selection, |_| Some("secret".to_owned()));
+        let resolved = resolve_live_adapter(&selection, |_, _| Ok("secret".to_owned()));
         assert!(
             matches!(resolved, LiveResolve::Failed(_, _)),
             "unconfigured dev runs fail instead of demoing"
@@ -10465,7 +10574,7 @@ mod cov_live_wiring {
         // The same selection with the flag serves the scripted demo.
         selection.demo = true;
         assert!(matches!(
-            resolve_live_adapter(&selection, |_| Some("secret".to_owned())),
+            resolve_live_adapter(&selection, |_, _| Ok("secret".to_owned())),
             LiveResolve::Demo
         ));
     }
@@ -10474,6 +10583,7 @@ mod cov_live_wiring {
     fn no_selection_serves_the_demo_script() {
         let selection = LiveSelection {
             config: UserConfig::default_config(),
+            config_path: None,
             provider_settings: Default::default(),
             active_model: None,
             demo: true,
@@ -10482,7 +10592,7 @@ mod cov_live_wiring {
         };
         assert!(
             matches!(
-                resolve_live_adapter(&selection, |_| Some("secret".to_owned())),
+                resolve_live_adapter(&selection, |_, _| Ok("secret".to_owned())),
                 LiveResolve::Demo
             ),
             "nothing selected resolves to the demo, never a network call"
@@ -10494,7 +10604,7 @@ mod cov_live_wiring {
         let selection = selection_with(Some("ghost"));
         assert!(
             matches!(
-                resolve_live_adapter(&selection, |_| Some("secret".to_owned())),
+                resolve_live_adapter(&selection, |_, _| Ok("secret".to_owned())),
                 LiveResolve::Failed(ErrorCategory::InvalidInput, _)
             ),
             "a dangling selection must fail loudly instead of serving the demo"
@@ -10606,14 +10716,18 @@ mod cov_live_wiring {
         let selection = selection_with(Some("m0"));
         assert!(
             matches!(
-                resolve_live_adapter(&selection, |_| None),
+                resolve_live_adapter(&selection, |_, credential| {
+                    nxa_config::resolve_with(credential, |_| None)
+                }),
                 LiveResolve::Failed(ErrorCategory::Authentication, _)
             ),
             "without a credential the run fails; it must not silently fake"
         );
         assert!(
             matches!(
-                resolve_live_adapter(&selection, |_| Some(String::new())),
+                resolve_live_adapter(&selection, |_, credential| {
+                    nxa_config::resolve_with(credential, |_| Some(String::new()))
+                }),
                 LiveResolve::Failed(ErrorCategory::Authentication, _)
             ),
             "an empty credential value counts as missing"
@@ -10623,7 +10737,7 @@ mod cov_live_wiring {
     #[test]
     fn present_credential_resolves_the_live_adapter_without_network() {
         let selection = selection_with(Some("m0"));
-        match resolve_live_adapter(&selection, |_| Some("secret".to_owned())) {
+        match resolve_live_adapter(&selection, |_, _| Ok("secret".to_owned())) {
             LiveResolve::Live(adapter) => {
                 assert_eq!(adapter.model(), "demo-model");
                 assert!(
@@ -10636,6 +10750,51 @@ mod cov_live_wiring {
                 panic!("a complete selection must resolve: {message}")
             }
         }
+    }
+
+    #[test]
+    fn stored_credential_beside_a_non_default_config_path_resolves_the_main_adapter() {
+        let directory = test_directory("stored-credential");
+        let config_path = directory.join("provider.json");
+        std::fs::write(
+            directory.join("credentials.json"),
+            r#"{"demo-provider":"from-file"}"#,
+        )
+        .expect("credentials file written");
+        let mut config = UserConfig::default_config();
+        let profile = nxa_config::ProviderProfile::new(
+            "demo-provider",
+            "Demo provider",
+            nxa_config::AdapterKind::Direct,
+            Some("https://example.invalid".to_owned()),
+            nxa_config::CredentialRef::stored("demo-provider").expect("credential reference"),
+            "demo-model",
+        )
+        .expect("test provider profile is valid");
+        config.add_provider(profile).expect("provider admits");
+        config
+            .add_model(
+                nxa_config::ModelEntry::new("m0", "demo-provider", "demo-model")
+                    .expect("test model entry is valid"),
+            )
+            .expect("model admits");
+        let selection = LiveSelection {
+            config,
+            config_path: Some(config_path),
+            provider_settings: Default::default(),
+            active_model: Some("m0".to_owned()),
+            demo: false,
+            pending_run: None,
+            pending_run_id: None,
+        };
+        match resolve_live_adapter_with_config(&selection) {
+            LiveResolve::Live(adapter) => assert_eq!(adapter.model(), "demo-model"),
+            LiveResolve::Demo => panic!("a configured selection is not the demo"),
+            LiveResolve::Failed(_, message) => {
+                panic!("the stored credential beside the document must resolve: {message}")
+            }
+        }
+        std::fs::remove_dir_all(directory).expect("temporary directory removed");
     }
 
     #[test]
@@ -10659,6 +10818,7 @@ mod cov_live_wiring {
         config.add_model(entry).expect("model admits");
         let selection = LiveSelection {
             config,
+            config_path: None,
             provider_settings: Default::default(),
             active_model: Some("m0".to_owned()),
             demo: true,
@@ -10667,7 +10827,7 @@ mod cov_live_wiring {
         };
         assert!(
             matches!(
-                resolve_live_adapter(&selection, |_| Some("secret".to_owned())),
+                resolve_live_adapter(&selection, |_, _| Ok("secret".to_owned())),
                 LiveResolve::Failed(ErrorCategory::InvalidInput, _)
             ),
             "an endpoint the adapter rejects fails instead of faking"

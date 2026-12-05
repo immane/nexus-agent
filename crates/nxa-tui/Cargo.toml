@@ -10,6 +10,7 @@ demo = ["dep:nxa-fakes"]
 low-value-tests = []
 container = [
     "nxa-runtime/container",
+    "nxa-bootstrap/container",
     "dep:nxa-container",
     "nxa-container/container-worker",
     "nxa-container/container-keeper",
@@ -47,6 +48,10 @@ nxa-session = { path = "../nxa-session" }
 # one crate, so the TUI never parses or rewrites the document itself and
 # cannot end up with a second representation of it.
 nxa-config = { path = "../nxa-config" }
+# Shared production assembly: settings loading, store opening, provider
+# admission/credential resolution, and built-in tool composition. The TUI
+# keeps only its own CLI, per-run selection, runtime construction, and UI.
+nxa-bootstrap = { path = "../nxa-bootstrap" }
 # Scripted fakes, used ONLY by the `nxa-tui` binary demo wiring
 # (self-identifying M0-test stand-in, never real configuration). Optional so
 # release builds without `demo` do not depend on the crate.

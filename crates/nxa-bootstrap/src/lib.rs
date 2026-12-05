@@ -66,12 +66,12 @@ pub enum BootstrapNotice {
 impl std::fmt::Display for BootstrapNotice {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoConfigurationPath => formatter.write_str(
-                "nxa-server: no configuration path is available; using built-in defaults",
-            ),
+            Self::NoConfigurationPath => {
+                formatter.write_str("no configuration path is available; using built-in defaults")
+            }
             Self::MissingConfigurationFile(path) => write!(
                 formatter,
-                "nxa-server: no configuration file at {}; using built-in defaults",
+                "no configuration file at {}; using built-in defaults",
                 path.display()
             ),
         }
@@ -94,6 +94,19 @@ pub struct LoadedConfiguration {
 }
 
 impl LoadedConfiguration {
+    /// Returns the loaded user configuration document.
+    #[must_use]
+    pub fn config(&self) -> &UserConfig {
+        &self.config
+    }
+
+    /// Returns the path the user configuration was read from, when one was
+    /// selected. A missing file still reports its resolved path.
+    #[must_use]
+    pub fn config_path(&self) -> Option<&Path> {
+        self.config_path.as_deref()
+    }
+
     /// Returns the effective operational settings.
     #[must_use]
     pub fn settings(&self) -> &EffectiveSettings {

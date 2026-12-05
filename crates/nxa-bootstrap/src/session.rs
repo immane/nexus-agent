@@ -56,6 +56,8 @@ pub enum SessionBuildErrorKind {
     Unavailable,
     /// The selected provider credential cannot be resolved.
     CredentialUnavailable,
+    /// The selected adapter does not satisfy the runtime requirements.
+    UnsupportedCapability,
     /// Host assembly failed.
     Internal,
 }
@@ -314,6 +316,20 @@ pub fn adapter_satisfies_requirements(
         })
 }
 
+fn admit_capabilities(
+    capabilities: &ProviderCapabilities,
+    limits: &Limits,
+) -> Result<(), SessionBuildError> {
+    if adapter_satisfies_requirements(capabilities, limits) {
+        Ok(())
+    } else {
+        Err(SessionBuildError::new(
+            SessionBuildErrorKind::UnsupportedCapability,
+            "provider capabilities do not satisfy runtime requirements",
+        ))
+    }
+}
+
 /// A fully admitted provider selection whose context discovery has not run
 /// yet, so the caller can release its configuration lock first.
 pub struct SelectedProvider {
@@ -399,11 +415,7 @@ where
             "saved API keys require HTTPS or a literal loopback address",
         ));
     }
-    if !adapter_satisfies_requirements(&adapter.capabilities(), limits) {
-        return Err(invalid(
-            "provider capabilities do not satisfy runtime requirements",
-        ));
-    }
+    admit_capabilities(&adapter.capabilities(), limits)?;
     Ok(SelectedProvider {
         profile,
         entry,
@@ -609,6 +621,28 @@ mod tests {
         let mut capabilities = adapter.capabilities();
         capabilities.tool_calls = false;
         assert!(!adapter_satisfies_requirements(&capabilities, &limits));
+    }
+
+    #[test]
+    fn unsatisfied_capabilities_are_unsupported_capability() {
+        let mut capabilities = nxa_openai::OpenAiProvider::new(
+            "https://example.invalid",
+            CredentialRef::env_var("NXA_BOOTSTRAP_UNIT_ABSENT_9F2C").expect("valid"),
+            "m",
+        )
+        .expect("adapter builds")
+        .capabilities();
+        capabilities.tool_calls = false;
+        assert!(!adapter_satisfies_requirements(
+            &capabilities,
+            &server_limits()
+        ));
+        let error = failure(admit_capabilities(&capabilities, &server_limits()));
+        assert_eq!(error.kind(), SessionBuildErrorKind::UnsupportedCapability);
+        assert_eq!(
+            error.message(),
+            "provider capabilities do not satisfy runtime requirements"
+        );
     }
 
     #[test]

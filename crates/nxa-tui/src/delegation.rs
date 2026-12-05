@@ -361,13 +361,9 @@ pub(crate) fn child_resolver(
     user_config: SharedUserConfig,
     allowed_models: Vec<String>,
 ) -> Result<Arc<ChildResolver>, AgentError> {
-    let credentials = {
+    let config_path = {
         let document = user_config.lock().expect("user configuration lockable");
-        document
-            .path
-            .as_ref()
-            .map(|path| path.with_file_name("credentials.json"))
-            .or_else(nxa_config::credentials_path)
+        document.path.clone()
     };
     Ok(Arc::new(
         move |selection: &LiveSelection, requested, thinking| {
@@ -404,9 +400,10 @@ pub(crate) fn child_resolver(
                     "delegation model or inherited thinking is unsupported"
                 }
             })?;
-            let credential = nxa_config::resolve_credential_at(
+            let credential = crate::resolve_tui_credential(
+                &selection.config,
+                config_path.as_deref(),
                 &selected.provider.credential,
-                credentials.as_deref(),
             )
             .map_err(|_| "delegation provider credential is unavailable")?;
             Ok(Arc::new(adapter.with_resolved_credential(credential))

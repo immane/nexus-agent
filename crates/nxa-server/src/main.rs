@@ -318,7 +318,7 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
         }
         BootstrapError::InvalidOperationalSettings { error, notices } => {
             for notice in notices {
-                eprintln!("{notice}");
+                eprintln!("nxa-server: {notice}");
             }
             eprintln!("nxa-server: invalid operational settings ({error})");
             2
@@ -503,7 +503,7 @@ fn main() {
     };
     let mut loaded = load_configuration(&request).unwrap_or_else(|error| bootstrap_failure(error));
     for notice in loaded.take_notices() {
-        eprintln!("{notice}");
+        eprintln!("nxa-server: {notice}");
     }
     print_config_check(loaded.settings(), check_config, print_effective_config);
     #[cfg(all(
