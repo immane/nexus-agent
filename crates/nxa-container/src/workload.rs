@@ -1220,13 +1220,13 @@ mod tests {
             },
             nxa_config::ToolsSettings {
                 network_access: true,
-                list_entry_limit: 10001,
+                list_entry_limit: nxa_core::LIST_ENTRY_LIMIT + 1,
                 search_file_bytes: 1,
             },
             nxa_config::ToolsSettings {
                 network_access: true,
                 list_entry_limit: 1,
-                search_file_bytes: 1048577,
+                search_file_bytes: nxa_core::SEARCH_FILE_BYTES + 1,
             },
         ] {
             let error = tool_registrations_with_settings(

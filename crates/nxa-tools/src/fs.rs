@@ -6,12 +6,18 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use nxa_core::{
-    AgentError, EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION, RetryGuidance,
-    ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
+    AgentError, EffectState, ErrorCategory, Evidence, ExecutionStatus, LIST_ENTRY_LIMIT,
+    M0_REVISION, RetryGuidance, SEARCH_FILE_BYTES, ToolCall, ToolContext, ToolId, ToolOutcome,
+    ToolPort, ToolSpec,
 };
 
+use crate::contract::{
+    READ_CHUNK_BYTES, continuation_page, read_page, read_page_capacity, utf8_prefix,
+};
 use crate::fs_access::{BoundRoot, EntryKey, FileStamp, open_patch_source};
 use crate::ownership::{Claim, EditAttempt, MutationOwnership};
+
+pub use crate::contract::{LIST_SCHEMA, READ_SCHEMA, SEARCH_SCHEMA, valid_read_arguments};
 
 /// Tool name. Matches the policy auto-read set, so scoped reads stay
 /// automatic under the same authorization as the fake reader.
@@ -22,49 +28,6 @@ pub const HOST_LIST_TOOL: &str = "host_list";
 pub const HOST_SEARCH_TOOL: &str = "host_search";
 /// Tool name for approval-gated exact text replacement.
 pub const HOST_PATCH_TOOL: &str = "host_patch";
-
-/// Closed input schema for bounded, zero-based byte pages (not line offsets).
-/// The runtime schema subset has no `integer` type; `read_page` enforces it.
-pub const READ_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"number","minimum":0,"maximum":9223372036854775807},"limit":{"type":"number","minimum":4,"maximum":16384}},"required":["path"],"additionalProperties":false}"#;
-
-/// Shared closed validation for host adapters and the container wire protocol.
-pub fn valid_read_arguments(value: &serde_json::Value) -> bool {
-    read_page(value).is_some()
-}
-
-fn nonnegative_integer(value: &serde_json::Value) -> Option<u64> {
-    if let Some(integer) = value.as_u64() {
-        return Some(integer);
-    }
-    let number = value.as_f64()?;
-    // i64::MAX rounds up to 2^63 as f64; an exclusive bound avoids
-    // accepting an out-of-range float through a saturating cast.
-    ((0.0..9_223_372_036_854_775_808.0).contains(&number) && number.fract() == 0.0)
-        .then_some(number as u64)
-}
-
-fn read_page(value: &serde_json::Value) -> Option<(u64, usize)> {
-    let object = value.as_object()?;
-    if !object.get("path")?.is_string()
-        || object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "offset" | "limit"))
-    {
-        return None;
-    }
-    let offset = match object.get("offset") {
-        Some(value) => nonnegative_integer(value)?,
-        None => 0,
-    };
-    let limit = match object.get("limit") {
-        Some(value) => usize::try_from(nonnegative_integer(value)?).ok()?,
-        None => 8192,
-    };
-    (offset <= i64::MAX as u64 && (4..=16384).contains(&limit)).then_some((offset, limit))
-}
-
-/// Read chunk size in bytes. Cancellation is observed between chunks.
-const READ_CHUNK_BYTES: usize = 65_536;
 
 fn tool_error(category: ErrorCategory, message: &'static str) -> AgentError {
     AgentError::new(category, message, RetryGuidance::DoNotRetry)
@@ -173,14 +136,13 @@ impl ScopedReader {
             .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
         // Reserve the largest possible continuation header before reading so
         // later budget enforcement cannot remove source bytes behind a cursor.
-        let header_bytes = format!("[more; next_offset={}]\n", offset + limit as u64).len();
-        let capacity = limit.min(context.output_budget_bytes().saturating_sub(header_bytes));
-        if capacity < 4 {
+        let Some(capacity) = read_page_capacity(offset, limit, context.output_budget_bytes())
+        else {
             return Err(tool_error(
                 ErrorCategory::ResourceLimit,
                 "read output budget is too small",
             ));
-        }
+        };
         file.seek(SeekFrom::Start(offset))
             .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
         // One probe byte establishes more; the source prefix is validated
@@ -203,28 +165,15 @@ impl ScopedReader {
         }
         let more = bytes.len() > capacity;
         bytes.truncate(capacity);
-        let text = match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(error) if more && error.utf8_error().error_len().is_none() => {
-                // A bounded read can end inside the last UTF-8 character.
-                // Reject actual invalid bytes, but retain the valid prefix
-                // when the only invalidity is our deliberate cut.
-                let end = error.utf8_error().valid_up_to();
-                let mut bytes = error.into_bytes();
-                bytes.truncate(end);
-                String::from_utf8(bytes).expect("validated UTF-8 prefix")
-            }
-            Err(_) => {
-                return Err(tool_error(
-                    ErrorCategory::InvalidInput,
-                    "file is not valid text",
-                ));
-            }
+        let Some(text) = utf8_prefix(bytes, more) else {
+            return Err(tool_error(
+                ErrorCategory::InvalidInput,
+                "file is not valid text",
+            ));
         };
         context.check_active()?;
         if more {
-            let next = offset + text.len() as u64;
-            Ok((format!("[more; next_offset={next}]\n{text}"), true))
+            Ok((continuation_page(offset, &text), true))
         } else {
             Ok((text, false))
         }
@@ -341,13 +290,6 @@ impl ToolPort for ScopedReader {
             .expect("valid read output budget")
     }
 }
-
-/// Closed input schema for directory listing.
-pub const LIST_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#;
-/// Closed input schema for recursive text search.
-pub const SEARCH_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"query":{"type":"string"}},"required":["path","query"],"additionalProperties":false}"#;
-const SEARCH_FILE_BYTES: u64 = 1_048_576;
-const LIST_ENTRY_LIMIT: usize = 10_000;
 
 /// Root-jailed directory listing tool. Lists direct children only.
 pub struct ScopedLister {

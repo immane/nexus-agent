@@ -12,6 +12,7 @@ mod fs_scope;
 mod fs_write;
 #[cfg(target_os = "linux")]
 mod linux_replacement_metadata;
+mod tool_contract;
 #[cfg(all(
     target_os = "windows",
     target_arch = "x86_64",

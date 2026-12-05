@@ -178,7 +178,7 @@ fn project_image_previews_require_authentication_and_stay_inside_the_session_pro
     std::fs::write(root.join("outside.png"), png).unwrap();
     std::fs::write(root.join("default.png"), png).unwrap();
     let large = std::fs::File::create(project.join("big.png")).unwrap();
-    large.set_len(4 * 1024 * 1024 + 1).unwrap();
+    large.set_len(nxa_core::IMAGE_MAX_BYTES + 1).unwrap();
     std::os::unix::fs::symlink(root.join("outside.png"), project.join("link.png")).unwrap();
     std::fs::hard_link(root.join("outside.png"), project.join("hard.png")).unwrap();
     let port = spawn(development_server(&root, None));

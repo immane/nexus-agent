@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 use nxa_core::{ApprovedScope, CancellationToken};
 
 use super::*;
-
-const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_RESULTS: usize = 80;
+use crate::contract::{
+    BROWSE_RESULT_LIMIT, BROWSE_SCAN_LIMIT, IMAGE_MAX_BYTES, MAX_PATH_LEN, MAX_QUERY_LEN,
+    image_extension, image_matches,
+};
 
 pub struct ProjectImageReader {
     roots: Roots,
@@ -22,8 +23,8 @@ impl ProjectImageReader {
     }
 
     pub fn browse(&self, directory: &str, query: &str) -> Option<Vec<(String, bool)>> {
-        if directory.len() > 4096
-            || query.len() > 256
+        if directory.len() > MAX_PATH_LEN
+            || query.len() > MAX_QUERY_LEN
             || directory.contains('\\')
             || !safe(directory)
             || !safe(query)
@@ -50,7 +51,7 @@ impl ProjectImageReader {
         if initial.blocks(&actual, directory.identity()) {
             return None;
         }
-        let entries = directory.list(MAX_DIRECTORY_SCAN_ENTRIES).ok()?.entries;
+        let entries = directory.list(BROWSE_SCAN_LIMIT).ok()?.entries;
         let protection = Protection::capture(&project, &home, &context).ok()?;
         if directory.actual_path().ok()? != actual
             || protection.blocks(&actual, directory.identity())
@@ -82,48 +83,35 @@ impl ProjectImageReader {
             }
         }
         results.sort_unstable_by(|(a, ad), (b, bd)| bd.cmp(ad).then_with(|| a.cmp(b)));
-        results.truncate(MAX_RESULTS);
+        results.truncate(BROWSE_RESULT_LIMIT);
         Some(results)
     }
 
     /// The Server returns these bytes with an opaque content type; the Web
     /// client decodes them as an image, never as a document.
     pub fn read(&self, raw: &str) -> Option<Vec<u8>> {
-        if raw.is_empty() || raw.len() > 4096 || !safe(raw) {
+        if raw.is_empty() || raw.len() > MAX_PATH_LEN || !safe(raw) {
             return None;
         }
         let path = Path::new(raw.strip_prefix("./").unwrap_or(raw));
-        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "svg") {
-            return None;
-        }
+        let extension = image_extension(path)?;
         let context = context();
         let project = self.roots.project.bind().ok()?;
         let home = self.roots.home.bind().ok()?;
         let protection = Protection::capture(&project, &home, &context).ok()?;
         let bytes = read_verified(&project, &home, path, &protection, &context, |file, _| {
             let mut bytes = Vec::new();
-            file.take(MAX_IMAGE_BYTES + 1)
+            file.take(IMAGE_MAX_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .map_err(file_error)?;
             context.check_active()?;
             Ok(bytes)
         })
         .ok()?;
-        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        if bytes.len() as u64 > IMAGE_MAX_BYTES {
             return None;
         }
-        let matches_image = match extension.as_str() {
-            "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-            "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-            "svg" => std::str::from_utf8(&bytes).is_ok_and(|text| {
-                let text = text.trim_start_matches('\u{feff}').trim_start();
-                text.starts_with('<') && text.contains("<svg")
-            }),
-            _ => false,
-        };
-        matches_image.then_some(bytes)
+        image_matches(&extension, &bytes).then_some(bytes)
     }
 }
 

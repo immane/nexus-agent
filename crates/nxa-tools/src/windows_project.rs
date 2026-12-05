@@ -27,7 +27,8 @@ use nxa_permissions::{HOME_CREDENTIAL_PATHS, ROOT_ENV_PATHS};
 use nxa_windows::ntfs::{BoundRoot, FileIdentity, MAX_DIRECTORY_SCAN_ENTRIES, OpenedFile};
 
 use crate::windows_read::{
-    HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, read_page, read_text_page,
+    HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, SEARCH_SCHEMA, read_page,
+    read_text_page,
 };
 
 /// Registers only project-local `host_read` and `host_list` on Windows.
