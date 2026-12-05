@@ -68,14 +68,18 @@ fn mock(replies: Vec<String>) -> Mock {
             captured.lock().unwrap().push(read_request(&mut stream));
             stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").unwrap();
             // Split inside JSON fields, argument escapes, and UTF-8 sequences.
-            for chunk in reply.as_bytes().chunks(17) {
-                stream
-                    .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
-                    .unwrap();
-                stream.write_all(chunk).unwrap();
-                stream.write_all(b"\r\n").unwrap();
+            // The adapter may stop reading early (for example at an output
+            // budget) and close; the next reply still needs this worker.
+            let written = reply.as_bytes().chunks(17).try_for_each(|chunk| {
+                stream.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())?;
+                stream.write_all(chunk)?;
+                stream.write_all(b"\r\n")
+            });
+            match written {
+                Ok(()) => finish_chunked_response(&mut stream).unwrap(),
+                Err(error) if client_closed(&error) => {}
+                Err(error) => panic!("mock response write: {error}"),
             }
-            finish_chunked_response(&mut stream).unwrap();
         }
     });
     Mock {
@@ -85,18 +89,18 @@ fn mock(replies: Vec<String>) -> Mock {
     }
 }
 
+fn client_closed(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+    )
+}
+
 fn finish_chunked_response(writer: &mut impl Write) -> std::io::Result<()> {
     // All SSE payload bytes, including [DONE], have already been written.
     // The adapter may finish there and close before the HTTP terminator arrives.
     match writer.write_all(b"0\r\n\r\n") {
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-            ) =>
-        {
-            Ok(())
-        }
+        Err(error) if client_closed(&error) => Ok(()),
         result => result,
     }
 }
