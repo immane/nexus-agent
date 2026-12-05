@@ -1,15 +1,34 @@
 //! Bounded literal project search using the same handle-bound read checks
 //! as `host_read`; PowerShell and ambient filesystem reads are not involved.
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
+
+use nxa_core::{SEARCH_SCAN_ENTRY_LIMIT, SEARCH_TOTAL_READ_BYTES};
+
+use crate::contract::{SEARCH_READ_BUDGET_STOP, SEARCH_SCAN_BUDGET_STOP};
 
 use super::*;
-
-const TOTAL_READ_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn windows_workspace_search_tool(
     root: &Path,
     settings: &ToolsSettings,
+) -> Result<ToolRegistration, AgentError> {
+    windows_workspace_search_tool_with_budgets(
+        root,
+        settings,
+        SEARCH_SCAN_ENTRY_LIMIT,
+        SEARCH_TOTAL_READ_BYTES,
+    )
+}
+
+/// Search with explicit search-wide budgets. Production passes the shared
+/// constants; tests use smaller values to exercise both stops.
+#[doc(hidden)]
+pub fn windows_workspace_search_tool_with_budgets(
+    root: &Path,
+    settings: &ToolsSettings,
+    scan_entries: usize,
+    total_read_bytes: u64,
 ) -> Result<ToolRegistration, AgentError> {
     settings
         .validate()
@@ -21,7 +40,8 @@ pub fn windows_workspace_search_tool(
     )?;
     Ok(ToolRegistration::read(Arc::new(ProjectSearch {
         roots: bind_roots(root, &profile()?, true)?,
-        scan_limit: settings.list_entry_limit.min(MAX_DIRECTORY_SCAN_ENTRIES),
+        scan_entries,
+        total_read_bytes,
         file_bytes: settings.search_file_bytes as usize,
         spec,
     })))
@@ -29,7 +49,8 @@ pub fn windows_workspace_search_tool(
 
 struct ProjectSearch {
     roots: Roots,
-    scan_limit: usize,
+    scan_entries: usize,
+    total_read_bytes: u64,
     file_bytes: usize,
     spec: ToolSpec,
 }
@@ -40,7 +61,7 @@ impl ToolPort for ProjectSearch {
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
-        match self.run(call, context) {
+        match self.run(call, context, self.scan_entries, self.total_read_bytes) {
             Ok((content, truncated)) => ToolOutcome::from_bounded_content(
                 ExecutionStatus::Succeeded,
                 EffectState::KnownNotApplied,
@@ -55,7 +76,13 @@ impl ToolPort for ProjectSearch {
 }
 
 impl ProjectSearch {
-    fn run(&self, call: &ToolCall, context: &ToolContext) -> Result<(String, bool), AgentError> {
+    fn run(
+        &self,
+        call: &ToolCall,
+        context: &ToolContext,
+        scan_entries: usize,
+        total_read_bytes: u64,
+    ) -> Result<(String, bool), AgentError> {
         let args: serde_json::Value =
             serde_json::from_str(call.args().as_str()).map_err(|_| invalid_arguments())?;
         let args = args
@@ -84,14 +111,20 @@ impl ProjectSearch {
             return Err(denied());
         }
         let mut pending = vec![base.clone()];
-        let mut remaining = self.scan_limit;
-        let mut read_bytes = TOTAL_READ_BYTES;
+        let mut remaining = scan_entries;
+        let mut read_bytes = total_read_bytes;
         let mut output = String::new();
         let mut truncated = false;
-        while let Some(path) = pending.pop() {
+        let mut stop = None;
+        'search: while let Some(path) = pending.pop() {
             context.check_active()?;
-            if remaining == 0 || read_bytes == 0 {
-                return Ok((output, true));
+            if remaining == 0 {
+                stop = Some(SEARCH_SCAN_BUDGET_STOP);
+                break;
+            }
+            if read_bytes == 0 {
+                stop = Some(SEARCH_READ_BUDGET_STOP);
+                break;
             }
             let mut directory = project.open_directory(&path).map_err(file_error)?;
             let mut listing = directory.list(remaining).map_err(file_error)?;
@@ -101,12 +134,9 @@ impl ProjectSearch {
             {
                 return Err(denied());
             }
-            truncated |= listing.truncated;
-            remaining = if listing.truncated {
-                0
-            } else {
-                remaining - listing.entries.len()
-            };
+            let scan_exhausted = listing.truncated;
+            truncated |= scan_exhausted;
+            remaining -= listing.scanned;
             listing.entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             for entry in listing.entries {
                 context.check_active()?;
@@ -126,9 +156,10 @@ impl ProjectSearch {
                     continue;
                 }
                 if read_bytes == 0 {
-                    return Ok((output, true));
+                    stop = Some(SEARCH_READ_BUDGET_STOP);
+                    break 'search;
                 }
-                let limit = (self.file_bytes + 1).min(read_bytes);
+                let limit = (self.file_bytes as u64 + 1).min(read_bytes);
                 let result = read_verified(
                     &project,
                     &home,
@@ -139,24 +170,32 @@ impl ProjectSearch {
                         if actual != entry_path {
                             return Err(denied());
                         }
+                        let file_size = file.seek(SeekFrom::End(0)).map_err(file_error)?;
+                        file.seek(SeekFrom::Start(0)).map_err(file_error)?;
                         let mut bytes = Vec::new();
                         let mut chunk = [0u8; 8192];
-                        while bytes.len() < limit {
+                        while (bytes.len() as u64) < limit {
                             context.check_active()?;
-                            let length = chunk.len().min(limit - bytes.len());
+                            let length = chunk.len().min(
+                                usize::try_from(limit - bytes.len() as u64).unwrap_or(usize::MAX),
+                            );
                             let count = file.read(&mut chunk[..length]).map_err(file_error)?;
                             if count == 0 {
                                 break;
                             }
-                            read_bytes -= count;
+                            read_bytes -= count as u64;
                             bytes.extend_from_slice(&chunk[..count]);
                         }
-                        Ok(bytes)
+                        Ok((bytes, file_size))
                     },
                 );
                 context.check_active()?;
-                let Ok(mut bytes) = result else { continue };
-                let partial = bytes.len() == limit;
+                let Ok((mut bytes, file_size)) = result else {
+                    continue;
+                };
+                let partial = bytes.len() as u64 == limit;
+                let stopped_by_total =
+                    read_bytes == 0 && limit < self.file_bytes as u64 + 1 && file_size > limit;
                 truncated |= partial;
                 bytes.truncate(self.file_bytes);
                 // A byte-limited cut can end inside a UTF-8 code point.
@@ -165,9 +204,19 @@ impl ProjectSearch {
                     Err(error) if partial && error.error_len().is_none() => {
                         std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid prefix")
                     }
-                    Err(_) => continue,
+                    Err(_) => {
+                        if stopped_by_total {
+                            stop = Some(SEARCH_READ_BUDGET_STOP);
+                            break 'search;
+                        }
+                        continue;
+                    }
                 };
                 if text.contains('\0') {
+                    if stopped_by_total {
+                        stop = Some(SEARCH_READ_BUDGET_STOP);
+                        break 'search;
+                    }
                     continue;
                 }
                 let relative = entry_path.strip_prefix(&base).map_err(|_| denied())?;
@@ -186,7 +235,19 @@ impl ProjectSearch {
                     output.push_str(line);
                     output.push('\n');
                 }
+                if stopped_by_total {
+                    stop = Some(SEARCH_READ_BUDGET_STOP);
+                    break 'search;
+                }
             }
+            if scan_exhausted {
+                stop = Some(SEARCH_SCAN_BUDGET_STOP);
+                break;
+            }
+        }
+        if let Some(marker) = stop {
+            output.push_str(marker);
+            truncated = true;
         }
         Ok((output, truncated))
     }

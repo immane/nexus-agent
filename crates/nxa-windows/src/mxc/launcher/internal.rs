@@ -10,7 +10,10 @@ use crate::ntfs::{BoundRoot, EphemeralFile, FileIdentity, PrivateDirectory};
 use super::executor::VerifiedExecutor;
 use super::protection::InternalProtection;
 use super::staging::hold_regular_file;
-use super::{Completion, Mode, PROBE_TIMEOUT, executor_command, run_controlled, validate_probe};
+use super::{
+    Completion, MAX_PROBE_BYTES, Mode, PROBE_TIMEOUT, executor_command, run_controlled,
+    validate_probe,
+};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
@@ -115,20 +118,30 @@ pub fn run_internal(
     staging: &InternalStaging,
     protection: &InternalProtection,
     request: &ProcessRequest<'_>,
+    capture_limit: usize,
     deadline: Instant,
     cancelled: impl Fn() -> bool,
 ) -> Result<InternalOutput, InternalFailure> {
     run_with_private_root(
-        executor, staging, protection, request, None, deadline, cancelled,
+        executor,
+        staging,
+        protection,
+        request,
+        None,
+        capture_limit,
+        deadline,
+        cancelled,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_with_private_root(
     executor: &Path,
     staging: &InternalStaging,
     protection: &InternalProtection,
     request: &ProcessRequest<'_>,
     private_root: Option<&BoundRoot>,
+    capture_limit: usize,
     deadline: Instant,
     cancelled: impl Fn() -> bool,
 ) -> Result<InternalOutput, InternalFailure> {
@@ -233,9 +246,12 @@ pub(crate) fn run_with_private_root(
                     .env("LOCALAPPDATA", request.local_app_data);
             }
         }
-        let result = run_controlled(&mut probe, remaining()?.min(PROBE_TIMEOUT), |_, _| {
-            Ok(cancelled())
-        });
+        let result = run_controlled(
+            &mut probe,
+            remaining()?.min(PROBE_TIMEOUT),
+            MAX_PROBE_BYTES,
+            |_, _| Ok(cancelled()),
+        );
         remaining()?;
         let result = result.map_err(|_| Refused)?;
         if result.completion != Completion::Exited {
@@ -246,8 +262,8 @@ pub(crate) fn run_with_private_root(
         snapshot.verify().map_err(|_| Refused)?;
         let budget = remaining()?;
         launch_attempted = true;
-        let output =
-            run_controlled(&mut launch, budget, |_, _| Ok(cancelled())).map_err(|_| Unconfirmed)?;
+        let output = run_controlled(&mut launch, budget, capture_limit, |_, _| Ok(cancelled()))
+            .map_err(|_| Unconfirmed)?;
         Ok(InternalOutput {
             completion: match output.completion {
                 Completion::Exited => InternalCompletion::Exited {

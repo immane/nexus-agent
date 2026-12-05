@@ -94,7 +94,10 @@ pub use windows_project::{ProjectImageReader, project_read_tools, windows_worksp
     target_env = "msvc",
     feature = "windows-exec-beta"
 ))]
-pub use windows_project::{windows_workspace_create_tool, windows_workspace_search_tool};
+pub use windows_project::{
+    windows_workspace_create_tool, windows_workspace_search_tool,
+    windows_workspace_search_tool_with_budgets,
+};
 
 #[cfg(all(
     target_os = "windows",

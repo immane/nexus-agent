@@ -20,7 +20,6 @@ use super::{
     BoundRoot, FileIdentity, check_status, file_identity, names, open_directory, split_child,
 };
 
-pub const MAX_DIRECTORY_SCAN_ENTRIES: usize = 4096;
 const PAGE_WORDS: usize = 2048;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,6 +31,9 @@ pub struct DirectoryEntry {
 #[derive(Debug, PartialEq, Eq)]
 pub struct DirectoryListing {
     pub entries: Vec<DirectoryEntry>,
+    /// Raw entries counted against the caller's scan budget (dot entries are
+    /// excluded), including entries filtered from `entries`.
+    pub scanned: usize,
     /// One more entry was observed after the scan budget was consumed, even
     /// if that entry itself would not be returned by the filters.
     pub truncated: bool,
@@ -39,8 +41,9 @@ pub struct DirectoryListing {
 
 impl BoundRoot {
     /// List the root (`""`) or a bound relative directory, without following
-    /// reparse points. `scan_limit` is 1..=4096 and counts raw entries except
-    /// dot entries, including entries filtered from the returned names.
+    /// reparse points. `scan_limit` counts raw entries except dot entries,
+    /// including entries filtered from the returned names. The caller owns
+    /// the budget; any limit of at least one is accepted.
     ///
     /// The result is not a snapshot. Callers still filter protected locations
     /// and revalidate names and objects before using them.
@@ -144,10 +147,10 @@ impl OpenedDirectory<'_> {
 }
 
 pub(super) fn check_limit(scan_limit: usize) -> io::Result<()> {
-    if !(1..=MAX_DIRECTORY_SCAN_ENTRIES).contains(&scan_limit) {
+    if scan_limit == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "NTFS directory scan limit must be between 1 and 4096",
+            "NTFS directory scan limit must be at least 1",
         ));
     }
     Ok(())
@@ -156,6 +159,7 @@ pub(super) fn check_limit(scan_limit: usize) -> io::Result<()> {
 pub(super) fn scan(directory: &File, limit: usize) -> io::Result<DirectoryListing> {
     let mut listing = DirectoryListing {
         entries: Vec::new(),
+        scanned: 0,
         truncated: false,
     };
     let mut scanned = 0;
@@ -203,6 +207,7 @@ pub(super) fn scan(directory: &File, limit: usize) -> io::Result<DirectoryListin
                 return Ok(listing);
             }
             scanned += 1;
+            listing.scanned = scanned;
             if record.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
                 && crate::path::valid_component(&record.name)
                 && !crate::path::is_staging_name(&record.name)

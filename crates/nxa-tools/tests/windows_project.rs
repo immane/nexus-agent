@@ -558,8 +558,98 @@ fn workspace_search_is_bounded_and_omits_protected_entries() -> io::Result<()> {
                 &context(1024),
             );
             assert_eq!(result.status(), ExecutionStatus::Succeeded);
-            assert!(result.is_truncated());
+            assert_eq!(result.content(), "src/main.txt:2:needle café\n");
+            assert!(!result.is_truncated());
             fs::remove_dir(project.join("portal"))?;
+            Ok(())
+        },
+    )
+}
+
+#[cfg(feature = "windows-exec-beta")]
+#[test]
+fn workspace_search_budgets_stop_with_shared_markers() -> io::Result<()> {
+    fixture(
+        "workspace_search_budgets_stop_with_shared_markers",
+        |base| {
+            let project = base.join("project");
+            fs::create_dir(&project)?;
+            let file = b"needle\n";
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                fs::write(project.join(name), file)?;
+            }
+            let settings = ToolsSettings::default();
+            let search = |scan_entries: usize, total_read_bytes: u64, context: &ToolContext| {
+                let registered = [nxa_tools::windows_workspace_search_tool_with_budgets(
+                    &project,
+                    &settings,
+                    scan_entries,
+                    total_read_bytes,
+                )
+                .unwrap()];
+                execute(
+                    &registered,
+                    "host_search",
+                    serde_json::json!({"path":".","query":"needle"}),
+                    context,
+                )
+            };
+
+            let scan = search(2, u64::MAX, &context(1024));
+            assert_eq!(scan.status(), ExecutionStatus::Succeeded);
+            assert!(scan.is_truncated());
+            assert_eq!(
+                scan.content()
+                    .lines()
+                    .filter(|line| line.ends_with(":needle"))
+                    .count(),
+                2
+            );
+            assert!(
+                scan.content()
+                    .ends_with("[search stopped: scan budget reached]\n")
+            );
+
+            let read = search(usize::MAX, file.len() as u64 + 3, &context(1024));
+            assert_eq!(read.status(), ExecutionStatus::Succeeded);
+            assert!(read.is_truncated());
+            assert_eq!(
+                read.content()
+                    .lines()
+                    .filter(|line| line.ends_with(":needle"))
+                    .count(),
+                1
+            );
+            assert!(
+                read.content()
+                    .ends_with("[search stopped: read budget reached]\n")
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn list_entry_limit_above_the_previous_scan_cap_is_accepted() -> io::Result<()> {
+    fixture(
+        "list_entry_limit_above_the_previous_scan_cap_is_accepted",
+        |base| {
+            let project = base.join("project");
+            fs::create_dir(&project)?;
+            fs::write(project.join("note.txt"), b"visible")?;
+            let settings = ToolsSettings {
+                list_entry_limit: 4_097,
+                ..ToolsSettings::default()
+            };
+            let registered = nxa_tools::project_read_tools(&project, &settings).unwrap();
+            let listing = call(&registered, "host_list", ".");
+            assert_eq!(
+                listing.status(),
+                ExecutionStatus::Succeeded,
+                "{}",
+                listing.content()
+            );
+            assert_eq!(listing.content(), "note.txt\n");
             Ok(())
         },
     )

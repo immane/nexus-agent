@@ -63,14 +63,10 @@ fn enumeration_is_bounded_and_restarts_on_each_call() -> io::Result<()> {
     }
     fs::create_dir(fixture.0.join("empty"))?;
     let root = BoundRoot::open(&fixture.0)?;
-    for limit in [0, 4097, usize::MAX] {
-        assert_eq!(
-            root.list_directory(Path::new(""), limit)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
-        );
-    }
+    assert_eq!(
+        root.list_directory(Path::new(""), 0).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
     let limited = root.list_directory(Path::new(""), 2)?;
     assert!(limited.truncated);
     assert_eq!(limited.entries.len(), 2);
@@ -78,6 +74,11 @@ fn enumeration_is_bounded_and_restarts_on_each_call() -> io::Result<()> {
     let complete = root.list_directory(Path::new(""), 4)?;
     assert!(!complete.truncated);
     assert_eq!(complete.entries.len(), 4);
+    for limit in [4_097, usize::MAX] {
+        let large = root.list_directory(Path::new(""), limit)?;
+        assert!(!large.truncated);
+        assert_eq!(large.entries.len(), 4);
+    }
     let empty = root.list_directory(Path::new("empty"), 1)?;
     assert!(!empty.truncated);
     assert!(empty.entries.is_empty());
