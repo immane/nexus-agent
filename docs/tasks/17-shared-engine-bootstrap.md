@@ -4,7 +4,12 @@
 current [native Windows milestone](16-windows-native-port.md) first. This task
 does not require waiting for Windows Stable. The wire revision, physical crate
 layout, winning binary layout, final installer format and measured package sizes
-are open until their respective gates below.
+are open until their respective gates below. Owner decisions D1–D5
+([Decided assembly differences](#decided-assembly-differences)) are accepted.
+Unified history through
+per-session locking is an owner-confirmed direction for a later, separate
+stage ([below](#unified-history-per-session-locking)); Stages 0–4 keep the
+current two stores.
 
 ## Target and stopping point
 
@@ -97,6 +102,81 @@ reason for extracting more is a second **production transport**. Start with
 ordinary functions/modules. Neither a new service framework nor a rewrite of
 the provider/tool ports is a prerequisite.
 
+### Shared tool contracts and platform limits
+
+The Windows Beta slice is merged at `d7e8fa9`; packaged Windows acceptance
+remains pending. Its tool wiring still duplicates contracts instead of owning
+them once. This belongs to the Bootstrap boundary: changing a page size,
+listing budget, search budget, preview limit or command-output cap must not
+require coordinated edits in both the Unix and Windows adapters.
+
+| Concern | Current drift |
+| --- | --- |
+| Read/list wire contract | `READ_SCHEMA`, `LIST_SCHEMA`, `read_page`, `read_text_page` and `READ_CHUNK_BYTES` exist in both [fs.rs](../../crates/nxa-tools/src/fs.rs) and [windows_read.rs](../../crates/nxa-tools/src/windows_read.rs). |
+| Project browsing and preview | Image-size, scan and result limits are repeated in [project_image.rs](../../crates/nxa-tools/src/project_image.rs) and [windows_project/preview.rs](../../crates/nxa-tools/src/windows_project/preview.rs). |
+| Defaults | [ToolsSettings](../../crates/nxa-config/src/settings.rs) and [fs.rs](../../crates/nxa-tools/src/fs.rs) both state the list/search defaults. Windows `host_list` caps at 4,096 although the shared setting allows 10,000. |
+| Search | Windows Beta `host_search` treats `list_entry_limit` as its directory scan budget and adds a 32 MiB total-read cap ([search.rs](../../crates/nxa-tools/src/windows_project/search.rs)); Unix search does neither. |
+| Command output | Windows MXC launch capture reuses the 16 KiB probe bound ([launcher.rs](../../crates/nxa-windows/src/mxc/launcher.rs)); Unix `host_exec` retains 64 KiB per stream and merges stderr ([exec.rs](../../crates/nxa-tools/src/exec.rs)). |
+| Writes | Windows remains create-only and does not register `host_patch`. These are security capabilities, not limit values, and stay outside this extraction. |
+
+Required ownership:
+
+1. One shared contract owns schemas, argument validation, paging and the
+   numeric hard caps/defaults used by all file tools. `ToolsSettings` remains
+   the only operator-facing configuration; it validates and carries the shared
+   values. Do not introduce a platform-specific config struct.
+2. Platform adapters own mechanisms and true platform bounds only: NTFS
+   handles and path semantics, Windows UTF-16 command-line and MXC request
+   limits, Unix descriptors and sandbox launch. They accept limits/budgets
+   from the contract or caller; they do not define product defaults.
+3. Search budgets are explicit. `list_entry_limit` must not silently reduce
+   search coverage on one platform. If Windows needs an additional total or
+   scan ceiling, put it in the shared contract or document it as a capability,
+   and apply it consistently.
+4. Probe and launch capture limits are separate values. A probe bound must not
+   become the command-output bound by accident.
+5. Tests derive boundary values from the shared contract instead of repeating
+   platform numbers.
+
+Migration order:
+
+1. Behavior-neutral extraction: move duplicated schemas, paging, preview
+   constants and defaults; pass budgets into platform APIs. No user-visible
+   limit or policy change in this step.
+2. Limit alignment: fix launch capture, `host_list`, search coupling and total
+   caps, and any other drift found by contract tests.
+3. Keep existing-file replacement, `host_patch` and object-aware hard-link
+   isolation as separate security work. Do not describe those gaps as
+   configuration differences.
+
+`nxa-config` cannot depend on `nxa-tools` (the dependency runs the other way),
+so dependency-free numeric caps/defaults belong in `nxa-core`; the internal
+`nxa-tools` contract can own schemas and paging and re-export the numeric
+values. Container adapters already receive `ToolsSettings` and must consume
+the same contract rather than adding a third copy.
+
+### Decided assembly differences
+
+A comparison of Server `session_tools`/`select_provider` with TUI
+`resolve_live_adapter`/`build_live_runtime_with_store` found the differences
+below. The owner accepted these resolutions. Stage 1 stays behavior-neutral
+for Server; each resolution is applied when TUI joins Bootstrap in Stage 1b,
+unless stated otherwise.
+
+| ID | Difference | Decision | Consequence to verify |
+| --- | --- | --- | --- |
+| D1 | Server shares one `MutationOwnership` across its sessions ([server.rs](../../crates/nxa-server/src/server.rs) `session_tools`); TUI slots build development tools without it, so concurrent slots have no shared edit coordination. | Every backend process owns one table shared by all of its sessions/slots; Bootstrap always supplies it. It still does not coordinate separate processes. | A second concurrent TUI mutation of the same target is rejected explicitly instead of proceeding. |
+| D2 | TUI admits only adapters with text, streaming, tool calls and sufficient context/output limits (`admit_adapter`); Server has no equivalent check at session creation. | Apply the admission check in the shared provider construction for both transports. TUI keeps its fixed run-independent capability declaration, which is intentional. | Server rejects an unsuitable model at session creation with a defined status; current OpenAI adapters still pass (pin with a test). |
+| D3 | Server resolves the credential from the configured location (or Windows store), injects it into the adapter and fails before the session exists; it also enforces the Windows saved-key HTTPS/loopback rule. TUI checks only that a credential exists, then the main adapter re-resolves from the default location at send time, while Helper children resolve beside the configuration file. | One function resolves the credential from one source, applies the saved-key rule and injects the value. Server calls it at session creation; TUI calls it when a run is accepted. Validation order becomes the same on both paths. | With a non-default `--config`, the TUI main run uses the same credential source as its Helpers; record this as a fix. Server credential errors and timing are unchanged. |
+| D4 | Server, TUI and `nxa config` each write the whole configuration document from their own in-memory copy. | Cross-process lock, then read latest, apply the intended change, save and refresh the in-memory copy. See [Storage and shared configuration](#storage-and-shared-configuration). | No lost update between recents and a concurrent provider edit. |
+| D5 | Without an intermediate step, TUI keeps its own assembly until Stage 3. | Add Stage 1b: TUI calls Bootstrap in-process behind a TUI-side Backend interface before any stdio work. | Duplicated assembly is removed even if Stage 2 measurements block the stdio migration. |
+
+Other differences are transport-specific inputs to Bootstrap, not drift, and
+stay unchanged: Server's scripted provider for a session without a selected
+provider, scripted-tool admission, TUI's deferred context-window discovery,
+Server-only plugins, Helper enablement rules, project images, TUI local
+reasoning display and diagnostics, and container/workspace preconditions.
+
 ## Compatibility matrix
 
 | Surface | Behavior that must survive the change |
@@ -105,28 +185,105 @@ the provider/tool ports is a prerequisite.
 | App/Web + Server | Keep loopback-only serving, auth required for real tools/configured providers, same-origin checks, one-use desktop login, current URL/assets, API bodies/statuses, SSE sequencing, one subscriber per session and snapshot recovery. Preserve health, project selection, queue/steer, `/btw`, eligible Helpers and plugins. Closing a browser tab does not cancel a run; quitting/restarting the owning launcher is a different operation. |
 | Provider/model binding | Server binds provider/model at session creation; reject conflicting submissions and preserve existing idle rebind/restore behavior. TUI freezes the selection for the **accepted run**; a picker change before the first provider call or during streaming affects the next run only. Attribute usage/recents exactly once to the model actually used. Preserve profile-specific defaults, discovery and credential errors rather than forcing both through Server defaults. |
 | Permissions and capabilities | With equivalent effective inputs both transports get the same read-only, development, strict, project/temp/external access, sandbox, tool-network and container decisions. Exact approvals, expiry, scope and live-session-only grants remain runtime-owned. Preserve host-approved capabilities: e.g. TUI Helpers require explicit collection; queue delivery, plugins or opted-in writable Helpers do not become TUI permissions just because Server supports them. A live selection must not fall back to a successful fake run. |
-| Persistence | Server persistence remains opt-in (`--session-store`, currently `FileSessionStore`); desktop explicitly enables it. Production TUI keeps automatic private history (`DirectorySessionStore`), starts a new conversation, and restores/imports only on request. Preserve formats, legacy IDs, directories and project bindings; restore history only, never replay tools, resume interrupted work or restore approvals. Keep demo ephemeral. |
+| Persistence | Server persistence remains opt-in (`--session-store`, currently `FileSessionStore`); desktop explicitly enables it. Production TUI keeps automatic private history (`DirectorySessionStore`), starts a new conversation, and restores/imports only on request. Preserve formats, legacy IDs, directories and project bindings until Stage 5's explicit migration; restore history only, never replay tools, resume interrupted work or restore approvals. Keep demo ephemeral. |
 
 ### Storage and shared configuration
 
 On macOS the current TUI history is under `Library/Application Support/nxa/sessions`
-and desktop history under `Library/Application Support/nxa/desktop/sessions`.
-Keep the existing [store selection and single-writer lock](../../crates/nxa-session/src/lib.rs).
+(indexed `DirectorySessionStore`) and desktop history under
+`Library/Application Support/nxa/desktop/sessions` (single-snapshot
+`FileSessionStore`, `session-store.json`). Through Stage 4, keep the existing
+[store selection and whole-store single-writer lock](../../crates/nxa-session/src/lib.rs).
 One TUI child owns the store for its slots. A second process targeting a locked
 store must get a clear failure, not silently switch to memory or break the
 lock. Separate sessions/processes can still edit the same project; separate
 histories do not isolate those filesystem effects.
 
-Provider configuration is a different resource: Server, the TUI's Headless
-child and [`nxa config`](../../scripts/config.sh) may write the **same file**.
-The existing [atomic replacement](../../crates/nxa-config/src/store.rs) prevents
-partial reads, not lost updates between stale in-memory copies. Before the
-new client becomes the default, coordinate all participating writers: serialize
-the read-latest / apply-intended-change / save sequence per target (or reject
-a stale revision explicitly). Cover recents racing with a provider edit,
-credential-sidecar updates and partial failure. Preserve private permissions,
-credential references and redacted diagnostics. Do not slip a format or
-directory migration into the Bootstrap extraction.
+In every stage, only backend processes open a store, and only through
+Bootstrap. Clients reach history by command, snapshot or event. Unifying
+history does not make any client a store owner, and does not require one
+long-lived process to own all sessions.
+
+Provider configuration is a different resource: Server, TUI (later its
+Headless child) and [`nxa config`](../../scripts/config.sh) write the **same
+file**. Each process writes the whole document from its own in-memory copy:
+Server when recording model use or applying a Web provider edit, TUI when
+recording recents or toggling reasoning display. The existing
+[atomic replacement](../../crates/nxa-config/src/store.rs) prevents partial
+reads, not lost updates, so a TUI finishing a run can already overwrite a
+provider edit made in Web. Fix this as its own change, independent of the
+stages (decision D4): every writer takes a cross-process lock, re-reads the
+latest document, applies its intended change (for example `record_use`
+rather than saving a snapshot), saves and refreshes its in-memory copy.
+`nxa config` must take the same lock; a writer that skips it can still lose
+updates. Implement the Windows configuration store separately. Cover recents
+racing with a provider edit, credential-sidecar updates and partial failure.
+Preserve private permissions, credential references and redacted diagnostics.
+Do not slip a format or directory migration into this fix or the Bootstrap
+extraction.
+
+#### Unified history: per-session locking
+
+Target: one history directory that the App's Server and the TUI's Headless
+child can both open at the same time, with no daemon, port or running App
+required for terminal use. Replace the whole-store writer lock with two locks:
+
+1. **Session lock.** A process holds an OS lock for each session it has open
+   for writing (an active slot or Server session) and releases it on close or
+   process exit. Opening a session that another process holds fails with a
+   clear "in use by another process" error, or opens an explicitly read-only
+   view. Never break the lock, fall back to memory, or admit a second writer.
+2. **Index lock.** Held briefly for creation, checkpoint publication,
+   deletion, import and recovery: re-read the latest index from disk, apply
+   the change, publish atomically, release. Never hold it during provider,
+   tool or other unbounded work. Count the `MAX_SESSIONS` cap under this lock
+   so concurrent creation cannot exceed it.
+
+Required behavior:
+
+- **Listing** is a read-only, possibly stale view of the index. A listed
+  session that was deleted meanwhile produces a clear error on open.
+- **Revisions.** A stale save from any process is rejected, never silently
+  overwrites a newer session ([session store contract](../contracts/04-session-store.md)).
+- **Delete and import** refuse sessions locked by any process, extending
+  today's rule that an open TUI session cannot be deleted.
+- **Recovery** is scoped per session. The current single `session-pending.json`
+  journal and staging cleanup assume one writer; they must become per-session
+  or run under the index lock. A process recovers or discards only operations
+  whose session lock it holds, and never completes or discards another live
+  process's in-flight publication.
+- **Project bindings.** Server keeps Web project-catalog bindings in a
+  `session-projects.json` sidecar beside its store, which today relies on the
+  whole-store lock. TUI history records no catalog binding; its tools use the
+  launch workspace. Protect and migrate the sidecar (or move bindings into
+  session metadata) under the same locks, and define how each client lists
+  and restores a session that has no binding it understands, instead of
+  silently restoring it against the wrong project.
+- **Scope.** This is shared history, not live sharing: no attaching to another
+  process's running session, simultaneous editing of one session, or transfer
+  of approvals and grants. Plain `nxa server` persistence stays opt-in.
+- **Platform.** The private store and lock are Unix-only today. Windows stays
+  unsupported until a private-directory/ACL implementation exists; do not
+  widen platform support as part of this change.
+
+Migration:
+
+- Proposed target layout: the indexed directory format at the current TUI
+  location. The desktop `session-store.json` is the same single-snapshot format
+  that `:session import` already reads, so migrate it through that import path
+  and keep the original file as an unchanged backup. The target directory is
+  confirmed when this stage starts.
+- Preserve session IDs, legacy IDs and project bindings. ID conflicts between
+  the two histories and insufficient capacity reject the import before copying
+  anything, as the existing import rules require; report them instead of
+  renaming silently. An interrupted migration is retried idempotently.
+- Older versions take an exclusive `session-store.lock` and assume they are
+  the only writer. New processes therefore hold that file in shared mode, so
+  an older opener fails while any new process runs, and publish the index with
+  a new format `revision`, which older versions already reject. Document the
+  upgrade and downgrade path.
+- Update the [session store contract](../contracts/04-session-store.md) in the
+  same change.
 
 ## Headless modes and stdio contract
 
@@ -194,11 +351,23 @@ capabilities on each platform; no crate or directory move is required.
 | --- | --- | --- |
 | 0. Windows milestone and baseline | Finish the current Windows slice on existing entry points: Server for Web/App, in-process TUI, scripted one-shot. Follow task 16's native validation and Mac size gate; no preparatory IPC or Windows Stable requirement. Record revision, supported workflows, unavailable capabilities and baseline measurements before refactoring. | Reproducible affected tests and platform baselines, or explicitly recorded blockers. Do not attribute an existing platform limitation to Bootstrap, or claim an untested platform passed. |
 | 1. Extract, connect **only Server** | Move process and session assembly behind Bootstrap. Keep the `nxa-server` binary, launcher arguments, routes, storage and asset paths. Keep HTTP auth and desktop-specific validation in force before serving requests. Use a typed error mapped to existing CLI diagnostics/statuses. | Existing Server and Web regressions pass. Invalid config/root, missing credential/auth, locked/unavailable store, invalid container selection and port conflict fail as before. Packaged App opens, logs in, selects a project, streams, approves/cancels, restarts and reads saved history. No client or wire change required. |
+| 1b. Connect TUI in-process | Replace TUI production assembly with calls to the same Bootstrap and apply [decisions D1–D3](#decided-assembly-differences). Add a TUI-side Backend interface (commands, replies, events) with an in-process implementation; slots hold backend identities instead of runtime handles where this step touches them. No stdio, process or wire change. | TUI behavior is unchanged except the recorded D1–D3 consequences. Server shows only the D2 admission change. PTY tests, demo/non-TTY behavior and terminal restoration pass. No second production assembly remains in the TUI binary. |
 | 2. Add Interactive Headless end to end | Add the stdio adapter against the same production factory; leave One-shot and the default TUI untouched. Wire a non-default TUI path for one conversation through a real child with an offline provider fixture and controlled tools. | Handshake → create → submit → stream → approve/deny or cancel → snapshot → bounded shutdown works. Exercise invalid version, oversized/truncated frames, stalled consumer, duplicate/stale commands, crash and EOF during a tool. Compare HTTP and stdio replies, effects and terminal state for equivalent configurations, not raw bytes. Measure PTY first input, backend readiness and parent + child memory before committing to the full TUI migration. |
-| 3. Move TUI ownership | Replace runtime/store handles in slots with backend identities. Move model resolution/usage, history list/restore/import/delete, Skills lookup/preview and submission, project path completion, Plan/Build/custom modes, explicit Helper collection, local/container setup and runtime diagnostics behind the backend boundary. Preserve progress UI, editing while busy, approval focus, background slots and quit reconciliation. Land shared config-write protection before default cutover. | Compare old/new with the same fixtures: switch slots during streaming/approval, switch model after acceptance, restore without replay/grants, deny writes in Plan, report failed persistence and preserve the draft on rejection. Existing demo/non-TTY behavior and terminal restoration pass. The production **TUI component** no longer depends on runtime/provider/tool/store implementations; verify dependencies even if the final dispatcher links both components. |
-| 4. Switch and package | After parity and resource checks, make the pipe client the default and remove production in-process TUI assembly. Then compare packaging layouts below. Update launcher, config validator, install/upgrade/uninstall, manifests/checksums, help and documentation together at packaging cutover. | Installed artifacts dispatch all advertised entries using their own installation; no mixed versions, duplicate engine payload or orphan child on normal exit. Existing Web/App and one-shot workflows pass against the installed artifacts, not just a Cargo target. |
+| 3. Move TUI ownership | Add a stdio implementation of the Stage 1b Backend interface and finish replacing runtime/store handles in slots with backend identities. Move model resolution/usage, history list/restore/import/delete, Skills lookup/preview and submission, project path completion, Plan/Build/custom modes, explicit Helper collection, local/container setup and runtime diagnostics behind the backend boundary. Preserve progress UI, editing while busy, approval focus, background slots and quit reconciliation. Shared config-write protection (D4) must already be merged. | Compare old/new with the same fixtures: switch slots during streaming/approval, switch model after acceptance, restore without replay/grants, deny writes in Plan, report failed persistence and preserve the draft on rejection. Existing demo/non-TTY behavior and terminal restoration pass. The production **TUI component** no longer depends on runtime/provider/tool/store implementations; verify dependencies even if the final dispatcher links both components. |
+| 4. Switch and package | After parity and resource checks, make the pipe client the default and remove the in-process Backend implementation from the production TUI. Then compare packaging layouts below. Update launcher, config validator, install/upgrade/uninstall, manifests/checksums, help and documentation together at packaging cutover. | Installed artifacts dispatch all advertised entries using their own installation; no mixed versions, duplicate engine payload or orphan child on normal exit. Existing Web/App and one-shot workflows pass against the installed artifacts, not just a Cargo target. |
+| 5. Unified history (separate change) | Requires both backends to open storage only through Bootstrap (Stage 1b); independent of Stage 4 packaging and may land before or after it. Implement [per-session locking](#unified-history-per-session-locking), then migrate the desktop history and point both backends at the shared directory. | Two processes create, save and restore different sessions concurrently. Opening a session held by the other process fails clearly or opens read-only. Delete/import of a held session is refused. A crash during publication in one process leaves the other running and recoverable without replay. Concurrent creation respects the capacity cap. Migration keeps a backup, retries idempotently, rejects conflicts before copying and blocks older versions clearly. Packaged App and TUI run at the same time against the shared history. |
 
 If a stage fails, keep the last accepted entry point/package as the default.
+
+### Progress
+
+| Item | Status |
+| --- | --- |
+| Shared tool contract and limit alignment | Merged in #82 and #84. Search budgets on both platforms: 100,000 scanned entries and 256 MiB read in total. Windows MXC launch output is captured up to 64 KiB per stream |
+| D4 configuration write coordination | Merged in #81. Python `flock` and the Rust lock were checked for mutual exclusion with live processes |
+| TUI links `nxa-fakes` only with `demo` | Merged in #80 |
+| Stage 1 | Merged in #83 (process initialization) and #85 (per-session tools and provider binding). Accepted on the packaged macOS App at `2de382a`: login, project selection, streaming, approval, cancel, restart with saved history, and a Web provider edit surviving a TUI run |
+| Stage 1b | In progress |
 For example, an oversized unified DMG blocks that packaging change, not a
 verified Server-only extraction. Never silently fall back from failed stdio
 initialization to an in-process agent or connect to an unrelated local server.
