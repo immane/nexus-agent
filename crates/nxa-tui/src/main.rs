@@ -42,7 +42,7 @@ use crossterm::event::{
     Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
 use nxa_config::{
-    AgentMode, UserConfig, load as load_config, resolve_path, resolve_with, save as save_config,
+    AgentMode, UserConfig, load as load_config, resolve_path, resolve_with, update as update_config,
 };
 use nxa_core::{
     AgentError, ApprovalNotice, CommandReply, CommandResponse, ErrorCategory, EventPayload,
@@ -2158,8 +2158,9 @@ impl Frontend {
     ///
     /// Every failure here is a transcript notice: the model list is a
     /// convenience, so a document that cannot be read back or written must
-    /// never take down a session that already produced its output. The
-    /// in-memory document keeps the recorded use either way.
+    /// never take down a session that already produced its output. A failed
+    /// save keeps the recorded use in memory; an invalid or unreadable
+    /// document is reported without replacing it.
     fn record_model_use(&mut self, run: &RunId) {
         let Some(id) = self.run_models.remove(run) else {
             return;
@@ -2174,12 +2175,12 @@ impl Frontend {
             }
             // Keep mutation and writeback serialized so concurrent terminal
             // outcomes cannot persist stale snapshots over one another.
-            if document.config.record_use(&id).is_err() {
-                true
-            } else if let Some(path) = &document.path {
-                save_config(&document.config, path).is_err()
-            } else {
-                false
+            match document.path.clone() {
+                None => document.config.record_use(&id).is_err(),
+                Some(path) => {
+                    update_config(&path, &mut document.config, |fresh| fresh.record_use(&id))
+                        .is_err()
+                }
             }
         };
         if save_failed {
@@ -2195,11 +2196,17 @@ impl Frontend {
                 .user_config
                 .lock()
                 .expect("user configuration lockable");
-            document.config.set_show_reasoning(show);
-            document
-                .path
-                .as_ref()
-                .is_some_and(|path| save_config(&document.config, path).is_err())
+            match document.path.clone() {
+                None => {
+                    document.config.set_show_reasoning(show);
+                    false
+                }
+                Some(path) => update_config(&path, &mut document.config, |fresh| {
+                    fresh.set_show_reasoning(show);
+                    Ok::<(), nxa_config::ConfigError>(())
+                })
+                .is_err(),
+            }
         };
         self.state.notice(if save_failed {
             "reasoning visibility changed; config save failed"

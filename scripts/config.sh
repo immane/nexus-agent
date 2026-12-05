@@ -45,11 +45,14 @@ esac
 exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nxa-config", "exec"))' "${1-menu}" "$validator" 3<<'PY'
 import json
 import getpass
+import errno
+import fcntl
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -112,6 +115,26 @@ def validate(path):
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise ValueError("nxa rejected the configuration: " + result.stderr.strip())
+
+def acquire_lock(directory, label):
+    lock_path = Path(directory) / ".nxa-config.lock"
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        raise ValueError(f"could not open {label} lock: {error}") from None
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                os.close(fd)
+                raise ValueError(f"could not lock {label}: {error}") from None
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise ValueError(f"{label} is busy; try again after the other process finishes") from None
+            time.sleep(0.05)
 
 def table(headers, rows):
     def cell(value):
@@ -419,10 +442,15 @@ try:
             out.flush()
             os.fsync(out.fileno())
         validate(temporary)
+        if pending_secret is not None:
+            credentials_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        config_lock = acquire_lock(target.parent, "configuration")
+        credential_lock = None
+        if pending_secret is not None and os.path.realpath(credentials_path.parent) != os.path.realpath(target.parent):
+            credential_lock = acquire_lock(credentials_path.parent, "credentials")
         if target.is_symlink() or (target.read_text(encoding="utf-8") if target.exists() else None) != raw:
             raise ValueError("configuration changed while editing; no changes saved")
         if pending_secret is not None:
-            credentials_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             secret_data = json.dumps(pending_secret, ensure_ascii=False).encode("utf-8")
             if len(secret_data) > 65536: raise ValueError("credentials file would be too large")
             secret_fd, secret_temp = tempfile.mkstemp(prefix=".nxa-credentials-", dir=credentials_path.parent)

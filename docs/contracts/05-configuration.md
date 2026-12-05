@@ -116,12 +116,23 @@ A frontend or plugin cannot change host policy by emitting content. Loading an o
 
 ### Current user-config save behavior
 
-The current TUI owns one mutable user-config document per process and serializes its recent-model updates and saves through that owner. Saves use atomic replacement, but this is not a cross-process merge or lock: if multiple processes update the same file, the last successful rename wins and an earlier process's changes may be lost. This policy does not promise reconciliation with edits made by another process while the TUI is running.
+Server and TUI write the user-config document through one update path: take
+a cross-process lock (`.nxa-config.lock` beside the file), re-read the latest
+document, apply the single intended change, save with atomic replacement and
+refresh the in-memory copy. Their concurrent edits therefore combine instead
+of the last rename silently discarding the other's change. `nxa config` takes
+the same lock only for its final check and replacement, and refuses to save if
+the file changed while the user was editing. Waiting for the lock is bounded to
+about two seconds and then reports that the configuration is busy. If the
+latest document cannot be read, the change is kept in memory and reported as
+unsaved; nothing is written. Stored-credential writes take the same lock in
+their own directory. In-memory copies are refreshed only when that process
+writes; reads between writes can still see an older document.
 
 The packaged Windows Beta commits the same provider/model document and a
 separate credential map together in a private Local AppData snapshot. It
 publishes a fresh name and retires the previous file by handle. Explicit
-external provider documents stay read-only. Unix behavior is unchanged.
+external provider documents stay read-only.
 
 A model's `name` is optional in the provider document. An omitted or
 blank name displays the model `id` and sends that ID to the provider.
