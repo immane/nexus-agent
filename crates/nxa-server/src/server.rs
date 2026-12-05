@@ -61,7 +61,9 @@ use nxa_core::{
     ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
     RestoreSessionCommand, RunId, SessionId, SubmitCommand, ToolRegistration,
 };
-use nxa_fakes::{FakeProvider, FakeTool};
+use nxa_fakes::FakeProvider;
+#[cfg(all(test, unix))]
+use nxa_fakes::FakeTool;
 use nxa_runtime::transport::{OrderedEventConsumer, is_control_payload};
 use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig, SessionStoreHandle};
 #[cfg(any(
@@ -163,32 +165,9 @@ fn session_entropy() -> std::io::Result<[u8; 16]> {
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use nxa_windows::random::random_128 as session_entropy;
 
-/// Tool wiring for demo sessions. Fakes are the default: nothing touches
-/// the real filesystem. `RealFiles` executes jailed `host_read`, `host_list`,
-/// `host_search`, `host_write`, `host_patch`, and sandboxed `host_exec` tools (strict mutations and exec require approval); the root is
-/// validated up front and per session. On Windows, `RealFiles` only
-/// registers project-local `host_read` and `host_list`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolsMode {
-    /// Scripted doubles only; the default.
-    Fakes,
-    /// Real jailed reads and approval-gated writes rooted here.
-    RealFiles {
-        /// Canonical jail root.
-        root: std::path::PathBuf,
-    },
-    /// Development file/exec tools with session-scoped external grants.
-    Development { root: std::path::PathBuf },
-    /// Explicitly selected container tools bound to this workspace and the
-    /// operator-supplied immutable images. Available only with the `container`
-    /// feature; this mode remains distinct from local `Development` tools.
-    #[cfg(feature = "container")]
-    Container {
-        root: std::path::PathBuf,
-        gateway_image: String,
-        workload_image: String,
-    },
-}
+/// Tool wiring for sessions. This is re-exported from the shared bootstrap
+/// session assembly so transports use one definition.
+pub use nxa_bootstrap::session::ToolsMode;
 
 /// Test-only demo provider: serves a fresh scripted demo script for every
 /// run. The shared [`FakeProvider`] consumes its script queue across calls,
@@ -976,6 +955,21 @@ impl SessionError {
     }
 }
 
+impl From<nxa_bootstrap::session::SessionBuildError> for SessionError {
+    fn from(error: nxa_bootstrap::session::SessionBuildError) -> Self {
+        if let Some(detail) = error.detail() {
+            eprintln!("container environment preparation failed: {detail}");
+        }
+        let status = match error.kind() {
+            nxa_bootstrap::session::SessionBuildErrorKind::InvalidRequest => 400,
+            nxa_bootstrap::session::SessionBuildErrorKind::Conflict => 409,
+            nxa_bootstrap::session::SessionBuildErrorKind::Unavailable => 503,
+            nxa_bootstrap::session::SessionBuildErrorKind::Internal => 500,
+        };
+        SessionError::new(status, error.message())
+    }
+}
+
 struct SessionAdmission<'a>(&'a AtomicUsize);
 
 #[cfg(unix)]
@@ -1740,141 +1734,48 @@ impl Server {
 
     /// Builds the policy and tool registrations for one session root. A
     /// project override is accepted only for the two local real-tool modes.
+    /// Shared bootstrap assembly does everything except plugin registration,
+    /// which stays transport-owned and runs exactly where it always has.
     fn session_tools(
         &self,
         project_root: Option<&Path>,
     ) -> Result<(Policy, Vec<ToolRegistration>), SessionError> {
-        match &self.tools_mode {
-            ToolsMode::Fakes => {
-                if project_root.is_some() {
-                    return Err(SessionError::new(400, "projects are not enabled"));
-                }
-                Ok((
-                    Policy::m0_test(),
-                    vec![
-                        ToolRegistration::read(Arc::new(FakeTool::read_only())),
-                        ToolRegistration::mutation(Arc::new(FakeTool::mutation())),
-                    ],
-                ))
-            }
-            #[cfg(unix)]
-            ToolsMode::Development { root } => {
-                let root = project_root.unwrap_or(root);
-                let policy = Policy::development(root)
-                    .map_err(|_| SessionError::new(500, "tool permissions are invalid"))?;
-                let mut tools = nxa_tools::development_tools_with_ownership(
-                    root,
-                    &self.tools_settings,
-                    Some(self.mutation_ownership.clone()),
-                )
-                .map_err(|_| SessionError::new(500, "tool wiring is invalid"))?;
-                self.register_plugins(root, &mut tools)?;
-                Ok((policy, tools))
-            }
-            #[cfg(unix)]
-            ToolsMode::RealFiles { root } => {
-                let root = project_root.unwrap_or(root);
-                let mut tools = nxa_tools::strict_tools_with_settings(root, &self.tools_settings)
-                    .map_err(|_| SessionError::new(500, "tool wiring is invalid"))?;
-                self.register_plugins(root, &mut tools)?;
-                Ok((Policy::m0_test(), tools))
-            }
-            #[cfg(not(unix))]
-            ToolsMode::RealFiles { root } => {
+        let (policy, tools) =
+            nxa_bootstrap::session::session_tools(nxa_bootstrap::session::SessionToolsRequest {
+                mode: &self.tools_mode,
+                project_root,
+                settings: &self.tools_settings,
+                #[cfg(unix)]
+                mutation_ownership: Some(&self.mutation_ownership),
                 #[cfg(all(
                     target_os = "windows",
                     target_arch = "x86_64",
                     target_env = "msvc",
                     feature = "windows-beta"
                 ))]
-                if self.windows_beta.is_some() && project_root.is_some() {
-                    return Err(SessionError::new(
-                        409,
-                        "Windows Beta uses only the startup project",
-                    ));
-                }
-                let tools = nxa_tools::windows_workspace_read_tools(
-                    project_root.unwrap_or(root),
-                    &self.tools_settings,
-                )
-                .map_err(|_| {
-                    SessionError::new(500, "Windows project read tools are unavailable")
-                })?;
-                #[cfg(all(
-                    target_os = "windows",
-                    target_arch = "x86_64",
-                    target_env = "msvc",
-                    feature = "windows-beta"
-                ))]
-                let (policy, tools) = {
-                    let mut tools = tools;
-                    let mut policy = Policy::m0_test();
-                    if let Some(command) = &self.windows_beta {
-                        tools.push(
-                            nxa_tools::windows_workspace_search_tool(root, &self.tools_settings)
-                                .map_err(|_| {
-                                    SessionError::new(500, "Windows project search is unavailable")
-                                })?,
-                        );
-                        tools.push(nxa_tools::windows_workspace_create_tool(root).map_err(
-                            |_| {
-                                SessionError::new(
-                                    500,
-                                    "Windows project file creation is unavailable",
-                                )
-                            },
-                        )?);
-                        tools.push(command.registration());
-                        if self.desktop_launcher {
-                            policy = Policy::windows_beta();
-                        }
-                    }
-                    (policy, tools)
-                };
-                #[cfg(not(all(
-                    target_os = "windows",
-                    target_arch = "x86_64",
-                    target_env = "msvc",
-                    feature = "windows-beta"
-                )))]
-                let policy = Policy::m0_test();
-                Ok((policy, tools))
+                windows_beta: self.windows_beta.as_ref(),
+                desktop_launcher: self.desktop_launcher,
+            })
+            .map_err(SessionError::from)?;
+        #[cfg(unix)]
+        let tools = {
+            let mut tools = tools;
+            if let ToolsMode::Development { root } | ToolsMode::RealFiles { root } =
+                &self.tools_mode
+            {
+                let root = project_root.unwrap_or(root);
+                self.register_plugins(root, &mut tools)?;
             }
-            #[cfg(not(unix))]
-            _ => Err(SessionError::new(
-                409,
-                "tool mode is unavailable on Windows",
-            )),
-            #[cfg(all(unix, feature = "container"))]
-            ToolsMode::Container {
-                root,
-                gateway_image,
-                workload_image,
-            } => {
-                if project_root.is_some() {
-                    return Err(SessionError::new(400, "projects are not enabled"));
-                }
-                let tools = nxa_container::tool_registrations_with_settings(
-                    root,
-                    gateway_image,
-                    workload_image,
-                    &self.tools_settings,
-                )
-                .map_err(|error| {
-                    // ContainerError contains fixed host-side diagnostics only,
-                    // never Docker output, environment values, or credentials.
-                    eprintln!("container environment preparation failed: {error}");
-                    SessionError::new(503, "container environment is unavailable")
-                })?;
-                Ok((Policy::container(), tools))
-            }
-        }
+            tools
+        };
+        Ok((policy, tools))
     }
 
     /// Resolves a configured provider plus an optional model override to
     /// a live adapter. The credential resolves here, before any socket
     /// opens; unknown identities and model/provider mismatches fail with
-    /// static diagnostics.
+    /// static diagnostics. The configuration lock covers only admission;
+    /// context discovery runs after it is released, as it always has.
     fn select_provider(
         &self,
         id: &str,
@@ -1886,68 +1787,18 @@ impl Server {
         ),
         SessionError,
     > {
-        let unknown_provider = || SessionError::new(400, "selected provider is unknown");
-        let (profile, entry, context_management, adapter) = {
+        let selection = {
             let config = self.config.lock().expect("config lockable");
-            let profile = config.provider(id).ok_or_else(unknown_provider)?.clone();
-            let entry = match model {
-                None => None,
-                Some(name) => {
-                    let entry = config
-                        .model(name)
-                        .ok_or_else(|| SessionError::new(400, "selected model is unknown"))?;
-                    if entry.provider != id {
-                        return Err(SessionError::new(
-                            400,
-                            "selected model belongs to another provider",
-                        ));
-                    }
-                    Some(entry.clone())
-                }
-            };
-            let context_management = config.context_management_for(id, model).map_err(|_| {
-                SessionError::new(400, "selected model context configuration is invalid")
-            })?;
-            let mut profile = profile;
-            profile.task_reasoning_effort =
-                config.task_reasoning_effort_for(id, model).map_err(|_| {
-                    SessionError::new(400, "selected model thinking configuration is invalid")
-                })?;
-            if !profile.enabled {
-                return Err(SessionError::new(400, "selected provider is disabled"));
-            }
-            let vendor = entry
-                .as_ref()
-                .map_or(profile.default_model.as_str(), |entry| &entry.name);
-            let credential_value = self
-                .resolve_provider_credential(&config, &profile.credential)
-                .map_err(|_| SessionError::new(503, "provider credential is unavailable"))?;
-            let adapter = nxa_openai::OpenAiProvider::from_profile(&profile, vendor)
-                .and_then(|adapter| adapter.with_operational_settings(&self.provider_settings))
-                .map_err(|_| SessionError::new(400, "selected provider is invalid"))?;
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if matches!(&profile.credential, CredentialRef::Stored { .. })
-                && !adapter.allows_saved_key()
-            {
-                return Err(SessionError::new(
-                    400,
-                    "saved API keys require HTTPS or a literal loopback address",
-                ));
-            }
-            (
-                profile,
-                entry,
-                context_management,
-                adapter.with_resolved_credential(credential_value),
+            nxa_bootstrap::session::select_provider(
+                &config,
+                id,
+                model,
+                &self.provider_settings,
+                |config, credential| self.resolve_provider_credential(config, credential),
             )
+            .map_err(SessionError::from)?
         };
-        let adapter = adapter.with_context_management(context_management);
-        let adapter = if adapter.supports_context_discovery() {
-            adapter.discover_context_management()
-        } else {
-            adapter
-        };
-        Ok((adapter, entry.map(|entry| (profile, entry))))
+        Ok(selection.finish())
     }
 
     fn resolve_provider_credential(

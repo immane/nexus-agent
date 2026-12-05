@@ -25,6 +25,8 @@ use nxa_config::{
 use nxa_runtime::SessionStoreHandle;
 use nxa_session::FileSessionStore;
 
+pub mod session;
+
 pub use nxa_config::{ExecutionMode, ServerToolsMode};
 
 /// Default loopback port.
