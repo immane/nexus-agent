@@ -5,9 +5,23 @@
 //! persistence, credential resolution, and summary redaction.
 
 use nxa_config::{
-    AdapterKind, ConfigErrorKind, CredentialRef, ModelEntry, ProviderProfile, UserConfig, load,
-    resolve_credential, save, summary,
+    AdapterKind, ConfigErrorKind, CredentialRef, ModelEntry, ProviderProfile, UserConfig,
+    resolve_credential, summary,
 };
+
+#[test]
+fn provider_document_model_name_can_default_to_its_id() {
+    let text = r#"{
+        "revision":2,
+        "providers":[{"id":"local","display_name":"Local","adapter":"direct",
+            "protocol":"chat_completions","credential":{"env":"LOCAL_KEY"},"default_model":"fast"}],
+        "models":[{"id":"fast","provider":"local"},{"id":"other","provider":"local","name":""}]
+    }"#;
+    let config = UserConfig::from_json(text).unwrap();
+    assert_eq!(config.model("fast").unwrap().name, "fast");
+    assert_eq!(config.model("other").unwrap().name, "other");
+    assert_eq!(UserConfig::from_json(&config.to_json()).unwrap(), config);
+}
 
 fn provider(id: &str) -> ProviderProfile {
     ProviderProfile::new(
@@ -335,8 +349,11 @@ fn revision_one_migrates_chat_profiles_and_revision_two_requires_protocol() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn files_persist_atomically_and_absent_means_default() {
+    use nxa_config::{load, save};
+
     let dir = std::env::temp_dir().join(format!("nxa-config-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir builds");

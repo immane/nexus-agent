@@ -1,0 +1,17 @@
+NXA Windows x64 Beta
+
+Requirements: Windows 11 x64 and Microsoft Edge WebView2 Evergreen Runtime.
+Extract the entire ZIP to an ordinary local directory and open nxa.exe.
+Keep nxa-server.exe next to it. Run as a standard user, not as administrator.
+
+MXC ships separately. On first startup, nxa needs network access to obtain
+the pinned MXC component from its GitHub Release if it is not already
+installed. A complete verified installation can be reused offline.
+
+Beta command execution uses path-based isolation. NTFS hard links can give
+the same file multiple names: an allowed name may let a command read or
+write an object that also has a denied or out-of-scope name. Use trusted
+checkouts without sensitive hard links.
+
+Auto in project runs PowerShell through MXC without per-command prompts.
+Choose Read only to block commands and file writes for the next task.

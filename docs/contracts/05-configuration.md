@@ -118,6 +118,16 @@ A frontend or plugin cannot change host policy by emitting content. Loading an o
 
 The current TUI owns one mutable user-config document per process and serializes its recent-model updates and saves through that owner. Saves use atomic replacement, but this is not a cross-process merge or lock: if multiple processes update the same file, the last successful rename wins and an earlier process's changes may be lost. This policy does not promise reconciliation with edits made by another process while the TUI is running.
 
+The packaged Windows Beta commits the same provider/model document and a
+separate credential map together in a private Local AppData snapshot. It
+publishes a fresh name and retires the previous file by handle. Explicit
+external provider documents stay read-only. Unix behavior is unchanged.
+
+A model's `name` is optional in the provider document. An omitted or
+blank name displays the model `id` and sends that ID to the provider.
+If the vendor ID differs from the local ID (for example, it contains
+punctuation not allowed in local IDs), set the vendor name explicitly.
+
 The shared revision-2 user config may also contain `container_images`, an object
 with optional `gateway` and `workload` local Docker image references. References
 are validated as bounded nonempty strings, not as immutable digests, because

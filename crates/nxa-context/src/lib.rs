@@ -71,26 +71,33 @@ pub fn repeated_action_run(items: &[ModelContextItem]) -> Option<usize> {
                 tool,
                 outcome,
                 ..
-            } if let Some(proposal) = pending.take()
-                && proposal.call() == call
-                && proposal.tool() == tool
-                && !matches!(outcome.effect(), EffectState::Unknown)
-                && outcome.evidence() != Evidence::Uncertain
-                && !matches!(
-                    outcome.status(),
-                    ExecutionStatus::Cancelled
-                        | ExecutionStatus::Denied
-                        | ExecutionStatus::TimedOut
-                        | ExecutionStatus::Interrupted
-                ) =>
-            {
+            } => {
+                let Some(proposal) = pending.take() else {
+                    actions.clear();
+                    continue;
+                };
+                if proposal.call() != call
+                    || proposal.tool() != tool
+                    || outcome.effect() == EffectState::Unknown
+                    || outcome.evidence() == Evidence::Uncertain
+                    || matches!(
+                        outcome.status(),
+                        ExecutionStatus::Cancelled
+                            | ExecutionStatus::Denied
+                            | ExecutionStatus::TimedOut
+                            | ExecutionStatus::Interrupted
+                    )
+                {
+                    actions.clear();
+                    continue;
+                }
                 actions.push((tool, proposal.args(), outcome));
                 if actions.len() > STAGNATION_WINDOW_CALLS {
                     actions.remove(0);
                 }
             }
-            // User input, denied calls, parallel/unpaired calls, malformed
-            // pairs, and every other record break the candidate sequence.
+            // User input, parallel calls, and every other record break the
+            // candidate sequence.
             _ => {
                 pending = None;
                 actions.clear();
@@ -1283,6 +1290,20 @@ mod tests {
             );
         }
         assert_eq!(repeated_action_run(&trailing_call), None);
+    }
+
+    #[test]
+    fn repeated_action_signal_does_not_pair_a_late_result_after_a_mismatch() {
+        let mut items = exchange("first", EffectState::KnownNotApplied);
+        let mut pending = exchange("second", EffectState::KnownNotApplied);
+        let late_result = pending.pop().unwrap();
+        items.extend(pending);
+        let mut wrong = exchange("wrong", EffectState::KnownNotApplied);
+        items.push(wrong.pop().unwrap());
+        items.push(late_result);
+        items.extend(exchange("third", EffectState::KnownNotApplied));
+        items.extend(exchange("fourth", EffectState::KnownNotApplied));
+        assert_eq!(repeated_action_run(&items), None);
     }
 
     #[test]

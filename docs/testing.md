@@ -283,15 +283,23 @@ Run the low-value and ignored checks explicitly:
 cargo nextest run --workspace --all-features --locked --offline --run-ignored all
 ```
 
-CI runs the complete suite once, including default behavior tests, with one
-explicit exception: `nxa-container`'s
-`gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
-requires a Docker daemon and an explicitly selected cached gateway image
-(`NXA_TEST_GATEWAY_IMAGE`). The hosted jobs do not provision them, so their
-filter excludes only this test; all other ignored checks still run. Run the
-[container network check](../containers/README.md#tool-network-selection)
-separately on a provisioned host. The unfiltered command above includes it and
-fails if its required image is not configured.
+The macOS/Linux CI suite includes ignored tests except two checks that need
+external fixtures:
+
+- `nxa-container`'s `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
+  needs a Docker daemon and a cached gateway image (`NXA_TEST_GATEWAY_IMAGE`).
+  Run the [container network check](../containers/README.md#tool-network-selection)
+  separately on a provisioned host.
+- `nxa-windows`'s `mxc::component::tests::verifies_the_real_candidate_without_launching_it`
+  needs the exact MXC release ZIP (`NXA_MXC_COMPONENT_ZIP`). Use the
+  [Windows MXC release verification job](../packaging/windows/README.md) once
+  the asset is published. Synthetic archive-verification tests still run in
+  the shared suite.
+
+The unfiltered command above includes both and requires their fixtures.
+The **Windows native tests (x64)** job runs default native regressions
+separately. Run ignored Windows acceptance probes only with their documented
+fixtures and host requirements.
 
 Routine local
 validation does not enable `low-value-tests` or run ignored checks. Compile the

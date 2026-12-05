@@ -5,10 +5,30 @@ on:
     paths:
       - '.github/workflows/windows-port.yml'
       - 'crates/nxa-windows/**'
+      - 'crates/nxa-server/src/main.rs'
+      - 'crates/nxa-server/src/server.rs'
+      - 'crates/nxa-server/Cargo.toml'
+      - 'crates/nxa-server/web/**'
+      - 'crates/nxa-server/tests/windows_native.rs'
+      - 'crates/nxa-tools/**'
+      - 'crates/nxa-runtime/src/policy.rs'
+      - 'crates/nxa-openai/**'
+      - 'crates/nxa-config/**'
+      - 'crates/nxa-session/**'
+      - 'packaging/windows/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
   workflow_dispatch:
+    inputs:
+      package_desktop:
+        description: Build and upload the Windows x64 portable Beta candidate (no release)
+        type: boolean
+        default: false
+      verify_mxc_release:
+        description: Test the pinned MXC release ZIP and private offline reuse (requires the published asset)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +37,8 @@ jobs:
   probe-build:
     runs-on: windows-2025
     timeout-minutes: 10
+    env:
+      CARGO_TARGET_DIR: target/nxa-windows-probe-build
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,7 +46,128 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Compile and link the x64 probe
-        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer --no-run
       - name: Check Windows probe lints
         run: cargo clippy -p nxa-windows --target x86_64-pc-windows-msvc --locked --all-targets -- -D warnings
+      - name: Check private MXC component installation
+        run: cargo check -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib --tests --features mxc-component,mxc-internal
+      - name: Compile, link, and stage the x64 probe
+        shell: pwsh
+        run: |
+          $messages = cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test appcontainer --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $tests = @($messages | ForEach-Object {
+            $message = ConvertFrom-Json -InputObject $_
+            if ($message.reason -eq 'compiler-artifact' -and
+                $message.target.name -eq 'appcontainer' -and
+                $message.target.kind -contains 'test' -and $message.executable) {
+              $message.executable
+            }
+          })
+          if ($tests.Count -ne 1) {
+            throw "Expected exactly one AppContainer test executable, found $($tests.Count)."
+          }
+          $folder = Join-Path $env:RUNNER_TEMP 'nxa-windows-probe-artifact'
+          New-Item -Path $folder -ItemType Directory | Out-Null
+          $name = 'nxa-windows-appcontainer-probe.exe'
+          $exe = Join-Path $folder $name
+          Copy-Item -LiteralPath $tests[0] -Destination $exe
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath (Join-Path $folder 'SHA256SUMS') -Encoding ascii
+      - name: Upload the opt-in Windows probe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nxa-windows-appcontainer-probe-x64
+          path: ${{ runner.temp }}/nxa-windows-probe-artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+  desktop-build:
+    name: Windows native tests (x64)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test native Windows primitives and synthetic MXC fixtures
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-beta --lib
+      - name: Check Windows Server desktop handoff
+        run: >-
+          cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked
+          --features windows-beta --test behavior windows_native::
+      - name: Check Windows Beta MXC command port and native fixtures
+        run: cargo check -p nxa-tools --target x86_64-pc-windows-msvc --locked --tests --features windows-exec-beta
+      - name: Test scope-bound Windows file creation
+        run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior approved_creation_never_overwrites
+      - name: Test automatic Windows creation, read-only denial, and no-clobber
+        run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior runtime_host_write_is_automatic
+      - name: Test bounded Windows search and protected entries
+        run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior workspace_search_is_bounded
+      - name: Test NTFS no-clobber publication after destination check
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs staged_create_refuses_a_target_created_at_commit
+      - name: Test the Windows provider TLS transport (loopback only)
+        run: cargo test -p nxa-openai --target x86_64-pc-windows-msvc --locked --lib native_tls_transport::tests
+      - name: Test Windows provider and key storage with disposable fixtures
+        run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
+      - name: Test Windows desktop history with disposable fixtures
+        run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- windows_snapshots::store::tests
+      - name: Build native desktop process owner and tray without WebView2
+        shell: pwsh
+        run: |
+          cmake -S packaging/windows -B target/windows-desktop-check -A x64 -DNXA_BUILD_WORKSPACE_VIEW=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build target/windows-desktop-check --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir target/windows-desktop-check -C Release --output-on-failure
+
+  mxc-release-test:
+    name: Windows MXC release verification (x64)
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_mxc_release
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download the pinned release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $asset = 'nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip'
+          $path = Join-Path $env:RUNNER_TEMP $asset
+          gh release download mxc-component-v1.1.0 --repo immane/nxa --pattern $asset --output $path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NXA_MXC_COMPONENT_ZIP=$path" >> $env:GITHUB_ENV
+      - name: Verify archive pins without launching MXC
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-component --lib -- mxc::component::tests::verifies_the_real_candidate_without_launching_it --exact --ignored
+      - name: Verify private installation resumes and reuses the ZIP offline
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-component --lib -- mxc::component::install::tests::resumes_a_verified_partial_install_and_reuses_it_offline --exact --ignored
+
+  desktop-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.package_desktop
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the native x64 Beta package
+        shell: pwsh
+        run: |
+          python -B packaging/windows/build.py --fetch-build-sdk --output-dir (Join-Path $env:RUNNER_TEMP 'nxa-windows-package')
+      - name: Upload the unpack-and-run validation candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nxa-windows-beta-x64
+          path: ${{ runner.temp }}/nxa-windows-package/
+          if-no-files-found: error
+          retention-days: 14

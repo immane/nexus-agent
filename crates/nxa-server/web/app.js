@@ -80,6 +80,7 @@ const dom = {
   providerStatus: document.querySelector('#provider-status'),
   modelList: document.querySelector('#model-list'),
   modelForm: document.querySelector('#model-form'),
+  deleteModel: document.querySelector('#delete-model'),
   modelFields: document.querySelector('#model-fields'),
   modelEditorTitle: document.querySelector('#model-editor-title'),
   modelEditorMode: document.querySelector('#model-editor-mode'),
@@ -216,6 +217,7 @@ const state = {
   collapsedProjects: new Set(),
   savedSessions: [],
   savedPersistence: false,
+  savedDesktopSelection: false,
   historyLoading: false,
   savedView: null,
   savedRestore: null,
@@ -307,6 +309,30 @@ dom.theme.addEventListener('change', (event) => {
 
 let deferredInstallPrompt = null;
 const desktopMode = new URLSearchParams(location.search).get('desktop');
+
+function installWindowsWindowControls(params, bridge, controls, root) {
+  if (params.get('desktop') !== 'app' || params.get('window') !== 'windows'
+      || !bridge || !controls) return;
+  const toggle = controls.querySelector('[data-window-action="toggle-maximize"]');
+  if (!toggle) return;
+  const actions = ['minimize', 'toggle-maximize', 'close'];
+  for (const action of actions) {
+    controls.querySelector(`[data-window-action="${action}"]`)?.addEventListener('click', () => {
+      bridge.postMessage(`nxa-window:${action}`);
+    });
+  }
+  bridge.addEventListener('message', ({ data }) => {
+    if (data !== 'nxa-window:maximized' && data !== 'nxa-window:restored') return;
+    const maximized = data === 'nxa-window:maximized';
+    controls.dataset.maximized = String(maximized);
+    const label = maximized ? 'Restore window' : 'Maximize';
+    toggle.title = label;
+    toggle.setAttribute('aria-label', label);
+  });
+  root.classList.add('windows-desktop');
+  controls.hidden = false;
+  bridge.postMessage('nxa-window:state');
+}
 
 function runningStandalone() {
   return window.matchMedia?.('(display-mode: standalone)')?.matches === true
@@ -629,6 +655,7 @@ function markUnauthorized() {
   state.connected = false;
   clearServerDown();
   state.savedPersistence = false;
+  state.savedDesktopSelection = false;
   state.savedSessions = [];
   if (readSavedCredential() === state.credential) saveCredential('');
   state.credential = '';
@@ -1337,8 +1364,12 @@ function renderSidebarTree() {
     if (!state.savedPersistence) {
       let note = existing.get('tree-note');
       if (!note) {
-        note = node('p', 'tree-note', 'History is off. Start the server with ');
-        note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
+        if (state.projects?.mode === 'windows-beta') {
+          note = node('p', 'tree-note', 'Saved history is not available from the local Server.');
+        } else {
+          note = node('p', 'tree-note', 'History is off. Start the server with ');
+          note.append(node('code', '', '--session-store DIR'), document.createTextNode(' to keep sessions.'));
+        }
       }
       children.push(note);
     }
@@ -1452,6 +1483,10 @@ function configModeLabel(mode) {
       return 'Development tools';
     case 'strict':
       return 'Strict tools';
+    case 'windows-read-only':
+      return 'Windows read/list only';
+    case 'windows-beta':
+      return 'Windows Beta (MXC)';
     case 'container':
       return 'Container tools';
     case 'fakes':
@@ -1481,7 +1516,25 @@ function renderProjectsList() {
   }
   const network = state.projects.network_access === false ? 'disabled'
     : state.projects.network_access === true ? 'enabled (host reachability)' : 'not reported';
-  dom.projectsNote.textContent = `${configModeLabel(state.projects.mode)} · tool network ${network} · sessions use the selected root for project/temp tools.`;
+  switch (state.projects.mode) {
+    case 'windows-read-only':
+      dom.projectsNote.textContent = 'Windows read/list only · startup workspace · command execution is unavailable.';
+      break;
+    case 'windows-beta': {
+      const betaNetwork = state.projects.network_access === true ? 'public egress and host loopback'
+        : state.projects.network_access === false ? 'disabled (including loopback)' : 'not reported';
+      const creation = state.projects.automatic_creation === true
+        ? 'Tools can create new files automatically in the project.'
+        : 'Creating files requires approval.';
+      const commands = state.projects.automatic_commands === true
+        ? 'PowerShell commands run automatically through MXC.'
+        : 'Commands require approval.';
+      dom.projectsNote.textContent = `Windows Beta (MXC) · tool network ${betaNetwork} · startup workspace. ${commands} NTFS hard links are not isolated by object. ${creation} Overwrites and direct patches are unavailable.`;
+      break;
+    }
+    default:
+      dom.projectsNote.textContent = `${configModeLabel(state.projects.mode)} · tool network ${network} · sessions use the selected root for project/temp tools.`;
+  }
   const addItem = (project, removable) => {
     const item = node('div', 'config-item');
     const text = node('div', 'config-item-text');
@@ -1510,7 +1563,8 @@ function renderProjectsList() {
 
 function updateProjectFormControls() {
   const busy = Boolean(state.projectPicking || state.projectSaving);
-  const available = state.connected && state.projects?.enabled;
+  const available = state.connected && state.projects?.enabled
+    && !['windows-read-only', 'windows-beta'].includes(state.projects.mode);
   dom.projectName.disabled = dom.projectPath.disabled = !available || busy;
   dom.chooseProjectFolder.disabled = !available || busy;
   dom.chooseProjectFolder.textContent = state.projectPicking ? 'Choosing folder…' : 'Choose folder…';
@@ -1823,7 +1877,7 @@ function resetModelForm({ open = false, force = false } = {}) {
   dom.saveModel.textContent = 'Create model';
   dom.modelAdvanced.open = false;
   dom.modelForm.dataset.original = '';
-  dom.modelId.readOnly = false;
+  dom.deleteModel.hidden = true;
   dom.modelId.value = '';
   dom.modelName.value = '';
   dom.modelContextWindow.value = '';
@@ -1848,12 +1902,12 @@ function editModel(id, { force = false } = {}) {
   dom.saveModel.textContent = 'Save changes';
   dom.modelAdvanced.open = model.context_window_tokens != null || model.max_output_tokens != null || model.task_reasoning_effort != null;
   dom.modelForm.dataset.original = id;
-  dom.modelId.readOnly = true;
+  dom.deleteModel.hidden = false;
   dom.modelId.value = model.id;
   if (state.config?.providers?.some((provider) => provider.id === model.provider)) {
     dom.modelProvider.value = model.provider;
   }
-  dom.modelName.value = model.name || '';
+  dom.modelName.value = model.name === id ? '' : model.name || '';
   dom.modelContextWindow.value = model.context_window_tokens ?? '';
   dom.modelMaxOutput.value = model.max_output_tokens ?? '';
   dom.modelTaskThinking.value = model.task_reasoning_effort ?? 'inherit';
@@ -1963,12 +2017,27 @@ function rememberSession(id, changes = {}) {
   writeSessionIndex(index);
 }
 
+let desktopSelectionWrite = Promise.resolve();
+
 function rememberCurrentSession(id) {
   try {
     if (id) localStorage.setItem(CURRENT_SESSION_KEY, id);
     else localStorage.removeItem(CURRENT_SESSION_KEY);
   } catch {
-    // Auto-open is optional; the saved session list remains usable.
+    // The saved session list remains usable without browser storage.
+  }
+  if (state.savedDesktopSelection) {
+    const { credential, connectGeneration } = state;
+    // A slow previous write must not win over a newer view or cross a
+    // reconnection. Each server is tied to its own NTFS checkout.
+    desktopSelectionWrite = desktopSelectionWrite.then(() => {
+      if (!state.connected || state.connectGeneration !== connectGeneration) return;
+      return api('/sessions/desktop-selection', {
+        method: 'POST', credential, body: { session: id || null },
+      });
+    }).catch(() => {
+      // History is independent of this optional view preference.
+    });
   }
 }
 
@@ -1978,6 +2047,11 @@ function lastCurrentSession() {
   } catch {
     return '';
   }
+}
+
+function savedSessionToOpen(restartSession) {
+  return [lastCurrentSession(), restartSession].find(id => id
+    && state.savedSessions.some(saved => saved.session === id));
 }
 
 /* Connection */
@@ -2033,13 +2107,15 @@ async function connect(candidate) {
 
     updateSessionDisplay();
     updateControls();
-    await refreshSavedSessions();
+    const restartSession = await refreshSavedSessions();
     await resumeIfNeeded();
-    const last = lastCurrentSession();
-    if (!state.session && last && state.savedSessions.some((saved) => saved.session === last)) {
+    const last = savedSessionToOpen(restartSession);
+    if (!state.session && last) {
       // Let connect() finish clearing `state.connecting` before restoring.
       setTimeout(() => {
-        if (!state.session) void openSavedSession(last);
+        if (state.connected && generation === state.connectGeneration && !state.session) {
+          void openSavedSession(last);
+        }
       }, 0);
     }
     return true;
@@ -2183,8 +2259,10 @@ function updateComposerActivity() {
 }
 
 async function refreshSavedSessions() {
+  let restartSession = '';
   if (!state.connected) {
     state.savedPersistence = false;
+    state.savedDesktopSelection = false;
     state.savedSessions = [];
     renderSidebarTree();
     return;
@@ -2194,14 +2272,18 @@ async function refreshSavedSessions() {
     state.savedPersistence = reply?.enabled === true;
     state.savedProjectBindings = reply?.project_bindings === true;
     state.savedSessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
+    state.savedDesktopSelection = Boolean(reply && Object.hasOwn(reply, 'last_session'));
+    restartSession = typeof reply?.last_session === 'string' ? reply.last_session : '';
     trimCompletedSessionViews();
   } catch (error) {
     state.savedPersistence = false;
+    state.savedDesktopSelection = false;
     state.savedProjectBindings = false;
     state.savedSessions = [];
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   }
   renderSidebarTree();
+  return restartSession;
 }
 
 async function deleteSavedSession(id) {
@@ -2243,9 +2325,12 @@ async function loadSessionHistory(view) {
 
 function renderSavedHistory(view) {
   const { content, history, recoveredRun } = view;
-  view.historyExcludesRun = recoveredRun?.run;
+  // The event stream may already have delivered events to the old page.
+  // Keep committed source items when reattaching after a Windows refresh.
+  view.historyExcludesRun = view.keepRecordedHistory ? undefined : recoveredRun?.run;
   view.historyImagesReady = view.restoreState === 'ready';
-  renderHistory(recoveredRun ? history.items.filter(item => item.run !== recoveredRun.run) : history.items, content);
+  renderHistory(view.historyExcludesRun
+    ? history.items.filter(item => item.run !== view.historyExcludesRun) : history.items, content);
 }
 
 async function loadEarlierSavedHistory(view) {
@@ -2519,10 +2604,12 @@ function finishSavedRestore(view) {
   if (view.restoreState !== 'ready' || state.historyLoading || view.historyFailed) return;
   renderPromptInbox(view.inbox);
   if (view.recoveredRun && !state.active) {
-    if (view.historyExcludesRun !== view.recoveredRun.run
+    if (!view.keepRecordedHistory && view.historyExcludesRun !== view.recoveredRun.run
       && view.history?.items.some(item => item.run === view.recoveredRun.run)) renderSavedHistory(view);
     const active = view.recoveredRun;
-    startDisplayingRun(active.run, active.input, inboxImageRetry(active));
+    const hasRecordedInput = view.keepRecordedHistory
+      && view.history?.items.some(item => item.run === active.run && item.kind === 'user');
+    startDisplayingRun(active.run, hasRecordedInput ? null : active.input, inboxImageRetry(active));
   } else if (view.waitingToSend) {
     setRunStatus('Ready to send', 'ok');
   }
@@ -2553,6 +2640,10 @@ function savedSessionCanSend() {
   if (!view || state.session !== view.id) return true;
   if (!currentSavedView(view)) {
     setRunStatus('Reopen the session before sending', 'error');
+    return false;
+  }
+  if (view.needsModel) {
+    setRunStatus('Select a model to continue this session', 'warning');
     return false;
   }
   if (view.restoreState === 'failed') {
@@ -2599,7 +2690,8 @@ async function loadLatestSavedHistory(view) {
     if (currentSavedView(view)) {
       state.historyLoading = false;
       if (!view.historyFailed) {
-        if (!view.waitingToSend) setRunStatus('Ready', 'ok');
+        if (view.needsModel) setRunStatus('Select a model to continue this session', 'warning');
+        else if (!view.waitingToSend) setRunStatus('Ready', 'ok');
         else if (view.restoreState !== 'ready') savedSessionCanSend();
       }
       finishSavedRestore(view);
@@ -2623,9 +2715,21 @@ async function openSavedSession(id) {
   const meta = savedSessionMeta(id) || {};
   const listed = state.savedSessions.find((saved) => saved.session === id);
   let choice = state.selection;
+  let needsModel = false;
   if (meta.provider && meta.model) {
     choice = state.choices.find((entry) => !entry.demo
       && entry.provider === meta.provider && entry.model === meta.model) || choice;
+  }
+  const nativeHistory = state.projects?.mode === 'windows-beta';
+  if (nativeHistory) {
+    const binding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
+    choice = state.choices.find((entry) => entry.provider === binding.provider && entry.model === binding.model);
+    if (!choice && listed === binding) {
+      // Reattach to an existing runtime even if its model was edited or
+      // deleted. No new provider binding or tool grant is created.
+      choice = { provider: binding.provider, model: binding.model, demo: !binding.provider };
+    }
+    needsModel = !choice;
   }
   const serverBound = listed && Object.hasOwn(listed, 'project');
   const storedProject = serverBound ? listed.project : state.embedded ? null : meta.project;
@@ -2645,7 +2749,9 @@ async function openSavedSession(id) {
     body.model = choice.model;
   }
   if (state.projects?.enabled && project) body.project = project.id;
-  if (state.teamwork === false) body.delegation = false;
+  if (nativeHistory && typeof listed?.delegation_requested === 'boolean') {
+    if (!listed.delegation_requested) body.delegation = false;
+  } else if (state.teamwork === false) body.delegation = false;
   leaveCurrentSession();
   projectImageObserver?.disconnect();
   state.session = id;
@@ -2666,7 +2772,7 @@ async function openSavedSession(id) {
   rememberCurrentSession(id);
   const historyController = new AbortController();
   const view = {
-    id, path: `/sessions/${encodeURIComponent(id)}`, body,
+    id, path: `/sessions/${encodeURIComponent(id)}`, body, needsModel, keepRecordedHistory: nativeHistory,
     generation: state.connectGeneration, credential: state.credential,
     historyController, historyOptions: { credential: state.credential, signal: historyController.signal },
   };
@@ -2675,7 +2781,10 @@ async function openSavedSession(id) {
   dom.conversation.hidden = true;
   dom.welcome.hidden = true;
   dom.main.scrollTop = 0;
-  scheduleSavedRestore(view);
+  if (needsModel) {
+    state.selection = null;
+    updateModelDisplay();
+  } else scheduleSavedRestore(view);
   renderSidebarTree();
   updateSessionDisplay();
   await loadLatestSavedHistory(view);
@@ -5280,6 +5389,10 @@ function toolPresentation(tool, preview) {
     return delegatePresentation(tool, args && typeof args === 'object' && !Array.isArray(args) ? args : {});
   }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return result;
+  if (HIDDEN_TOOL_NAMES.has(tool) && typeof args.path === 'string') {
+    result.target = args.path;
+    result.targetKnown = true;
+  }
   if (kind === 'search' && typeof args.query === 'string' && typeof args.path === 'string') {
     result.target = `${JSON.stringify(args.query)} in ${args.path === '.' ? 'project root' : args.path}`;
     result.targetKnown = true;
@@ -5813,9 +5926,10 @@ function startTool(detail) {
   const toolName = typeof detail.tool === 'string' ? detail.tool : 'tool';
   if (HIDDEN_TOOL_NAMES.has(toolName)) {
     setRunStatus(toolName === 'host_list' ? 'Listing project files…' : 'Reading project file…', 'busy');
-    return;
+    if (state.projects?.mode !== 'windows-read-only') return;
+  } else {
+    setRunStatus(toolName === 'host_search' ? 'Searching files…' : `Running tool: ${toolName}`, 'busy');
   }
-  setRunStatus(toolName === 'host_search' ? 'Searching files…' : `Running tool: ${toolName}`, 'busy');
 
   const root = node('details', 'tool-card');
   root.dataset.state = 'running';
@@ -5926,9 +6040,13 @@ function updateToolOutput(detail) {
 function finishTool(detail) {
   const call = String(detail.call ?? '');
   const outcome = detail.outcome && typeof detail.outcome === 'object' ? detail.outcome : {};
-  if (outcome.status === 'Denied' && outcome.effect === 'NotStarted') {
+  const deniedBeforeStart = outcome.status === 'Denied' && outcome.effect === 'NotStarted';
+  let hadApproval = false;
+  if (deniedBeforeStart) {
     for (const approval of state.approvals.values()) {
-      if (approval.call !== call || approval.root.dataset.decision) continue;
+      if (approval.call !== call) continue;
+      hadApproval = true;
+      if (approval.root.dataset.decision) continue;
       approval.settled = true;
       approval.attempted = true;
       approval.root.dataset.decision = 'denied';
@@ -5941,7 +6059,27 @@ function finishTool(detail) {
     }
   }
   const record = state.tools.get(call);
-  if (!record || record.finished) return;
+  if (!record) {
+    if (call && deniedBeforeStart && !hadApproval && state.projects?.mode === 'windows-read-only') {
+      // No ToolStarted was emitted; the finish event has no tool name.
+      flushText();
+      if (!state.historyRender) markStreamingDone();
+      const root = node('details', 'tool-card');
+      root.dataset.state = 'error';
+      root.open = true;
+      const summary = node('summary');
+      summary.append(node('span', 'tool-name', 'Tool not run'), node('span', 'tool-status', 'Denied'));
+      root.append(summary);
+      const body = node('div', 'tool-body');
+      const reason = typeof outcome.content === 'string' ? clip(outcome.content, MAX_TOOL_CHARS) : '';
+      if (reason) body.append(node('pre', '', reason));
+      root.append(body);
+      appendNode(root);
+      state.tools.set(call, { root, finished: true });
+    }
+    return;
+  }
+  if (record.finished) return;
   flushText();
   record.finished = true;
   const status = typeof outcome.status === 'string' ? outcome.status : 'Unknown';
@@ -7304,7 +7442,8 @@ function updateModelTrigger() {
 }
 
 function canChooseToolsMode() {
-  return state.connected && state.projects?.mode === 'development';
+  const mode = state.projects?.mode;
+  return state.connected && (mode === 'development' || mode === 'windows-beta');
 }
 
 function updateToolsModeChip() {
@@ -7312,6 +7451,10 @@ function updateToolsModeChip() {
   const labels = {
     development: ['Auto in project', 'Project and temporary file changes and sandboxed commands run automatically. External paths ask first.'],
     strict: ['Ask first', 'Edits and commands wait for your approval. Reads stay inside the project.'],
+    'windows-read-only': ['Windows read/list only', 'Project reads and listings are available. Edits and command execution are unavailable.'],
+    'windows-beta': state.projects?.automatic_creation === true
+      ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
+      : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
     container: ['Container', 'Tools run in the configured container.'],
   };
@@ -7341,7 +7484,9 @@ function updateToolsModeChip() {
   const label = readOnly ? dom.toolsModeReadOnly.textContent : entry[0];
   dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
-  dom.toolsMode.title = readOnly ? 'Read and search only. Edits and commands are blocked for the next task.' : entry[1];
+  dom.toolsMode.title = readOnly
+    ? 'Read and search only. Edits and commands are blocked for the next task.'
+    : entry[1];
   dom.toolsModeAuto.textContent = entry[0];
   dom.toolsModeAuto.title = entry[1];
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
@@ -7353,7 +7498,8 @@ function updateToolsModeChip() {
 }
 
 function canAllowHelperEdits() {
-  if (state.teamwork === false || teamworkEligibility() || state.readOnlyNextTask) return false;
+  if (state.projects?.mode !== 'development'
+    || state.teamwork === false || teamworkEligibility() || state.readOnlyNextTask) return false;
   if (!state.session) return state.projects?.writable_helpers === true;
   return state.sessionWritableHelpers === true && state.sessionDelegation !== false
     && state.selection.provider === state.sessionProvider && state.selection.model === state.sessionModel;
@@ -8056,6 +8202,22 @@ dom.disconnect.addEventListener('click', disconnect);
 dom.model.addEventListener('change', () => {
   const index = Number(dom.model.value);
   state.selection = state.choices[index] || null;
+  const view = state.savedView;
+  if (view && state.projects?.mode === 'windows-beta'
+      && (view.needsModel || view.restoreState === 'failed')
+      && currentSavedView(view) && state.selection) {
+    view.needsModel = false;
+    if (state.selection.demo) {
+      delete view.body.provider;
+      delete view.body.model;
+    } else {
+      view.body.provider = state.selection.provider;
+      view.body.model = state.selection.model;
+    }
+    state.sessionProvider = view.body.provider || null;
+    state.sessionModel = view.body.model || null;
+    scheduleSavedRestore(view);
+  }
   updateModelDisplay();
   updateControls();
 });
@@ -8215,6 +8377,28 @@ dom.providerId.addEventListener('input', () => {
   }
 });
 dom.deleteProvider.addEventListener('click', () => deleteProvider(dom.providerForm.dataset.original));
+dom.deleteModel.addEventListener('click', async () => {
+  const id = dom.modelForm.dataset.original;
+  if (!id || !state.connected || state.configSaving || state.thinkingSaving) return;
+  if (!globalThis.confirm(`Delete model ${id}? It will be removed from favourites and recent models. Existing conversations are kept.`)) return;
+  state.configSaving = 'model';
+  updateControls();
+  setFormStatus(dom.modelStatus, `Deleting ${id}…`, 'busy');
+  try {
+    state.config = await api(`/config/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    populateModels();
+    renderConfigEditors();
+    resetModelForm({ force: true });
+    setFormStatus(dom.modelStatus, `Deleted ${id}.`, 'ok');
+    updateSessionDisplay();
+  } catch (error) {
+    setFormStatus(dom.modelStatus, error.message, 'error');
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+  } finally {
+    state.configSaving = false;
+    updateControls();
+  }
+});
 
 dom.thinkingForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -8322,15 +8506,16 @@ dom.modelForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
   const id = dom.modelId.value.trim();
-  if (!dom.modelForm.dataset.original && state.config?.models?.some((model) => model.id === id)) {
+  const original = dom.modelForm.dataset.original;
+  if (id !== original && state.config?.models?.some((model) => model.id === id)) {
     setFormStatus(dom.modelStatus, 'This model ID already exists. Choose another ID or edit the existing model.', 'error');
     dom.modelId.focus();
     return;
   }
   const provider = dom.modelProvider.value;
   const name = dom.modelName.value.trim();
-  if (!id || !provider || !name) {
-    setFormStatus(dom.modelStatus, 'Model ID, provider, and vendor name are required.', 'error');
+  if (!id || !provider) {
+    setFormStatus(dom.modelStatus, 'Model ID and provider are required.', 'error');
     return;
   }
   let contextWindow;
@@ -8347,7 +8532,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
   updateControls();
   setFormStatus(dom.modelStatus, 'Saving model…', 'busy');
   try {
-    const summary = await api('/config/models', {
+    const summary = await api(original ? `/config/models/${encodeURIComponent(original)}` : '/config/models', {
       method: 'POST',
       body: {
         id,
@@ -8363,7 +8548,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
     populateModels();
     renderConfigEditors();
     editModel(id, { force: true });
-    setFormStatus(dom.modelStatus, `Saved ${name}. Changes apply to new sessions.`, 'ok');
+    setFormStatus(dom.modelStatus, `Saved ${name || id}. Changes apply to new sessions.`, 'ok');
     updateSessionDisplay();
     updateControls();
   } catch (error) {
@@ -9062,6 +9247,8 @@ async function cancelRun() {
 
 /* Initial state */
 
+installWindowsWindowControls(new URLSearchParams(location.search), globalThis.chrome?.webview,
+  document.querySelector('#windows-window-controls'), document.documentElement);
 state.embedded = desktopMode === 'app';
 state.desktopLogin = state.embedded || desktopMode === '1';
 document.querySelector('#desktop-sign-in').hidden = !state.embedded;

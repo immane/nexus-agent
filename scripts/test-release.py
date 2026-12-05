@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """Offline packaging and installation regression tests (no Cargo build)."""
 
+import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import platform
 from pathlib import Path
 import pty
 import signal
+import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def load(name, path=None):
+    spec = importlib.util.spec_from_file_location(name, path or SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -25,8 +33,251 @@ def load(name):
 
 package = load("package-release")
 installer = load("install-release")
-SCRIPTS = Path(__file__).resolve().parent
+mxc = load("package-windows-mxc")
+windows_package = load("package-windows", SCRIPTS.parent / "packaging/windows/package.py")
+with patch.dict(sys.modules, {"package": windows_package}):
+    windows_build = load("build-windows", SCRIPTS.parent / "packaging/windows/build.py")
 PRIVATE = Path("libexec/nxa")
+
+
+class WindowsMxcPackageTests(unittest.TestCase):
+    EXECUTOR = "package/bin/x64/wxc-exec.exe"
+    LICENSE = "package/LICENSE.md"
+    IMAGE = b"synthetic executor"
+
+    def source(self, entries=None):
+        if entries is None:
+            entries = [
+                (self.EXECUTOR, self.IMAGE),
+                (self.LICENSE, b"synthetic license"),
+                ("package/bin/x64/mxc_ffi.dll", b"not part of this component"),
+                ("package/bin/arm64/wxc-exec.exe", b"wrong target"),
+            ]
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w:gz") as archive:
+            for name, data in entries:
+                item = tarfile.TarInfo(name)
+                if data is None:
+                    item.type, item.linkname = tarfile.SYMTYPE, "elsewhere"
+                    archive.addfile(item)
+                else:
+                    item.size = len(data)
+                    archive.addfile(item, io.BytesIO(data))
+        return output.getvalue()
+
+    def build(self, raw, pinned_source=None):
+        pinned = raw if pinned_source is None else pinned_source
+        integrity = "sha512-" + base64.b64encode(hashlib.sha512(pinned).digest()).decode("ascii")
+        with patch.multiple(
+            mxc,
+            UPSTREAM_INTEGRITY=integrity,
+            EXECUTOR_SHA256=hashlib.sha256(self.IMAGE).hexdigest(),
+        ):
+            return mxc.build_asset(raw)
+
+    def test_asset_is_deterministic_and_contains_only_the_x64_image_and_license(self):
+        source = self.source()
+        asset = self.build(source)
+        self.assertEqual(asset, self.build(source))
+        with zipfile.ZipFile(io.BytesIO(asset)) as archive:
+            self.assertEqual(archive.namelist(), ["LICENSE.md", "manifest.json", "wxc-exec.exe"])
+            self.assertEqual(archive.read("wxc-exec.exe"), self.IMAGE)
+            self.assertEqual(archive.read("LICENSE.md"), b"synthetic license")
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["target"], "x86_64-pc-windows-msvc")
+            self.assertEqual(set(manifest["files"]), {"wxc-exec.exe", "LICENSE.md"})
+            for path, metadata in manifest["files"].items():
+                content = archive.read(path)
+                self.assertEqual(metadata["bytes"], len(content))
+                self.assertEqual(metadata["sha256"], hashlib.sha256(content).hexdigest())
+
+    def test_refuses_modified_archive_or_incorrect_executor(self):
+        source = self.source()
+        with self.assertRaisesRegex(ValueError, "archive integrity mismatch"):
+            self.build(source + b"tampered", source)
+        wrong_image = self.source([(self.EXECUTOR, b"wrong"), (self.LICENSE, b"license")])
+        with self.assertRaisesRegex(ValueError, "executor checksum mismatch"):
+            self.build(wrong_image)
+
+    def test_help_points_to_pinned_manual_downloads(self):
+        help_text = subprocess.check_output(
+            [sys.executable, "-B", SCRIPTS / "package-windows-mxc.py", "--help"], text=True
+        )
+        self.assertIn("https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-1.1.0.tgz", help_text)
+        self.assertIn("https://github.com/microsoft/mxc/releases/tag/v1.1.0", help_text)
+        self.assertIn("different binaries; not accepted", help_text)
+        self.assertIn("no automatic download", help_text)
+
+    def test_refuses_missing_duplicate_and_link_entries(self):
+        for entries, reason in [
+            ([(self.EXECUTOR, self.IMAGE)], "missing"),
+            ([(self.EXECUTOR, self.IMAGE)] * 2, "invalid"),
+            ([(self.EXECUTOR, None), (self.LICENSE, b"license")], "invalid"),
+        ]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.build(self.source(entries))
+
+
+class WindowsPortablePackageTests(unittest.TestCase):
+    REVISION = "1" * 40
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        (self.root / "crates/nxa-server").mkdir(parents=True)
+        (self.root / "crates/nxa-server/Cargo.toml").write_text('[package]\nversion = "1.0.0-beta.1"\n')
+        (self.root / "packaging/windows").mkdir(parents=True)
+        (self.root / "packaging/windows/START-HERE.txt").write_text("fixture instructions")
+        (self.root / "LICENSE").write_text("fixture license")
+        (self.stage / "nxa.exe").write_bytes(self.image(subsystem=2))
+        (self.stage / "nxa-server.exe").write_bytes(self.image(subsystem=3))
+        for notice in windows_package.SDK_NOTICES:
+            (self.stage / notice).write_text(f"fixture {notice}")
+
+    @staticmethod
+    def image(*, machine=0x8664, subsystem=3):
+        # Synthetic PE headers only. Never executed or shipped.
+        image = bytearray(64 + 24 + 112 + 40)
+        image[:2] = b"MZ"
+        struct.pack_into("<I", image, 60, 64)
+        image[64:68] = b"PE\0\0"
+        struct.pack_into("<HH", image, 68, machine, 1)
+        struct.pack_into("<HH", image, 84, 112, 0x0002)
+        struct.pack_into("<H", image, 88, 0x020B)
+        struct.pack_into("<H", image, 88 + 68, subsystem)
+        return image
+
+    def package(self, out="dist", revision=REVISION):
+        return windows_package.create_archive(self.root, self.stage, self.root / out, revision)
+
+    def test_fixed_portable_layout_does_not_ship_mxc_or_other_staged_files(self):
+        (self.stage / "wxc-exec.exe").write_bytes(b"not part of the base package")
+        (self.stage / "WebView2Loader.dll").write_bytes(b"statically linked instead")
+        (self.stage / "not-for-release.dll").write_bytes(b"also excluded")
+        package_path = self.package()
+        self.assertEqual(package_path.name, "nxa-1.0.0-beta.1-x86_64-pc-windows-msvc.zip")
+        prefix = package_path.stem + "/"
+        expected = {"nxa.exe", "nxa-server.exe", "LICENSE", "START-HERE.txt", *windows_package.SDK_NOTICES}
+        with zipfile.ZipFile(package_path) as archive:
+            self.assertEqual(set(archive.namelist()), {prefix + name for name in expected | {"manifest.json"}})
+            manifest = json.loads(archive.read(prefix + "manifest.json"))
+            self.assertEqual(manifest["build_revision"], self.REVISION)
+            self.assertEqual(set(manifest["files"]), expected)
+            for name, entry in manifest["files"].items():
+                data = archive.read(prefix + name)
+                self.assertEqual(entry, {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        digest = hashlib.sha256(package_path.read_bytes()).hexdigest()
+        self.assertEqual(package_path.with_suffix(".zip.sha256").read_text().split(),
+                         [digest, package_path.name])
+        self.assertEqual(package_path.read_bytes(), self.package("repeat").read_bytes())
+        with self.assertRaises(FileExistsError):
+            self.package()
+
+    def test_rejects_wrong_target_or_non_desktop_launcher_before_writing(self):
+        launcher = self.stage / "nxa.exe"
+        for image, reason in [
+            (b"not a PE file", "Windows x64 PE"),
+            (self.image(machine=0xAA64, subsystem=2), "Windows x64 PE"),
+            (self.image(), "subsystem"),
+        ]:
+            with self.subTest(reason=reason):
+                launcher.write_bytes(image)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.package()
+                self.assertFalse((self.root / "dist").exists())
+
+    def test_rejects_missing_or_duplicate_executables_and_invalid_revision(self):
+        server = self.stage / "nxa-server.exe"
+        server.unlink()
+        with self.assertRaisesRegex(ValueError, "missing staged executable"):
+            self.package()
+        server.write_bytes(self.image(subsystem=2))
+        with self.assertRaisesRegex(ValueError, "distinct launcher"):
+            self.package()
+        with self.assertRaisesRegex(ValueError, "Git revision"):
+            self.package(revision="unknown")
+        self.assertFalse((self.root / "dist").exists())
+
+    def test_requires_redistribution_notices(self):
+        (self.stage / windows_package.SDK_NOTICES[0]).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.package()
+        self.assertFalse((self.root / "dist").exists())
+
+    def test_native_build_stages_both_binaries_and_records_build_inputs(self):
+        raw = WindowsBuildSdkTests.sample()
+        expected_revision = self.REVISION
+        calls = []
+
+        def compile_fixture(command, **kwargs):
+            calls.append(command)
+            if command[:2] == ["cmake", "--build"]:
+                image = Path(command[2]) / "Release/nxa.exe"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(self.image(subsystem=2))
+            if command[:2] == ["cargo", "build"]:
+                self.assertIn("windows-beta", command)
+                self.assertIn("--locked", command)
+                self.assertIn("--offline", command)
+                self.assertIn("+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
+                rust = Path(command[command.index("--target-dir") + 1])
+                image = rust / windows_package.TARGET / "release/nxa-server.exe"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(self.image(subsystem=3))
+
+        with patch.multiple(
+            windows_build,
+            require_native_x64=lambda _: None,
+            source_revision=lambda _: expected_revision,
+            read_sdk=lambda _: raw,
+            SDK_SHA256=hashlib.sha256(raw).hexdigest(),
+        ), patch.object(windows_build.subprocess, "run", side_effect=compile_fixture):
+            result = windows_build.build(self.root, self.root / "dist", Path("fixture.nupkg"), True)
+        self.assertEqual([command[0] for command in calls], ["cmake", "cmake", "cargo"])
+        with zipfile.ZipFile(result) as archive:
+            manifest = json.loads(archive.read(result.stem + "/manifest.json"))
+        self.assertEqual(manifest["build"]["server_features"], ["windows-beta"])
+        self.assertEqual(manifest["build"]["webview2_sdk"]["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(manifest["build_revision"], expected_revision)
+
+
+class WindowsBuildSdkTests(unittest.TestCase):
+    @staticmethod
+    def sample():
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            for name in (*windows_build.SDK_BUILD_FILES, *windows_build.SDK_NOTICES):
+                archive.writestr(name, name.encode())
+            archive.writestr("build/native/arm64/WebView2LoaderStatic.lib", "not x64")
+            archive.writestr("build/native/x64/WebView2Loader.dll", "not the static loader")
+        return raw.getvalue()
+
+    def test_only_pinned_build_inputs_and_notices_are_materialized(self):
+        raw = self.sample()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            windows_build, "SDK_SHA256", hashlib.sha256(raw).hexdigest()
+        ):
+            root = Path(tmp)
+            sdk, stage = root / "sdk", root / "stage"
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                windows_build.materialize_sdk(raw + b"tampered", sdk, stage)
+            self.assertFalse(sdk.exists())
+            self.assertFalse(stage.exists())
+            windows_build.materialize_sdk(raw, sdk, stage)
+            files = {path.relative_to(sdk).as_posix() for path in sdk.rglob("*") if path.is_file()}
+            self.assertEqual(files, set(windows_build.SDK_BUILD_FILES))
+            self.assertEqual({path.name for path in stage.iterdir()}, set(windows_package.SDK_NOTICES))
+
+    def test_non_windows_build_fails_before_fetching_or_creating_outputs(self):
+        with patch.object(windows_build.platform, "system", return_value="Darwin"), patch.object(
+            windows_build, "read_sdk"
+        ) as fetch:
+            with self.assertRaisesRegex(ValueError, "native Windows x64"):
+                windows_build.build(Path("."), Path("dist"), None, False)
+            fetch.assert_not_called()
 
 
 class ReleaseTests(unittest.TestCase):

@@ -13,3 +13,6 @@ nxa-validation = { path = "../nxa-validation" }
 serde_json = "1"
 # Typed operational settings; user config stays strict JSON.
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+nxa-windows = { path = "../nxa-windows" }

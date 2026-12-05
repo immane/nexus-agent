@@ -84,8 +84,10 @@ pub use model::{
 pub use settings::{
     EffectiveSettings, ExecutionMode, LaunchSettings, ProviderSettings, ServerSettings,
     ServerToolsMode, SettingsProfile, ToolsSettings, default_base_path, load_settings,
-    settings_json,
+    parse_tool_network, settings_json,
 };
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use store::WindowsConfigStore;
 pub use store::{
     CONFIG_ENV_VAR, CONFIG_FILE_NAME, ConfigError, ConfigErrorKind, MAX_CREDENTIAL_BYTES,
     credentials_path, default_path, default_path_with, load, remove_stored_credential,

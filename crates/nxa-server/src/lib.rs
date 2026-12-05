@@ -50,6 +50,11 @@
 //!   project root; `"default"` selects the startup `--tools-root`. Unknown
 //!   identities fail before any run is minted, and a missing credential
 //!   fails without network touch.
+//! - On the authenticated Windows desktop, `POST /sessions/desktop-selection`
+//!   accepts `{"session":"<id>"}` or `{"session":null}` and returns `204`.
+//!   This remembers a view for the startup checkout only. `GET /sessions`
+//!   exposes it as `last_session` when present in the saved listing, or
+//!   `null` otherwise; neither route restores a runtime or an approval.
 //! - `POST /sessions/{sid}/runs` with `{"input": "...", "profile?": "..."}`
 //!   -> `201 {"reply":"Accepted","run":"..."}` on acceptance,
 //!   `409` while the session's run slot is busy, `400` on invalid input.
@@ -116,7 +121,8 @@
 //!   mode, the reserved startup workspace, and admitted project roots. It
 //!   exposes no project paths in fake or container mode.
 //!   `network_access` reports the startup tool-network setting (`null` for
-//!   fake tools); it does not describe provider networking or a live toggle.
+//!   fake tools and Windows read/list-only mode); it does not describe
+//!   provider networking or a live toggle.
 //! - `POST /projects` with `{"name":"...","path":"/absolute/dir"}` admits one
 //!   existing canonical directory. The filesystem root, home/ancestor paths,
 //!   and known credential directories are refused. `DELETE /projects/{id}`
@@ -149,6 +155,7 @@ mod attachments;
 mod auth;
 pub mod http;
 pub mod json;
+#[cfg(unix)]
 mod project_picker;
 pub mod projects;
 pub mod server;

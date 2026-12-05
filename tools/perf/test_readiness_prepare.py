@@ -106,7 +106,9 @@ class PreparationTests(unittest.TestCase):
                         with open(f"/proc/{pid}/stat") as handle:
                             if handle.read().split(") ", 1)[1].startswith("Z "):
                                 break
-                    except FileNotFoundError:
+                    except (FileNotFoundError, ProcessLookupError):
+                        # Linux can reap the child after stat is opened but
+                        # before it is read; either error confirms it exited.
                         break
                 time.sleep(0.02)
             else:

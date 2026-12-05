@@ -7,8 +7,10 @@
 //! credential directories are refused. Canonicalization is not secret
 //! detection; a project may still contain sensitive files.
 
+#[cfg(unix)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
@@ -26,6 +28,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 32_768;
 /// Reserved id for the startup `--tools-root` workspace.
 pub const DEFAULT_PROJECT_ID: &str = "default";
 
+#[cfg(unix)]
 static SAVE_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// A selectable project root.
@@ -432,6 +435,7 @@ fn validated_name(name: &str) -> Result<&str, ProjectError> {
     Ok(name)
 }
 
+#[cfg(unix)]
 pub(crate) fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), ProjectError> {
     let io_error = || error(ProjectErrorKind::Io, "project list could not be written");
     let parent = path.parent().ok_or_else(io_error)?;
@@ -467,6 +471,14 @@ pub(crate) fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), Pro
         }
         return Ok(());
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn write_project_data(_: &Path, _: &[u8]) -> Result<(), ProjectError> {
+    Err(error(
+        ProjectErrorKind::Io,
+        "private project persistence is unavailable on Windows",
+    ))
 }
 
 /// Returns the catalog path next to a configuration document.
@@ -556,26 +568,13 @@ fn create_temp(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
-fn create_temp(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
 #[cfg(unix)]
 fn restrict_owner_only(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
-#[cfg(not(unix))]
-fn restrict_owner_only(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

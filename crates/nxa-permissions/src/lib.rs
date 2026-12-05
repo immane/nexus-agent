@@ -10,6 +10,29 @@ pub const MAX_EDIT_FILES: usize = 8;
 pub const MAX_EDIT_PATH_BYTES: usize = 1024;
 pub const HELPER_PATCH_SCOPE: &str = "helper:patch";
 
+/// Known credential locations relative to the launching user's home.
+pub const HOME_CREDENTIAL_PATHS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".azure",
+    ".config/gcloud",
+    ".config/gh",
+    ".kube",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+];
+
+/// Environment files protected directly under the project and home.
+pub const ROOT_ENV_PATHS: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.test",
+];
+
 /// A host-observed result for a reserved file, independent of model output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditEffect {
@@ -124,31 +147,14 @@ impl DirectoryPolicy {
             .canonicalize()
             .map_err(|_| "permissions home is invalid")?;
         for home in [&home, &canonical_home] {
-            for name in [
-                ".ssh",
-                ".aws",
-                ".gnupg",
-                ".azure",
-                ".config/gcloud",
-                ".config/gh",
-                ".kube",
-                ".netrc",
-                ".npmrc",
-                ".pypirc",
-            ] {
+            for name in HOME_CREDENTIAL_PATHS {
                 let path = home.join(name);
                 protected.push(path.clone());
                 protected.push(path.canonicalize().unwrap_or(path));
             }
         }
         for base in [&root, &home, &canonical_home] {
-            for name in [
-                ".env",
-                ".env.local",
-                ".env.production",
-                ".env.development",
-                ".env.test",
-            ] {
+            for name in ROOT_ENV_PATHS {
                 let path = base.join(name);
                 protected.push(path.clone());
                 if let Ok(target) = path.canonicalize() {

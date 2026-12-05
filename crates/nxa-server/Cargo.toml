@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+windows-beta = ["nxa-tools/windows-exec-beta"]
 container = [
     "nxa-runtime/container",
     "dep:nxa-container",
@@ -36,9 +37,8 @@ nxa-session = { path = "../nxa-session" }
 nxa-config = { path = "../nxa-config" }
 # Scripted doubles for the test-only demo wiring (no real providers).
 nxa-fakes = { path = "../nxa-fakes" }
-# OpenAI-compatible chat adapter for sessions bound to a configured
-# provider. Plain HTTP only; https needs a TLS transport that is out of
-# scope, and unknown usage stays unknown.
+# OpenAI-compatible adapter for configured provider sessions, including
+# platform-specific HTTPS transport.
 nxa-openai = { path = "../nxa-openai" }
 # Real root-jailed file reader for opt-in `--tools real` sessions.
 # Mutations stay scripted; reads that escape the jail are denied.
@@ -53,3 +53,6 @@ serde_json = "1"
 # `time` (SSE heartbeats), `sync` (event channels), `macros` (`select!`).
 # No `net`/`io-util`: sockets stay plain blocking std I/O.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+nxa-windows = { path = "../nxa-windows" }

@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use nxa_config::{UserConfig, load, resolve_path};
-use nxa_server::projects::{ProjectCatalog, path_near_config};
+use nxa_server::projects::ProjectCatalog;
+#[cfg(unix)]
+use nxa_server::projects::path_near_config;
 use nxa_server::{Server, ToolsMode};
 
 /// Default loopback port.
@@ -51,6 +53,7 @@ fn usage() -> ! {
     eprintln!(
         "  --check-config validates all selected config; --print-effective-config prints resolved operational settings."
     );
+    #[cfg(unix)]
     eprintln!(
         "  --session-store opts into private original-source and tool-operation records in a dedicated directory; no session restore API."
     );
@@ -58,11 +61,35 @@ fn usage() -> ! {
     eprintln!(
         "  --auth-token-env reads a 64-hex-character bearer token from the named environment variable."
     );
+    #[cfg(unix)]
     eprintln!(
         "  --tools real executes filesystem tools and sandboxed host_exec with --tools-root as the project (default: working directory);"
     );
+    #[cfg(unix)]
     eprintln!(
         "  real tools default to development mode; --strict-tools requires approval for writes/exec. Fake tools touch no real files."
+    );
+    #[cfg(not(unix))]
+    eprintln!(
+        "  Windows: --tools real --strict-tools enables project-local read/list only. Development, container, and --session-store are unavailable."
+    );
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    eprintln!(
+        "  --windows-beta explicitly adds approval-gated MXC commands to a strict startup project. NTFS hard-link isolation is not guaranteed."
+    );
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    eprintln!(
+        "  --initialize-windows-config FILE --tools-root PATH saves the first private provider/model document without replacing existing configuration."
     );
     #[cfg(feature = "container")]
     eprintln!(
@@ -83,6 +110,7 @@ enum CliAction {
     /// and tool wiring.
     Run {
         network_access: Option<bool>,
+        windows_beta: bool,
         port: Option<u16>,
         config: Option<String>,
         tools: Option<nxa_config::ServerToolsMode>,
@@ -111,6 +139,7 @@ enum ExecutionMode {
 
 fn parse_args(argv: &[String]) -> CliAction {
     let mut network_access = None;
+    let mut windows_beta = false;
     let mut port = None;
     let mut config: Option<String> = None;
     let mut tools = None;
@@ -131,15 +160,30 @@ fn parse_args(argv: &[String]) -> CliAction {
         match arg.as_str() {
             "--help" | "-h" => return CliAction::Usage,
             "--strict-tools" => strict_tools = true,
+            "--windows-beta" => {
+                if windows_beta
+                    || !cfg!(all(
+                        target_os = "windows",
+                        target_arch = "x86_64",
+                        target_env = "msvc",
+                        feature = "windows-beta"
+                    ))
+                {
+                    return CliAction::Usage;
+                }
+                windows_beta = true;
+            }
             "--network" => {
                 if network_access.is_some() {
                     return CliAction::Usage;
                 }
-                network_access = match args.next().map(String::as_str) {
-                    Some("enabled") => Some(true),
-                    Some("disabled") => Some(false),
-                    _ => return CliAction::Usage,
+                let Some(enabled) = args
+                    .next()
+                    .and_then(|value| nxa_config::parse_tool_network(value))
+                else {
+                    return CliAction::Usage;
                 };
+                network_access = Some(enabled);
             }
             "--session-store" => {
                 if session_store.is_some() {
@@ -234,6 +278,7 @@ fn parse_args(argv: &[String]) -> CliAction {
     }
     CliAction::Run {
         network_access,
+        windows_beta,
         port,
         config,
         tools,
@@ -345,12 +390,103 @@ fn load_user_config(explicit: Option<&str>) -> (UserConfig, Option<PathBuf>) {
     }
 }
 
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn windows_config_store(project: &str) -> nxa_config::WindowsConfigStore {
+    let root = std::path::absolute(project).unwrap_or_else(|_| {
+        eprintln!("nxa-server: Windows provider configuration needs a valid startup project");
+        std::process::exit(2);
+    });
+    if nxa_tools::windows_workspace_read_tools(&root, &nxa_config::ToolsSettings::default())
+        .is_err()
+    {
+        eprintln!("nxa-server: startup project cannot be bound for Windows provider configuration");
+        std::process::exit(2);
+    }
+    nxa_config::WindowsConfigStore::open_for_project(&root).unwrap_or_else(|error| {
+        eprintln!("nxa-server: {error}");
+        std::process::exit(1);
+    })
+}
+
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn load_windows_provider_document(source: &std::path::Path) -> UserConfig {
+    match load(source) {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            eprintln!("nxa-server: explicit Windows provider document was not found");
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!("nxa-server: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn initialize_windows_config(source: &str, project: &str) {
+    let config = load_windows_provider_document(std::path::Path::new(source));
+    if config.providers().iter().any(|provider| {
+        matches!(
+            &provider.credential,
+            nxa_config::CredentialRef::Stored { .. }
+        )
+    }) {
+        eprintln!(
+            "nxa-server: Windows provider configuration requires environment credential references"
+        );
+        std::process::exit(2);
+    }
+    windows_config_store(project)
+        .initialize(&config)
+        .unwrap_or_else(|error| {
+            eprintln!("nxa-server: {error}");
+            std::process::exit(1);
+        });
+    println!("Initialized private Windows provider configuration.");
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if let [_, flag, source, root_flag, project] = argv.as_slice()
+        && flag == "--initialize-windows-config"
+        && root_flag == "--tools-root"
+    {
+        initialize_windows_config(source, project);
+        return;
+    }
     if let [_, flag, path] = argv.as_slice()
         && flag == "--check-project-root"
     {
-        if nxa_server::projects::validate_project_root(std::path::Path::new(path)).is_err() {
+        let path = std::path::Path::new(path);
+        #[cfg(unix)]
+        let valid = nxa_server::projects::validate_project_root(path).is_ok();
+        #[cfg(not(unix))]
+        let valid =
+            nxa_tools::windows_workspace_read_tools(path, &nxa_config::ToolsSettings::default())
+                .is_ok();
+        if !valid {
             eprintln!("nxa-server: project directory is unavailable or is not an allowed root");
             std::process::exit(2);
         }
@@ -358,6 +494,7 @@ fn main() {
     }
     let (
         network_access,
+        windows_beta,
         port,
         explicit_config,
         tools,
@@ -376,6 +513,7 @@ fn main() {
     ) = match parse_args(&argv) {
         CliAction::Run {
             network_access,
+            windows_beta,
             port,
             config,
             tools,
@@ -393,6 +531,7 @@ fn main() {
             print_effective_config,
         } => (
             network_access,
+            windows_beta,
             port,
             config,
             tools,
@@ -411,7 +550,20 @@ fn main() {
         ),
         CliAction::Usage => usage(),
     };
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    )))]
     let (config, path) = load_user_config(explicit_config.as_deref());
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    let file_config = (!windows_beta).then(|| load_user_config(explicit_config.as_deref()));
     let settings_profile = if benchmark_pilot {
         nxa_config::SettingsProfile::Benchmark
     } else {
@@ -424,13 +576,31 @@ fn main() {
                 std::process::exit(2);
             });
     settings.override_tool_network(network_access);
-    if check_config {
-        println!("Configuration is valid.");
-        std::process::exit(0);
-    }
-    if print_effective_config {
-        println!("{}", nxa_config::settings_json(&settings));
-        std::process::exit(0);
+    let print_config_check = || {
+        if check_config {
+            println!("Configuration is valid.");
+            std::process::exit(0);
+        }
+        if print_effective_config {
+            println!("{}", nxa_config::settings_json(&settings));
+            std::process::exit(0);
+        }
+    };
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    )))]
+    print_config_check();
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if file_config.is_some() {
+        print_config_check();
     }
     let ServerLaunchOptions {
         port,
@@ -452,6 +622,48 @@ fn main() {
         },
         settings.launch(),
     );
+    if windows_beta
+        && (!tools_real
+            || !strict_tools
+            || tools_root.is_none()
+            || execution != ExecutionMode::Local
+            || session_store.is_some()
+            || benchmark_pilot)
+    {
+        eprintln!(
+            "nxa-server: Windows Beta requires --tools real --strict-tools and an explicit startup project"
+        );
+        std::process::exit(2);
+    }
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    let (config, path, managed_config) = match file_config {
+        Some((config, path)) => (config, path, None),
+        None => {
+            if let Some(path) = resolve_path(explicit_config.as_deref()) {
+                let config = load_windows_provider_document(&path);
+                print_config_check();
+                (config, Some(path), None)
+            } else {
+                let store =
+                    windows_config_store(tools_root.as_deref().expect("validated startup project"));
+                let config = store.load().unwrap_or_else(|error| {
+                    eprintln!("nxa-server: {error}");
+                    std::process::exit(1);
+                });
+                print_config_check();
+                (
+                    config.unwrap_or_else(UserConfig::default_config),
+                    None,
+                    Some(store),
+                )
+            }
+        }
+    };
     let gateway_image = gateway_image.or_else(|| {
         (execution == ExecutionMode::Container)
             .then(|| config.gateway_image().map(str::to_owned))
@@ -473,9 +685,25 @@ fn main() {
     ) {
         usage();
     }
+    #[cfg(not(unix))]
+    {
+        if execution != ExecutionMode::Local || benchmark_pilot || (tools_real && !strict_tools) {
+            eprintln!(
+                "nxa-server: Windows real tools require --tools real --strict-tools (read/list only)"
+            );
+            std::process::exit(2);
+        }
+        if session_store.is_some() {
+            eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
+            std::process::exit(2);
+        }
+    }
+    #[cfg(unix)]
     let projects_path = (tools_real && execution == ExecutionMode::Local)
         .then(|| path.as_ref().map(|path| path_near_config(path)))
         .flatten();
+    #[cfg(not(unix))]
+    let projects_path = None::<PathBuf>;
     let project_catalog = match projects_path.as_deref() {
         Some(path) => match ProjectCatalog::load(path) {
             Ok(Some(catalog)) => catalog,
@@ -508,7 +736,14 @@ fn main() {
         }
     }
     let needs_auth = tools_real || !config.providers().is_empty();
-    let token = match auth_token_env.as_deref() {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let (windows_desktop_handoff, wants_webview_profile) =
+        match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
+            Ok("1") => (true, false),
+            Ok("2") => (true, true),
+            _ => (false, false),
+        };
+    let env_token = || match auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
             Ok(value) => match nxa_server::server::validate_auth_token(&value) {
                 Ok(()) => Some(value),
@@ -528,6 +763,29 @@ fn main() {
         }
         None => None,
     };
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let token = if windows_desktop_handoff {
+        use std::io::Read;
+
+        if port != 0 || auth_token_env.is_some() {
+            eprintln!(
+                "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
+            );
+            std::process::exit(2);
+        }
+        let mut credential = [0; 64];
+        if std::io::stdin().lock().read_exact(&mut credential).is_err()
+            || !credential.iter().all(u8::is_ascii_hexdigit)
+        {
+            eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
+            std::process::exit(1);
+        }
+        Some(String::from_utf8(credential.to_vec()).expect("verified ASCII"))
+    } else {
+        env_token()
+    };
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    let token = env_token();
     let session_store = session_store.map(|directory| {
         let store = nxa_session::FileSessionStore::open(&directory).unwrap_or_else(|_| {
             eprintln!("nxa-server: cannot open session store");
@@ -542,6 +800,7 @@ fn main() {
         eprintln!("nxa-server: cannot bind 127.0.0.1:{port} ({error})");
         std::process::exit(1);
     });
+    let port = listener.local_addr().map_or(port, |address| address.port());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
@@ -550,9 +809,15 @@ fn main() {
             std::process::exit(1);
         });
     let mut server = Server::new(runtime.handle().clone());
+    #[cfg(unix)]
     let desktop_launcher =
         std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
+    #[cfg(unix)]
     if desktop_launcher {
+        server.set_desktop_launcher();
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if windows_beta && windows_desktop_handoff {
         server.set_desktop_launcher();
     }
     if let Err(error) = server.set_limits(settings.limits()) {
@@ -605,12 +870,29 @@ fn main() {
     // moves the document into the server.
     let configured = config.providers().len();
     server.set_config(config, path);
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if let Some(store) = managed_config {
+        server.set_windows_config_store(store);
+    }
     let providers = if configured == 0 {
         "no configured providers (all sessions serve the demo script)".to_owned()
     } else {
         format!("{configured} configured provider(s) available for bound sessions")
     };
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let mut webview_profile = None;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if wants_webview_profile && !tools_real {
+        eprintln!("nxa-server: the desktop workspace requires a real project");
+        std::process::exit(2);
+    }
     if tools_real {
+        #[cfg(unix)]
         eprintln!(
             "nxa-server: tool network {} ({execution:?}; filesystem and approvals unchanged)",
             if settings.tools().network_access {
@@ -622,6 +904,7 @@ fn main() {
         // Fail fast on an unreadable jail: a missing default working
         // directory and an explicit bad root are both startup errors.
         let root = tools_root.unwrap_or_else(|| ".".to_owned());
+        #[cfg(unix)]
         let root = if desktop_launcher {
             nxa_server::projects::validate_project_root(std::path::Path::new(&root)).unwrap_or_else(
                 |_| {
@@ -632,6 +915,11 @@ fn main() {
         } else {
             PathBuf::from(root)
         };
+        #[cfg(not(unix))]
+        let root = std::path::absolute(&root).unwrap_or_else(|_| {
+            eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
+            std::process::exit(2);
+        });
         let mode = match execution {
             ExecutionMode::Local if strict_tools => ToolsMode::RealFiles { root: root.clone() },
             ExecutionMode::Local => ToolsMode::Development { root: root.clone() },
@@ -661,6 +949,46 @@ fn main() {
             );
             std::process::exit(1);
         }
+        #[cfg(all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_env = "msvc",
+            feature = "windows-beta"
+        ))]
+        if windows_beta {
+            eprintln!(
+                "nxa-server: Windows Beta commands use path-based isolation; NTFS hard links are not isolated by object."
+            );
+            if let Err(error) = server.enable_windows_beta() {
+                eprintln!("nxa-server: Windows Beta command setup failed ({error})");
+                std::process::exit(1);
+            }
+            if windows_desktop_handoff {
+                let store = nxa_session::WindowsSessionStore::open_for_project(&root)
+                    .unwrap_or_else(|error| {
+                        eprintln!(
+                            "nxa-server: Windows desktop history could not be opened ({error})"
+                        );
+                        std::process::exit(1);
+                    });
+                if let Err(error) = server.set_windows_session_store(store) {
+                    eprintln!("nxa-server: Windows desktop history could not be bound ({error})");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if wants_webview_profile {
+            webview_profile = Some(
+                nxa_windows::app_data::AppData::open_for_project(&root)
+                    .and_then(|app| app.open_webview_profile())
+                    .unwrap_or_else(|_| {
+                        eprintln!("nxa-server: cannot open the private WebView2 profile");
+                        std::process::exit(1);
+                    }),
+            );
+        }
+        #[cfg(unix)]
         if execution == ExecutionMode::Container {
             eprintln!(
                 "SECURITY WARNING: container isolation is not validated on native Linux; workspace is live-mounted and public egress/host-LAN-metadata denial are unverified."
@@ -675,6 +1003,21 @@ fn main() {
                 root.display()
             );
         }
+        #[cfg(not(unix))]
+        {
+            let tool_mode = if windows_beta {
+                if windows_desktop_handoff {
+                    "Windows Beta MXC commands (automatic in the selected project)"
+                } else {
+                    "Windows Beta MXC commands (approval required)"
+                }
+            } else {
+                "Windows project read/list only"
+            };
+            eprintln!(
+                "nxa-server loopback API on 127.0.0.1:{port} ({tool_mode}, {providers}, authenticated; never expose)"
+            );
+        }
     } else {
         eprintln!(
             "nxa-server M0 TEST-ONLY demo: loopback API on 127.0.0.1:{port} (scripted fakes by default, {providers}, {}; never expose)",
@@ -686,6 +1029,35 @@ fn main() {
         );
     }
     eprintln!("nxa-server: embedded web client at http://127.0.0.1:{port}/");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if windows_desktop_handoff {
+        use std::io::Write;
+
+        // The desktop owner captures this pipe from its own child. There
+        // are no credentials or project data in this status record.
+        let mut stdout = std::io::stdout().lock();
+        let record = match &webview_profile {
+            Some((_bound, path)) => match path.to_str() {
+                Some(path) if path.len() <= 4096 && !path.chars().any(char::is_control) => {
+                    format!("NXA_DESKTOP_READY_V2 {port}\n{path}\n")
+                }
+                _ => {
+                    eprintln!("nxa-server: cannot represent the bound WebView2 profile");
+                    std::process::exit(1);
+                }
+            },
+            None => format!("NXA_DESKTOP_READY_V1 {port}\n"),
+        };
+        if port == 0
+            || stdout
+                .write_all(record.as_bytes())
+                .and_then(|()| stdout.flush())
+                .is_err()
+        {
+            eprintln!("nxa-server: cannot acknowledge Windows desktop startup");
+            std::process::exit(1);
+        }
+    }
     let server = Arc::new(server);
     let cleanup_server = Arc::downgrade(&server);
     let cleanup_interval =
@@ -798,6 +1170,36 @@ mod cov_main_args {
         ] {
             assert!(matches!(parse_args(&argv(&flags)), CliAction::Usage));
         }
+    }
+
+    #[test]
+    fn windows_beta_flag_is_not_a_default_or_a_non_windows_mode() {
+        assert!(matches!(
+            parse_args(&argv(&[])),
+            CliAction::Run {
+                windows_beta: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            matches!(
+                parse_args(&argv(&["--windows-beta"])),
+                CliAction::Run {
+                    windows_beta: true,
+                    ..
+                }
+            ),
+            cfg!(all(
+                target_os = "windows",
+                target_arch = "x86_64",
+                target_env = "msvc",
+                feature = "windows-beta"
+            ))
+        );
+        assert!(matches!(
+            parse_args(&argv(&["--windows-beta", "--windows-beta"])),
+            CliAction::Usage
+        ));
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub struct Policy {
     container: bool,
     exploration: bool,
     helper_patch: bool,
+    windows_workspace: bool,
 }
 
 impl Policy {
@@ -138,6 +139,7 @@ impl Policy {
             container: false,
             exploration: false,
             helper_patch: false,
+            windows_workspace: false,
         }
     }
 
@@ -155,6 +157,7 @@ impl Policy {
             container: true,
             exploration: false,
             helper_patch: false,
+            windows_workspace: false,
         }
     }
 
@@ -171,6 +174,30 @@ impl Policy {
 
     pub fn is_development(&self) -> bool {
         self.development.is_some()
+    }
+
+    /// Authorize the create-only NTFS writer and the MXC PowerShell port
+    /// bound to a Windows desktop workspace by the host. Do not use this
+    /// policy with other implementations of either tool.
+    #[must_use]
+    pub fn windows_beta() -> Self {
+        let mut policy = Self::m0_test();
+        policy.windows_workspace = true;
+        policy
+    }
+
+    fn authorizes_project_create(&self, access: ToolAccess, tool: &ToolId) -> bool {
+        self.windows_workspace
+            && access == ToolAccess::Mutation
+            && tool.revision() == self.revision
+            && tool.name() == "host_write"
+    }
+
+    fn authorizes_workspace_command(&self, access: ToolAccess, tool: &ToolId) -> bool {
+        self.windows_workspace
+            && access == ToolAccess::Process
+            && tool.revision() == self.revision
+            && tool.name() == "host_exec"
     }
 
     pub(crate) fn development_root(&self) -> Option<&std::path::Path> {
@@ -276,6 +303,41 @@ impl Policy {
         if self.authorizes_helper_patch(access, call.tool()) {
             self.validate()?;
             return bounded_scope(nxa_permissions::HELPER_PATCH_SCOPE);
+        }
+        if self.authorizes_workspace_command(access, call.tool()) {
+            self.validate()?;
+            let args = parse_object_args(call)?;
+            if args.len() != 1
+                || !args
+                    .get("argv")
+                    .and_then(Value::as_array)
+                    .is_some_and(|argv| argv.len() == 6 && argv.iter().all(Value::is_string))
+            {
+                return Err(policy_error(
+                    ErrorCategory::PermissionDenied,
+                    "Windows workspace commands require fixed PowerShell argv",
+                ));
+            }
+            // Bind the very same command scope as a strict call. The MXC
+            // port still verifies its exact image, flags and launch policy.
+            return self.approval_scope(call);
+        }
+        if self.authorizes_project_create(access, call.tool()) {
+            self.validate()?;
+            let args = parse_object_args(call)?;
+            let raw = args
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| *path != ".")
+                .ok_or_else(invalid_project_creation)?;
+            if args.len() != 2 || !args.get("content").is_some_and(Value::is_string) {
+                return Err(invalid_project_creation());
+            }
+            let path = normalize_project_path(raw)?;
+            return bounded_scope(
+                &nxa_permissions::file_scope(std::path::Path::new(&path))
+                    .map_err(|_| invalid_project_creation())?,
+            );
         }
         if self.authorizes_exploration(access, call.tool()) {
             self.validate()?;
@@ -435,15 +497,19 @@ impl Policy {
     /// Returns true when the registered tool requires an approval grant before
     /// dispatch, from its host-registration `access` category.
     ///
-    /// Every non-read category (mutation, process, or unknown) always requires
-    /// approval. A [`ToolAccess::Read`] tool requires approval unless the host
+    /// Under the strict policy, every non-read category requires approval.
+    /// Explicit host-built policies may allow specific scoped tools.
+    /// A [`ToolAccess::Read`] tool requires approval unless the host
     /// allowlist names it; even then, [`Self::authorize`] still refuses
     /// automatic execution unless the arguments resolve to a valid resource
     /// scope. This is the admission-time classification only; it is not the
     /// authorization boundary.
     #[must_use]
     pub fn requires_approval(&self, access: ToolAccess, tool: &ToolId) -> bool {
-        if (self.authorizes_exploration(access, tool) || self.authorizes_helper_patch(access, tool))
+        if (self.authorizes_exploration(access, tool)
+            || self.authorizes_helper_patch(access, tool)
+            || self.authorizes_project_create(access, tool)
+            || self.authorizes_workspace_command(access, tool))
             && self.validate().is_ok()
         {
             return false;
@@ -566,8 +632,8 @@ impl Policy {
     /// - `tool:<name>` otherwise and for host command plugins, whose input
     ///   fields do not describe built-in operation scopes.
     ///
-    /// Commands always require confirmation; this only describes the
-    /// resource. The returned scope never authorizes execution by itself,
+    /// This only describes the resource; whether confirmation is required
+    /// depends on the policy. The returned scope never authorizes execution by itself,
     /// and no filesystem or symlink claim is made. A command label that
     /// cannot fit the scope bound whole is refused, never truncated: an
     /// approval prompt must not make two different commands look identical.
@@ -714,14 +780,20 @@ fn parse_object_args(call: &ToolCall) -> Result<Map<String, Value>, AgentError> 
     }
 }
 
+fn invalid_project_creation() -> AgentError {
+    policy_error(
+        ErrorCategory::PermissionDenied,
+        "project file creation requires a relative path and text content",
+    )
+}
+
 /// Validates and returns a canonical logical project-relative path.
 ///
 /// Logical scope only: no filesystem access, no symlink resolution, and no
 /// check/use-race guarantee. Rejects empty paths, absolute paths, `~`
 /// shorthand, parent traversal and empty components (except `.` for the jail
-/// root), backslash
-/// separators or drives, Windows-invalid characters, and control
-/// characters.
+/// root), backslash separators or drives, Windows-invalid characters, and
+/// control characters.
 fn normalize_project_path(raw: &str) -> Result<String, AgentError> {
     if raw == "." {
         return Ok(raw.to_owned());
@@ -989,6 +1061,116 @@ mod tests {
         assert!(policy.requires_approval(ToolAccess::Mutation, &write));
         assert!(policy.requires_approval(ToolAccess::Process, &exec));
         assert_eq!(policy.revision(), M0_REVISION);
+    }
+
+    #[test]
+    fn windows_beta_automates_only_scoped_project_creation() {
+        let policy = Policy::windows_beta();
+        let write = call(
+            "host_write",
+            M0_REVISION,
+            r#"{"path":"src/new.txt","content":"fixture"}"#,
+        );
+        assert!(
+            !policy
+                .call_requires_approval(&write, &[], ToolAccess::Mutation)
+                .unwrap()
+        );
+        assert_eq!(
+            policy
+                .authorize_with_directories(&write, &[], ToolAccess::Mutation)
+                .unwrap()
+                .as_str(),
+            "path:src/new.txt",
+        );
+        assert!(
+            Policy::m0_test()
+                .authorize_with_directories(&write, &[], ToolAccess::Mutation)
+                .is_err()
+        );
+        assert!(policy.requires_approval(ToolAccess::Unknown, write.tool()));
+        for name in ["host_patch", "plugin_fixture"] {
+            let tool = ToolId::new(name, M0_REVISION).unwrap();
+            assert!(policy.requires_approval(ToolAccess::Mutation, &tool));
+            assert!(policy.requires_approval(ToolAccess::Process, &tool));
+        }
+        for path in [
+            "../outside.txt",
+            "/outside.txt",
+            "C:/outside.txt",
+            ".",
+            "a\\b.txt",
+        ] {
+            let args = serde_json::json!({"path": path, "content": ""}).to_string();
+            let call = call("host_write", M0_REVISION, &args);
+            assert!(
+                policy
+                    .authorize_with_directories(&call, &[], ToolAccess::Mutation)
+                    .is_err()
+            );
+        }
+        let extra = call(
+            "host_write",
+            M0_REVISION,
+            r#"{"path":"new.txt","content":"","overwrite":true}"#,
+        );
+        assert!(
+            policy
+                .authorize_with_directories(&extra, &[], ToolAccess::Mutation)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn windows_workspace_exec_keeps_exact_scope_and_rejects_external_authority() {
+        let policy = Policy::windows_beta();
+        let strict = Policy::m0_test();
+        let argv = serde_json::json!([
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Write-Output 'fixture'"
+        ]);
+        let args = serde_json::json!({"argv": argv});
+        let exec = call("host_exec", M0_REVISION, &args.to_string());
+        assert!(
+            !policy
+                .call_requires_approval(&exec, &[], ToolAccess::Process)
+                .unwrap()
+        );
+        assert!(policy.requires_approval(ToolAccess::Mutation, exec.tool()));
+        assert!(
+            strict
+                .call_requires_approval(&exec, &[], ToolAccess::Process)
+                .unwrap()
+        );
+        assert_eq!(
+            policy
+                .authorize_with_directories(&exec, &[], ToolAccess::Process)
+                .unwrap(),
+            strict.approval_scope(&exec).unwrap()
+        );
+        assert!(
+            policy
+                .authorize_with_directories(&exec, &[], ToolAccess::Mutation)
+                .is_err()
+        );
+        assert!(policy.approval_directory(&exec).unwrap().is_none());
+        for args in [
+            serde_json::json!({"argv": argv, "write_dir":"C:/elsewhere"}),
+            serde_json::json!({"argv": argv, "network": true}),
+            serde_json::json!({"argv": ["powershell.exe"]}),
+            serde_json::json!({"command": "Write-Output 'fixture'"}),
+        ] {
+            let exec = call("host_exec", M0_REVISION, &args.to_string());
+            assert!(
+                policy
+                    .authorize_with_directories(&exec, &[], ToolAccess::Process)
+                    .is_err()
+            );
+        }
     }
 
     #[cfg(feature = "container")]

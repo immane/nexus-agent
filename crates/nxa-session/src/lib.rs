@@ -26,6 +26,14 @@ use nxa_core::{
 };
 use serde_json::{Value, json};
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod windows_snapshots;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use windows_snapshots::{
+    WindowsDesktopSelection, WindowsOperationRecovery, WindowsRecordedCall, WindowsSessionRecovery,
+    WindowsSessionSnapshots, WindowsSessionStore,
+};
+
 /// Current on-disk format revision. Revisions 2, 3 and 4 remain readable; all
 /// writes use this revision, and other mismatches fail closed without guessing.
 /// Revision 5 adds atomic source batches to the revision 4 operation journal.
@@ -2589,7 +2597,7 @@ fn capacity_error(message: &'static str) -> AgentError {
 }
 
 #[cfg(test)]
-mod tests {
+mod codec_tests {
     use super::*;
 
     #[test]
@@ -2655,6 +2663,22 @@ mod tests {
             "cancelled results cannot have answer text"
         );
     }
+
+    #[test]
+    fn snapshot_node_limit_matches_strict_document_parser() {
+        let mut value = String::from("{\"nodes\":[");
+        value.push_str(&vec!["0"; MAX_SNAPSHOT_NODES - 2].join(","));
+        value.push_str("]}");
+        assert!(nxa_validation::parse_document_object(&value, MAX_STORE_BYTES).is_ok());
+        value.insert_str(value.len() - 2, ",0");
+        assert!(nxa_validation::parse_document_object(&value, MAX_STORE_BYTES).is_err());
+    }
+}
+
+// The path-based filesystem and journal fixtures require the Unix backend.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
     use nxa_core::{M0_REVISION, NormalizedArgs, ToolCall, TurnId};
 
     fn directory(label: &str) -> PathBuf {
@@ -3515,16 +3539,6 @@ mod tests {
                 fs::remove_dir_all(directory).unwrap();
             }
         }
-    }
-
-    #[test]
-    fn snapshot_node_limit_matches_strict_document_parser() {
-        let mut value = String::from("{\"nodes\":[");
-        value.push_str(&vec!["0"; MAX_SNAPSHOT_NODES - 2].join(","));
-        value.push_str("]}");
-        assert!(nxa_validation::parse_document_object(&value, MAX_STORE_BYTES).is_ok());
-        value.insert_str(value.len() - 2, ",0");
-        assert!(nxa_validation::parse_document_object(&value, MAX_STORE_BYTES).is_err());
     }
 
     #[test]

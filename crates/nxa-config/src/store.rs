@@ -3,14 +3,22 @@
 //! Errors are static diagnostics that never interpolate caller text, so a
 //! value can never leak through a failure. Loading distinguishes a missing
 //! file (caller falls back to defaults) from an invalid one (explicit
-//! error). Saves are atomic (temporary file plus rename) with owner-only
-//! permissions on Unix.
+//! error). Unix saves use owner-only atomic replacement. Windows managed
+//! storage uses a bound directory and permits initial creation only.
 
+#[cfg(not(windows))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::{CONFIG_REVISION, UserConfig};
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[path = "windows_store.rs"]
+mod windows_store;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use windows_store::WindowsConfigStore;
 
 /// Maximum configuration document size in bytes (parse budget).
 pub const MAX_DOCUMENT_BYTES: usize = 65_536;
@@ -114,7 +122,9 @@ pub fn resolve_path_with(
 }
 
 /// Returns the platform default configuration file path, if the platform
-/// exposes a config directory.
+/// exposes a path-based config directory. Windows uses a bound store
+/// instead; it has no implicit path-based fallback.
+#[cfg(not(windows))]
 #[must_use]
 pub fn default_path() -> Option<std::path::PathBuf> {
     default_path_with(
@@ -123,7 +133,14 @@ pub fn default_path() -> Option<std::path::PathBuf> {
     )
 }
 
-/// Computes the default path from injected locations: `XDG_CONFIG_HOME`
+/// Windows requires the managed store rather than a path-based default.
+#[cfg(windows)]
+#[must_use]
+pub fn default_path() -> Option<PathBuf> {
+    None
+}
+
+/// Computes the Unix-style default path from injected locations: `XDG_CONFIG_HOME`
 /// wins, otherwise `$HOME/.config`, each joined with the file name.
 /// Pure and fully testable; [`default_path`] reads the environment.
 #[must_use]
@@ -148,7 +165,8 @@ pub fn default_path_with(
 
 /// Loads the document at `path`, or `None` when the file is absent (the
 /// caller falls back to defaults). Present but invalid files are explicit
-/// errors, never silent defaults.
+/// errors, never silent defaults. On Windows this is for explicitly
+/// selected read-only documents, not the managed config or credentials.
 pub fn load(path: &Path) -> Result<Option<UserConfig>, ConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -166,12 +184,14 @@ pub fn load(path: &Path) -> Result<Option<UserConfig>, ConfigError> {
 /// Per-process nonce disambiguating concurrent saves: the temporary name
 /// mixes pid, wall-clock nanos, and this counter, so two saves never share
 /// a sibling even within one process.
+#[cfg(not(windows))]
 static SAVE_NONCE: AtomicU64 = AtomicU64::new(0);
 
-/// Saves atomically: write a uniquely named temporary sibling created with
+/// On Unix, saves atomically: write a uniquely named temporary sibling created with
 /// exclusive semantics and owner-only permissions, flush it, then rename
 /// over the target. Readers never observe a partial document, concurrent
 /// saves never share a temporary, and no world-readable window exists.
+/// Windows must use the managed store rather than a path-based save.
 pub fn save(config: &UserConfig, path: &Path) -> Result<(), ConfigError> {
     write_atomic(
         path,
@@ -189,6 +209,7 @@ pub fn save_sidecar(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
 /// credentials. Missing parent directories are created on first save. A
 /// uniquely named sibling is written, flushed, restricted, and renamed so
 /// readers never observe a partial document.
+#[cfg(not(windows))]
 fn write_atomic(path: &Path, contents: &[u8], message: &'static str) -> Result<(), ConfigError> {
     let io_error = || ConfigError {
         kind: ConfigErrorKind::Io,
@@ -240,6 +261,14 @@ fn write_atomic(path: &Path, contents: &[u8], message: &'static str) -> Result<(
     }
 }
 
+#[cfg(windows)]
+fn write_atomic(_: &Path, _: &[u8], _: &'static str) -> Result<(), ConfigError> {
+    Err(ConfigError {
+        kind: ConfigErrorKind::Io,
+        message: "Windows path-based configuration writes are unavailable",
+    })
+}
+
 /// Creates the temporary save sibling exclusively: `create_new` fails when
 /// the name already exists instead of truncating a concurrent save. On Unix
 /// the file is born owner-only, so no permissive window precedes the
@@ -256,7 +285,7 @@ fn create_temp(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Creates the temporary save sibling exclusively on non-Unix platforms,
 /// where owner-only permissions are a documented no-op.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn create_temp(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -273,7 +302,7 @@ fn restrict_owner_only(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn restrict_owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
@@ -342,6 +371,7 @@ fn missing_credential() -> ConfigError {
     }
 }
 
+#[cfg(not(windows))]
 fn read_credentials_at(
     path: &Path,
 ) -> Result<serde_json::Map<String, serde_json::Value>, ConfigError> {
@@ -382,6 +412,16 @@ fn read_credentials_at(
     Ok(object)
 }
 
+#[cfg(windows)]
+fn read_credentials_at(
+    _: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, ConfigError> {
+    Err(ConfigError {
+        kind: ConfigErrorKind::Io,
+        message: "Windows stored credentials are unavailable",
+    })
+}
+
 fn resolve_stored_at(provider: &str, path: &Path) -> Result<String, ConfigError> {
     read_credentials_at(path)?
         .get(provider)
@@ -402,7 +442,7 @@ pub fn store_stored_credential(provider: &str, value: &str) -> Result<(), Config
 /// Adds or replaces one stored credential at an explicit path. The file is
 /// parsed strictly first so malformed caller-owned data is never overwritten,
 /// then replaced atomically with owner-only permissions. The value never
-/// enters an error or a log.
+/// enters an error or a log. Windows stored-secret persistence is unavailable.
 pub fn store_stored_credential_at(
     path: &Path,
     provider: &str,
@@ -430,6 +470,12 @@ pub fn store_stored_credential_at(
 /// Removes one stored credential from the default credentials file.
 pub fn remove_stored_credential(provider: &str) -> Result<(), ConfigError> {
     let Some(path) = credentials_path() else {
+        #[cfg(windows)]
+        return Err(ConfigError {
+            kind: ConfigErrorKind::Io,
+            message: "Windows stored credentials are unavailable",
+        });
+        #[cfg(not(windows))]
         return Ok(());
     };
     remove_stored_credential_at(&path, provider)
@@ -502,7 +548,7 @@ pub fn summary(config: &UserConfig) -> serde_json::Value {
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod credential_tests {
     use super::*;
 

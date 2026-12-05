@@ -173,6 +173,23 @@ Interactive Mode, specify and fixture-test a versioned stdio mapping:
 Keep these as separately verifiable changes. In particular, do not combine
 the stable Server cutover, the TUI switch and a packaging rename.
 
+**Platform conditionals follow the Windows baseline, not the other way
+around.** In Stage 0, validate Task 16 on the existing entry points.
+Once Server starts natively, prefer Server → Web for real frontend
+acceptance. The read/list-only Server smoke check is a baseline, not
+acceptance of Beta `host_exec`. Fix compilation, authorization, or
+behavior defects found during acceptance, but do not make reorganizing
+platform conditionals a prerequisite.
+
+In Stage 1, as the Server's production assembly moves into Bootstrap,
+concentrate platform-specific startup validation, tool registration,
+and capability reporting at that boundary. Keep common HTTP/SSE,
+session behavior, and portable tests shared. Use `cfg(unix)` for code
+that really depends on Unix and an explicit Windows x64 MSVC target
+guard for the native Windows implementation, rather than treating
+`not(unix)` as Windows. Preserve the recorded behavior and unsupported
+capabilities on each platform; no crate or directory move is required.
+
 | Stage | Work | Exit gate |
 | --- | --- | --- |
 | 0. Windows milestone and baseline | Finish the current Windows slice on existing entry points: Server for Web/App, in-process TUI, scripted one-shot. Follow task 16's native validation and Mac size gate; no preparatory IPC or Windows Stable requirement. Record revision, supported workflows, unavailable capabilities and baseline measurements before refactoring. | Reproducible affected tests and platform baselines, or explicitly recorded blockers. Do not attribute an existing platform limitation to Bootstrap, or claim an untested platform passed. |

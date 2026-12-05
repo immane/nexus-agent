@@ -239,6 +239,39 @@ test('the draft edit control clears on Read only, disabled teamwork, or ineligib
     assert.equal(document.activeElement, blocker.readOnlyNextTask ? dom.toolsModeReadOnly : dom.toolsModeAuto);
     Object.assign(state, original);
   }
+  state.projects.mode = 'windows-read-only';
+  state.readOnlyNextTask = state.allowHelperEditsNextTask = true;
+  update();
+  assert.equal(dom.toolsMode.hidden, false);
+  assert.equal(dom.toolsMode.disabled, true);
+  assert.equal(dom.toolsModeAuto.textContent, 'Windows read/list only');
+  assert.equal(state.readOnlyNextTask, false);
+  assert.equal(state.allowHelperEditsNextTask, false);
+});
+
+test('Windows Beta can switch task modes without exposing Helper edits', () => {
+  const { state, dom, update } = toolsModeFixture();
+  state.projects.mode = 'windows-beta';
+  state.projects.automatic_creation = true;
+  state.projects.automatic_commands = true;
+  state.allowHelperEditsNextTask = true;
+  update();
+  assert.equal(dom.toolsMode.disabled, false);
+  assert.equal(state.allowHelperEditsNextTask, false);
+  assert.equal(dom.toolsModeHelper.hidden, true);
+  assert.equal(dom.allowHelperEdits.disabled, true);
+  assert.match(dom.toolsModeAuto.title, /new files run automatically.*PowerShell commands run automatically through MXC/);
+  dom.toolsModeReadOnly.handlers.click();
+  assert.equal(state.readOnlyNextTask, true);
+  assert.match(dom.toolsMode.title, /commands are blocked/);
+  assert.equal(dom.toolsModeAnnouncement.textContent, 'Read only for the next task.');
+  dom.toolsModeAuto.handlers.click();
+  assert.equal(state.readOnlyNextTask, false);
+  assert.equal(dom.toolsModeHelper.hidden, true);
+  state.projects.automatic_creation = state.projects.automatic_commands = false;
+  update();
+  assert.equal(dom.toolsModeAuto.textContent, 'Ask first · Windows Beta');
+  assert.match(dom.toolsModeAuto.title, /PowerShell commands require approval/);
 });
 
 test('child completion renders as a helper card through the safe Markdown path', () => {

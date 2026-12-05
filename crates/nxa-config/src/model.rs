@@ -861,50 +861,18 @@ impl UserConfig {
 
     /// Admits a model entry: unique id, bounded count, provider must exist.
     pub fn add_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
-        entry.validate()?;
-        let profile = self
-            .provider(&entry.provider)
-            .ok_or(invalid("model provider is unknown"))?;
-        validate_task_reasoning_effort(profile, entry.task_reasoning_effort)?;
-        let tokens = entry.context_window_tokens.or_else(|| {
-            (entry.name == profile.default_model)
-                .then_some(profile.context_window_tokens)
-                .flatten()
-        });
-        context_settings(
-            entry.context_management.unwrap_or(self.context_management),
-            tokens,
-            entry.max_output_tokens,
-        )?;
+        self.validate_model(&entry)?;
         if self.models.iter().any(|existing| existing.id == entry.id) {
             return Err(invalid("model id is already registered"));
         }
-        if self.models.len() >= MAX_MODELS {
-            return Err(invalid("model list is full"));
-        }
-        self.models.push(entry);
-        Ok(())
+        self.push_model(entry)
     }
 
     /// Adds or replaces one model entry by identity. The provider must
     /// already resolve; replacing preserves favourites and recents for the
     /// same model id, whose provider or vendor name may change.
     pub fn upsert_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
-        entry.validate()?;
-        let profile = self
-            .provider(&entry.provider)
-            .ok_or(invalid("model provider is unknown"))?;
-        validate_task_reasoning_effort(profile, entry.task_reasoning_effort)?;
-        let tokens = entry.context_window_tokens.or_else(|| {
-            (entry.name == profile.default_model)
-                .then_some(profile.context_window_tokens)
-                .flatten()
-        });
-        context_settings(
-            entry.context_management.unwrap_or(self.context_management),
-            tokens,
-            entry.max_output_tokens,
-        )?;
+        self.validate_model(&entry)?;
         if let Some(existing) = self
             .models
             .iter_mut()
@@ -913,11 +881,67 @@ impl UserConfig {
             *existing = entry;
             return Ok(());
         }
+        self.push_model(entry)
+    }
+
+    fn push_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
         if self.models.len() >= MAX_MODELS {
             return Err(invalid("model list is full"));
         }
         self.models.push(entry);
         Ok(())
+    }
+
+    fn validate_model(&self, entry: &ModelEntry) -> Result<(), ConfigError> {
+        entry.validate()?;
+        let profile = self
+            .provider(&entry.provider)
+            .ok_or(invalid("model provider is unknown"))?;
+        validate_task_reasoning_effort(profile, entry.task_reasoning_effort)?;
+        let tokens = entry.context_window_tokens.or_else(|| {
+            (entry.name == profile.default_model)
+                .then_some(profile.context_window_tokens)
+                .flatten()
+        });
+        context_settings(
+            entry.context_management.unwrap_or(self.context_management),
+            tokens,
+            entry.max_output_tokens,
+        )?;
+        Ok(())
+    }
+
+    /// Updates an existing model, migrating its favourite and recent IDs
+    /// without reordering the model or changing historical run records.
+    pub fn edit_model(&mut self, original: &str, entry: ModelEntry) -> Result<(), ConfigError> {
+        let index = self
+            .models
+            .iter()
+            .position(|existing| existing.id == original)
+            .ok_or(invalid("model is unknown"))?;
+        if original != entry.id && self.model(&entry.id).is_some() {
+            return Err(invalid("model id is already registered"));
+        }
+        self.validate_model(&entry)?;
+        if original != entry.id {
+            for id in self.favourites.iter_mut().chain(&mut self.recent) {
+                if id == original {
+                    id.clone_from(&entry.id);
+                }
+            }
+        }
+        self.models[index] = entry;
+        Ok(())
+    }
+
+    /// Deletes one model and clears its favourites and recents together.
+    pub fn remove_model_and_references(&mut self, id: &str) -> Result<(), ConfigError> {
+        if self.model(id).is_none() {
+            return Err(invalid("model is unknown"));
+        }
+        self.favourites.retain(|entry| entry != id);
+        self.recent.retain(|entry| entry != id);
+        self.remove_model(id)
     }
 
     /// Removes a model entry. Fails while a favourite or recent entry still
@@ -1370,11 +1394,14 @@ fn parse_model(object: &Map<String, Value>) -> Result<ModelEntry, ConfigError> {
             "task_reasoning_effort",
         ],
     )?;
-    let mut entry = ModelEntry::new(
-        require_str(object, "id")?.to_owned(),
-        require_str(object, "provider")?.to_owned(),
-        require_str(object, "name")?.to_owned(),
-    )?;
+    let id = require_str(object, "id")?;
+    let name = match object.get("name") {
+        None => id,
+        Some(Value::String(name)) if name.trim().is_empty() => id,
+        Some(Value::String(name)) => name,
+        _ => return Err(invalid("model name is invalid")),
+    };
+    let mut entry = ModelEntry::new(id, require_str(object, "provider")?, name)?;
     entry.context_window_tokens = parse_window_tokens(object)?;
     entry.task_reasoning_effort = parse_task_reasoning_effort(object)?;
     entry.max_output_tokens = object
