@@ -19,6 +19,10 @@ pub const READ_CHUNK_BYTES: usize = 65_536;
 
 /// Default and maximum per-file search bytes.
 pub const SEARCH_FILE_BYTES: u64 = 1_048_576;
+/// Maximum directory entries scanned during one search.
+pub const SEARCH_SCAN_ENTRY_LIMIT: usize = 100_000;
+/// Maximum total bytes read during one search.
+pub const SEARCH_TOTAL_READ_BYTES: u64 = 268_435_456;
 /// Default and maximum directory listing entries.
 pub const LIST_ENTRY_LIMIT: usize = 10_000;
 

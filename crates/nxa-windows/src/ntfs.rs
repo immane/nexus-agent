@@ -13,9 +13,7 @@ mod private;
 #[cfg(feature = "mxc-component")]
 pub(crate) use private::WRITER_LOCK;
 
-pub use directory::{
-    DirectoryEntry, DirectoryListing, MAX_DIRECTORY_SCAN_ENTRIES, OpenedDirectory,
-};
+pub use directory::{DirectoryEntry, DirectoryListing, OpenedDirectory};
 #[cfg(feature = "mxc-internal")]
 pub(crate) use names::HeldEntry;
 #[cfg(feature = "mxc-internal")]

@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nxa_config::ToolsSettings;
 use nxa_core::{
-    AgentError, ApprovedScope, EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION,
-    NormalizedArgs, RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort,
-    ToolRegistration, ToolSpec,
+    AgentError, ApprovedScope, EffectState, ErrorCategory, Evidence, ExecutionStatus,
+    HOST_EXEC_OUTPUT_LIMIT, M0_REVISION, NormalizedArgs, RetryGuidance, ToolCall, ToolContext,
+    ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
 use nxa_permissions::{HOME_CREDENTIAL_PATHS, ROOT_ENV_PATHS};
 use nxa_windows::mxc::{
@@ -209,6 +209,7 @@ impl FixtureExec {
                 &self.paths.staging,
                 &self.protection,
                 &request,
+                HOST_EXEC_OUTPUT_LIMIT,
                 deadline,
                 || context.is_cancelled(),
             ),

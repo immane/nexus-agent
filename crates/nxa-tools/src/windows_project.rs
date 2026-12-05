@@ -11,7 +11,7 @@ pub use write::windows_workspace_create_tool;
 #[cfg(feature = "windows-exec-beta")]
 mod search;
 #[cfg(feature = "windows-exec-beta")]
-pub use search::windows_workspace_search_tool;
+pub use search::{windows_workspace_search_tool, windows_workspace_search_tool_with_budgets};
 
 use std::collections::HashSet;
 use std::io;
@@ -24,7 +24,7 @@ use nxa_core::{
     ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
 use nxa_permissions::{HOME_CREDENTIAL_PATHS, ROOT_ENV_PATHS};
-use nxa_windows::ntfs::{BoundRoot, FileIdentity, MAX_DIRECTORY_SCAN_ENTRIES, OpenedFile};
+use nxa_windows::ntfs::{BoundRoot, FileIdentity, OpenedFile};
 
 use crate::windows_read::{
     HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, SEARCH_SCHEMA, read_page,
@@ -100,7 +100,7 @@ fn build(
             Ok(ToolRegistration::read(Arc::new(ProjectRead {
                 roots: Arc::clone(&roots),
                 operation,
-                scan_limit: settings.list_entry_limit.min(MAX_DIRECTORY_SCAN_ENTRIES),
+                scan_limit: settings.list_entry_limit,
                 spec,
             })))
         })

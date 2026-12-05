@@ -89,9 +89,13 @@ impl WindowsBetaExec {
             );
         };
         launch_outcome(
-            self.command.run(&arguments, self.network, deadline, || {
-                context.is_cancelled()
-            }),
+            self.command.run(
+                &arguments,
+                self.network,
+                HOST_EXEC_OUTPUT_LIMIT,
+                deadline,
+                || context.is_cancelled(),
+            ),
             "MXC could not admit the Windows Beta command policy",
         )
     }

@@ -10,7 +10,7 @@ use crate::mxc::{NetworkPolicy, ProcessRequest};
 use crate::ntfs::BoundRoot;
 
 use super::staging::stage_request;
-use super::{Mode, executor_command, probe_config, run_capture};
+use super::{MAX_PROBE_BYTES, Mode, executor_command, probe_config, run_capture};
 
 const WORKLOAD: &str = r#"
 $ErrorActionPreference = 'Stop'
@@ -80,7 +80,7 @@ fn same_locked_request_launch_smoke() -> io::Result<()> {
         "the probe ran the workload"
     );
     let mut command = executor_command(&executor, &config, Mode::FixtureLaunch)?;
-    let output = run_capture(&mut command, Duration::from_secs(15))?;
+    let output = run_capture(&mut command, Duration::from_secs(15), MAX_PROBE_BYTES)?;
     assert!(
         output.status.success(),
         "MXC executor exit: {}",

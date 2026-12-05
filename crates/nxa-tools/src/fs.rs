@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use nxa_core::{
     AgentError, EffectState, ErrorCategory, Evidence, ExecutionStatus, LIST_ENTRY_LIMIT,
-    M0_REVISION, RetryGuidance, SEARCH_FILE_BYTES, ToolCall, ToolContext, ToolId, ToolOutcome,
-    ToolPort, ToolSpec,
+    M0_REVISION, RetryGuidance, SEARCH_FILE_BYTES, SEARCH_SCAN_ENTRY_LIMIT,
+    SEARCH_TOTAL_READ_BYTES, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
 use crate::contract::{
-    READ_CHUNK_BYTES, continuation_page, read_page, read_page_capacity, utf8_prefix,
+    READ_CHUNK_BYTES, SEARCH_READ_BUDGET_STOP, SEARCH_SCAN_BUDGET_STOP, continuation_page,
+    read_page, read_page_capacity, utf8_prefix,
 };
 use crate::fs_access::{BoundRoot, EntryKey, FileStamp, open_patch_source};
 use crate::ownership::{Claim, EditAttempt, MutationOwnership};
@@ -448,6 +449,8 @@ pub struct ScopedSearcher {
     spec: ToolSpec,
     protected: Option<nxa_permissions::DirectoryPolicy>,
     file_bytes: u64,
+    scan_entries: usize,
+    total_read_bytes: u64,
 }
 
 impl ScopedSearcher {
@@ -468,7 +471,17 @@ impl ScopedSearcher {
             spec,
             protected: None,
             file_bytes: SEARCH_FILE_BYTES,
+            scan_entries: SEARCH_SCAN_ENTRY_LIMIT,
+            total_read_bytes: SEARCH_TOTAL_READ_BYTES,
         })
+    }
+    /// Overrides the search-wide scan and read budgets. Production uses the
+    /// shared constants; tests use smaller values to exercise both stops.
+    #[doc(hidden)]
+    pub fn with_search_budgets(mut self, scan_entries: usize, total_read_bytes: u64) -> Self {
+        self.scan_entries = scan_entries;
+        self.total_read_bytes = total_read_bytes;
+        self
     }
     /// Applies validated operational ceilings without changing the jail or policy.
     pub fn with_settings(
@@ -496,7 +509,13 @@ impl ScopedSearcher {
     ) -> Result<(String, bool), AgentError> {
         let (directory, query) = parse_path_query(call.args().as_str())?;
         let base = resolve_path(&self.root, &directory)?;
-        self.execute_search(&base, &query, context)
+        self.execute_search(
+            &base,
+            &query,
+            context,
+            self.scan_entries,
+            self.total_read_bytes,
+        )
     }
 
     fn execute_search(
@@ -504,6 +523,8 @@ impl ScopedSearcher {
         base: &Path,
         query: &str,
         context: &ToolContext,
+        scan_limit: usize,
+        total_read_bytes: u64,
     ) -> Result<(String, bool), AgentError> {
         if !base.is_dir() || query.is_empty() {
             return Err(tool_error(
@@ -514,7 +535,10 @@ impl ScopedSearcher {
         let mut stack = vec![base.to_path_buf()];
         let mut output = String::new();
         let mut truncated = false;
-        while let Some(dir) = stack.pop() {
+        let mut scanned = 0usize;
+        let mut read_remaining = total_read_bytes;
+        let mut stop = None;
+        'search: while let Some(dir) = stack.pop() {
             context.check_active()?;
             let directory = self.access.open_directory(&dir).map_err(|_| {
                 tool_error(ErrorCategory::ToolFailure, "search cannot be completed")
@@ -530,6 +554,11 @@ impl ScopedSearcher {
                 if entry.file_name().to_bytes() == b"." || entry.file_name().to_bytes() == b".." {
                     continue;
                 }
+                if scanned == scan_limit {
+                    stop = Some(SEARCH_SCAN_BUDGET_STOP);
+                    break 'search;
+                }
+                scanned += 1;
                 let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
                 let path = dir.join(name);
                 if self
@@ -560,15 +589,23 @@ impl ScopedSearcher {
                 {
                     continue;
                 }
+                if read_remaining == 0 {
+                    stop = Some(SEARCH_READ_BUDGET_STOP);
+                    break 'search;
+                }
                 let Ok(file) = self.access.open_file(&path) else {
                     continue;
                 };
-                let mut limited = file.take(self.file_bytes + 1);
+                let limit = (self.file_bytes + 1).min(read_remaining);
+                let mut limited = file.take(limit);
                 let mut bytes = Vec::new();
                 if limited.read_to_end(&mut bytes).is_err() {
                     continue;
                 }
+                read_remaining -= bytes.len() as u64;
                 let file_truncated = bytes.len() as u64 > self.file_bytes;
+                let stopped_by_total =
+                    read_remaining == 0 && limit < self.file_bytes + 1 && metadata.len() > limit;
                 if file_truncated {
                     truncated = true;
                     bytes.truncate(self.file_bytes as usize);
@@ -579,7 +616,13 @@ impl ScopedSearcher {
                         std::str::from_utf8(&bytes[..error.valid_up_to()])
                             .expect("validated UTF-8 prefix")
                     }
-                    Err(_) => continue,
+                    Err(_) => {
+                        if stopped_by_total {
+                            stop = Some(SEARCH_READ_BUDGET_STOP);
+                            break 'search;
+                        }
+                        continue;
+                    }
                 };
                 for (index, line) in text.lines().enumerate() {
                     if line.contains(query) {
@@ -593,7 +636,15 @@ impl ScopedSearcher {
                         output.push_str(&record);
                     }
                 }
+                if stopped_by_total {
+                    stop = Some(SEARCH_READ_BUDGET_STOP);
+                    break 'search;
+                }
             }
+        }
+        if let Some(marker) = stop {
+            output.push_str(marker);
+            truncated = true;
         }
         Ok((output, truncated))
     }
@@ -614,7 +665,13 @@ impl ScopedSearcher {
                 "filesystem call is no longer active",
             ));
         }
-        match self.execute_search(base, query, context) {
+        match self.execute_search(
+            base,
+            query,
+            context,
+            self.scan_entries,
+            self.total_read_bytes,
+        ) {
             Err(error) if error.category() == ErrorCategory::PermissionDenied => {
                 ScopedReader::denied()
             }

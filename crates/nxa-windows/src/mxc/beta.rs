@@ -104,6 +104,7 @@ impl BetaCommand {
         &self,
         arguments: &[&str],
         network: NetworkPolicy,
+        capture_limit: usize,
         deadline: Instant,
         cancelled: impl Fn() -> bool,
     ) -> Result<InternalOutput, InternalFailure> {
@@ -138,6 +139,7 @@ impl BetaCommand {
             &self.protection,
             &request,
             Some(&private_root),
+            capture_limit,
             deadline,
             cancelled,
         )

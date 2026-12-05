@@ -13,6 +13,11 @@ pub(crate) use nxa_core::{
     READ_CHUNK_BYTES,
 };
 
+/// Marker appended when one search-wide budget stops otherwise unfinished work.
+pub(crate) const SEARCH_SCAN_BUDGET_STOP: &str = "[search stopped: scan budget reached]\n";
+/// Marker appended when the search-wide read budget stops otherwise unfinished work.
+pub(crate) const SEARCH_READ_BUDGET_STOP: &str = "[search stopped: read budget reached]\n";
+
 /// Closed input schema for bounded, zero-based byte pages (not line offsets).
 /// The runtime schema subset has no `integer` type; `read_page` enforces it.
 pub const READ_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"number","minimum":0,"maximum":9223372036854775807},"limit":{"type":"number","minimum":4,"maximum":16384}},"required":["path"],"additionalProperties":false}"#;

@@ -1857,8 +1857,9 @@ protocol: an interrupted process can leave a staging entry, and a later
 cancellation does not undo a published file.
 
 **Directory listing and actual names.** A
-directory scan uses its own handle and cursor, and accepts a limit from
-1 to 4096. Filtered reparse points, reserved staging names, and unsupported
+directory scan uses its own handle and cursor, and accepts any caller
+limit of at least 1. The caller owns the budget. Filtered reparse points,
+reserved staging names, and unsupported
 name spellings still consume the scan budget; only `.` and `..` do not.
 `truncated` means at least one additional raw entry was observed. The
 listing is not a concurrent snapshot or a protected-path filter.
@@ -1961,8 +1962,8 @@ A known path that cannot be inspected without following a reparse point
 fails the call closed. Reads refuse multiply-linked files and recheck the
 opened file's name and stamp before returning a bounded UTF-8 page.
 Listings inspect each returned entry through the bound listing handle,
-omit inaccessible or protected entries, and cap the scan by the smaller
-of the configured limit and 4,096. The file system can still change after
+omit inaccessible or protected entries, and scan at most the configured
+limit. The file system can still change after
 the final observation; this is not a snapshot or a sandbox.
 
 Run the native primitive regressions and tool-port tests in one batch,

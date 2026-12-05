@@ -46,7 +46,7 @@ const POLL: Duration = Duration::from_millis(10);
 /// is started by this API.
 pub fn probe_config(executor: &Path, config: &Path, network: NetworkPolicy) -> io::Result<()> {
     let mut command = executor_command(executor, config, Mode::Probe)?;
-    let output = run_capture(&mut command, PROBE_TIMEOUT)?;
+    let output = run_capture(&mut command, PROBE_TIMEOUT, MAX_PROBE_BYTES)?;
     validate_probe(output.status.success(), &output.stdout, network)
 }
 
@@ -112,8 +112,12 @@ enum Completion {
     HostDeadline,
 }
 
-fn run_capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
-    let output = run_controlled(command, timeout, |_, _| Ok(false))?;
+fn run_capture(
+    command: &mut Command,
+    timeout: Duration,
+    capture_limit: usize,
+) -> io::Result<Output> {
+    let output = run_controlled(command, timeout, capture_limit, |_, _| Ok(false))?;
     if output.completion != Completion::Exited {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -126,10 +130,11 @@ fn run_capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
 fn run_controlled(
     command: &mut Command,
     timeout: Duration,
+    capture_limit: usize,
     cancel_requested: impl FnMut(&[u8], &[u8]) -> io::Result<bool>,
 ) -> io::Result<Output> {
     let mut child = command.spawn()?;
-    let result = capture(&mut child, timeout, cancel_requested);
+    let result = capture(&mut child, timeout, capture_limit, cancel_requested);
     if result.is_err() {
         stop_executor(&mut child)?;
     }
@@ -139,12 +144,13 @@ fn run_controlled(
 fn capture(
     child: &mut Child,
     timeout: Duration,
+    capture_limit: usize,
     mut cancel_requested: impl FnMut(&[u8], &[u8]) -> io::Result<bool>,
 ) -> io::Result<Output> {
     let stdout = child.stdout.take().expect("piped MXC stdout");
     let stderr = child.stderr.take().expect("piped MXC stderr");
-    let mut stdout = Capture::new(stdout);
-    let mut stderr = Capture::new(stderr);
+    let mut stdout = Capture::new(stdout, capture_limit);
+    let mut stderr = Capture::new(stderr, capture_limit);
     let mut deadline = Instant::now() + timeout;
     let mut completion = Completion::Exited;
     loop {
@@ -212,14 +218,16 @@ fn sleep_until(deadline: Instant, message: &'static str) -> io::Result<()> {
 
 struct Capture<R> {
     reader: R,
+    limit: usize,
     bytes: Vec<u8>,
     eof: bool,
 }
 
 impl<R: Read + AsRawHandle> Capture<R> {
-    fn new(reader: R) -> Self {
+    fn new(reader: R, limit: usize) -> Self {
         Self {
             reader,
+            limit,
             bytes: Vec::new(),
             eof: false,
         }
@@ -249,7 +257,7 @@ impl<R: Read + AsRawHandle> Capture<R> {
             }
             return Err(error);
         }
-        if available as usize > MAX_PROBE_BYTES - self.bytes.len() {
+        if exceeds_capture_limit(self.limit, self.bytes.len(), available as usize) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "MXC executor stream exceeded its limit",
@@ -264,5 +272,32 @@ impl<R: Read + AsRawHandle> Capture<R> {
             self.bytes.extend_from_slice(&chunk[..n]);
         }
         Ok(())
+    }
+}
+
+fn exceeds_capture_limit(limit: usize, captured: usize, available: usize) -> bool {
+    available > limit.saturating_sub(captured)
+}
+
+#[cfg(test)]
+mod capture_limit_tests {
+    use super::*;
+
+    // The production host capture bound; probes keep the smaller probe bound.
+    const HOST_EXEC_CAPTURE_BYTES: usize = 65_536;
+
+    #[test]
+    fn capture_limit_is_independent_of_the_probe_limit() {
+        assert!(exceeds_capture_limit(MAX_PROBE_BYTES, MAX_PROBE_BYTES, 1));
+        assert!(!exceeds_capture_limit(
+            HOST_EXEC_CAPTURE_BYTES,
+            MAX_PROBE_BYTES,
+            MAX_PROBE_BYTES
+        ));
+        assert!(exceeds_capture_limit(
+            HOST_EXEC_CAPTURE_BYTES,
+            HOST_EXEC_CAPTURE_BYTES,
+            1
+        ));
     }
 }

@@ -167,7 +167,9 @@ fn private_stage_rejected_probe_leaves_no_request() -> io::Result<()> {
     let (config, mut lease) = storage.create()?;
     lease.write_request(value.to_string().as_bytes())?;
     let mut command = executor_command(&executor, &config, Mode::Probe)?;
-    let probe = run_controlled(&mut command, PROBE_TIMEOUT, |_, _| Ok(false));
+    let probe = run_controlled(&mut command, PROBE_TIMEOUT, MAX_PROBE_BYTES, |_, _| {
+        Ok(false)
+    });
     lease.finish()?;
     let probe = probe?;
     assert_eq!(probe.completion, Completion::Exited);

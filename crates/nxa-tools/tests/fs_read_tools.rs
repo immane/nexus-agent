@@ -196,6 +196,97 @@ fn configured_search_scans_only_prefix_and_preserves_multibyte_boundary() {
 }
 
 #[test]
+fn search_scan_budget_stops_with_marker_and_keeps_earlier_matches() {
+    let root = Root::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(root.0.join(name), b"needle\n").unwrap();
+    }
+    let tool = ScopedSearcher::with_root(&root.0)
+        .unwrap()
+        .with_search_budgets(2, u64::MAX);
+    let result = tool.execute(
+        &call("host_search", r#"{"path":".","query":"needle"}"#),
+        &context(100),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert!(result.is_truncated());
+    assert_eq!(
+        result
+            .content()
+            .lines()
+            .filter(|line| line.ends_with(":needle"))
+            .count(),
+        2
+    );
+    assert!(
+        result
+            .content()
+            .ends_with("[search stopped: scan budget reached]\n")
+    );
+}
+
+#[test]
+fn search_total_read_budget_stops_with_marker_and_keeps_earlier_matches() {
+    let root = Root::new();
+    let file = b"needle\n";
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(root.0.join(name), file).unwrap();
+    }
+    let tool = ScopedSearcher::with_root(&root.0)
+        .unwrap()
+        .with_search_budgets(usize::MAX, file.len() as u64 + 3);
+    let result = tool.execute(
+        &call("host_search", r#"{"path":".","query":"needle"}"#),
+        &context(100),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert!(result.is_truncated());
+    assert_eq!(
+        result
+            .content()
+            .lines()
+            .filter(|line| line.ends_with(":needle"))
+            .count(),
+        1
+    );
+    assert!(
+        result
+            .content()
+            .ends_with("[search stopped: read budget reached]\n")
+    );
+}
+
+#[test]
+fn list_entry_limit_does_not_change_search_coverage() {
+    let root = Root::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(root.0.join(name), b"needle\n").unwrap();
+    }
+    let settings = ToolsSettings {
+        list_entry_limit: 1,
+        ..ToolsSettings::default()
+    };
+    let tool = ScopedSearcher::with_root(&root.0)
+        .unwrap()
+        .with_settings(&settings)
+        .unwrap();
+    let result = tool.execute(
+        &call("host_search", r#"{"path":".","query":"needle"}"#),
+        &context(100),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert_eq!(
+        result
+            .content()
+            .lines()
+            .filter(|line| line.ends_with(":needle"))
+            .count(),
+        3
+    );
+    assert!(!result.is_truncated());
+}
+
+#[test]
 fn adapters_and_factories_reject_invalid_operational_settings() {
     let root = Root::new();
     for settings in [

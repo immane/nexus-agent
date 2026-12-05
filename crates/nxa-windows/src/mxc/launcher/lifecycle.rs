@@ -15,7 +15,7 @@ use crate::ntfs::BoundRoot;
 
 use super::smoke::{contains_line, fixture_var};
 use super::staging::stage_request;
-use super::{Completion, Mode, executor_command, probe_config, run_controlled};
+use super::{Completion, MAX_PROBE_BYTES, Mode, executor_command, probe_config, run_controlled};
 
 const WORKLOAD: &str = include_str!("../../../tests/fixtures/mxc-rust-lifecycle-workload.ps1");
 const START: &str = concat!(
@@ -111,6 +111,7 @@ fn exercise(case: Case) -> io::Result<()> {
     let outcome = run_controlled(
         &mut command,
         Duration::from_secs(host_secs),
+        MAX_PROBE_BYTES,
         |stdout, stderr| {
             if live.is_some()
                 || !contains_line(stdout, b"nxa-lifecycle-ready")
