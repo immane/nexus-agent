@@ -14,7 +14,7 @@ pub(crate) use nxa_core::{
 };
 
 /// Closed input schema for bounded, zero-based byte pages (not line offsets).
-/// The runtime schema subset has no `integer` type; [`read_page`] enforces it.
+/// The runtime schema subset has no `integer` type; `read_page` enforces it.
 pub const READ_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"number","minimum":0,"maximum":9223372036854775807},"limit":{"type":"number","minimum":4,"maximum":16384}},"required":["path"],"additionalProperties":false}"#;
 /// Closed input schema for directory listing.
 pub const LIST_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#;
