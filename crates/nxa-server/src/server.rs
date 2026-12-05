@@ -964,6 +964,7 @@ impl From<nxa_bootstrap::session::SessionBuildError> for SessionError {
             nxa_bootstrap::session::SessionBuildErrorKind::Conflict => 409,
             nxa_bootstrap::session::SessionBuildErrorKind::Unavailable => 503,
             nxa_bootstrap::session::SessionBuildErrorKind::CredentialUnavailable => 503,
+            nxa_bootstrap::session::SessionBuildErrorKind::UnsupportedCapability => 400,
             nxa_bootstrap::session::SessionBuildErrorKind::Internal => 500,
         };
         SessionError::new(status, error.message())
