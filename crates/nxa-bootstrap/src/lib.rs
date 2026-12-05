@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(all(
     target_os = "windows",
@@ -50,6 +50,8 @@ pub struct LaunchRequest {
     pub auth_token_env: Option<String>,
     pub benchmark_pilot: bool,
     pub session_store: Option<String>,
+    /// Overrides the profile selected from `benchmark_pilot` (Server) when set.
+    pub settings_profile: Option<SettingsProfile>,
 }
 
 /// A non-fatal startup notice that the caller reports on stderr.
@@ -183,6 +185,8 @@ pub enum BootstrapError {
     ContainerImageDigest,
     /// The explicit session store cannot be opened or locked.
     SessionStoreUnavailable,
+    /// The automatic directory session store cannot be opened or locked.
+    DirectorySessionStoreUnavailable { detail: String },
 }
 
 /// Loads the user configuration, selects the operational profile, loads
@@ -191,11 +195,13 @@ pub enum BootstrapError {
 /// selection has been validated.
 pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration, BootstrapError> {
     let (config, config_path, notices) = load_initial_configuration(request)?;
-    let profile = if request.benchmark_pilot {
-        SettingsProfile::Benchmark
-    } else {
-        SettingsProfile::Server
-    };
+    let profile = request
+        .settings_profile
+        .unwrap_or(if request.benchmark_pilot {
+            SettingsProfile::Benchmark
+        } else {
+            SettingsProfile::Server
+        });
     let mut settings = match load_settings(
         profile,
         request.base_config.as_deref(),
@@ -561,6 +567,19 @@ pub fn open_session_store(
     }))
 }
 
+/// Opens the automatic directory session store under `directory` and wraps it
+/// for runtimes. The store's single-writer lock is held by the returned handle.
+pub fn open_directory_session_store(
+    directory: &Path,
+) -> Result<SessionStoreHandle, BootstrapError> {
+    let store = nxa_session::DirectorySessionStore::open(directory).map_err(|error| {
+        BootstrapError::DirectorySessionStoreUnavailable {
+            detail: error.to_string(),
+        }
+    })?;
+    Ok(SessionStoreHandle::new(Box::new(store)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,6 +609,7 @@ mod tests {
             auth_token_env: None,
             benchmark_pilot: false,
             session_store: None,
+            settings_profile: None,
         }
     }
 
@@ -656,6 +676,48 @@ mod tests {
             Ok(_) => panic!("invalid configuration must fail"),
             Err(other) => panic!("expected invalid configuration, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn settings_profile_override_selects_the_requested_profile() {
+        let fixture = Fixture::new("profile");
+        let base = fixture.path("base.jsonc");
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"profiles":{"tui":{"runtime":{"max_model_turns_per_run":111}},"server":{"runtime":{"max_model_turns_per_run":222}}}}"#,
+        )
+        .unwrap();
+        let mut config = request();
+        config.base_config = Some(base);
+
+        let loaded = load_configuration(&config).unwrap();
+        assert_eq!(loaded.settings().limits().max_model_turns_per_run, 222);
+
+        let mut tui = config.clone();
+        tui.settings_profile = Some(SettingsProfile::Tui);
+        let loaded = load_configuration(&tui).unwrap();
+        assert_eq!(loaded.settings().limits().max_model_turns_per_run, 111);
+
+        let mut benchmark = config;
+        benchmark.benchmark_pilot = true;
+        let loaded = load_configuration(&benchmark).unwrap();
+        assert_eq!(loaded.settings().limits().max_model_turns_per_run, 222);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_the_directory_session_store_keeps_the_underlying_failure() {
+        let fixture = Fixture::new("directory-store");
+        let directory = fixture.path("store");
+        let first = open_directory_session_store(&directory).unwrap();
+        match open_directory_session_store(&directory) {
+            Err(BootstrapError::DirectorySessionStoreUnavailable { detail }) => {
+                assert!(!detail.is_empty());
+            }
+            Ok(_) => panic!("the same directory store must not open twice"),
+            Err(other) => panic!("expected a locked directory store, got {other:?}"),
+        }
+        drop(first);
     }
 
     #[test]

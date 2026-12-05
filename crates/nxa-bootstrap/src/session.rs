@@ -5,13 +5,16 @@
 //! transport-specific plugins, or read the process environment for
 //! credentials; the credential lookup is supplied by the caller.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nxa_config::{
     ConfigError, CredentialRef, ModelEntry, ProviderProfile, ProviderSettings, ToolsSettings,
     UserConfig,
 };
-use nxa_core::{ContextManagementSettings, ReasoningEffort, ToolRegistration};
+use nxa_core::{
+    ContextManagementSettings, Limits, ProviderCapabilities, ProviderPort, ReasoningEffort,
+    ToolRegistration,
+};
 use nxa_openai::OpenAiProvider;
 use nxa_runtime::Policy;
 
@@ -51,6 +54,8 @@ pub enum SessionBuildErrorKind {
     Conflict,
     /// A required external dependency is not ready.
     Unavailable,
+    /// The selected provider credential cannot be resolved.
+    CredentialUnavailable,
     /// Host assembly failed.
     Internal,
 }
@@ -108,8 +113,13 @@ fn conflict(message: &'static str) -> SessionBuildError {
     SessionBuildError::new(SessionBuildErrorKind::Conflict, message)
 }
 
+#[allow(dead_code)] // Used by the container branch when that feature is enabled.
 fn unavailable(message: &'static str) -> SessionBuildError {
     SessionBuildError::new(SessionBuildErrorKind::Unavailable, message)
+}
+
+fn credential_unavailable(message: &'static str) -> SessionBuildError {
+    SessionBuildError::new(SessionBuildErrorKind::CredentialUnavailable, message)
 }
 
 fn internal(message: &'static str) -> SessionBuildError {
@@ -241,6 +251,69 @@ pub fn session_tools(
     }
 }
 
+/// Returns the stored-credential file beside the configuration file, or the
+/// platform default when no configuration path is configured.
+#[must_use]
+pub fn credentials_path(config_path: Option<&Path>) -> Option<PathBuf> {
+    config_path
+        .map(|path| path.with_file_name("credentials.json"))
+        .or_else(nxa_config::credentials_path)
+}
+
+/// Resolves a provider credential from the Windows managed store when one is
+/// bound, otherwise from the sidecar file beside the configuration (or the
+/// platform default) and finally the environment reference.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub fn resolve_provider_credential(
+    config: &UserConfig,
+    config_path: Option<&Path>,
+    windows_config: Option<&nxa_config::WindowsConfigStore>,
+    credential: &CredentialRef,
+) -> Result<String, ConfigError> {
+    if let (Some(store), CredentialRef::Stored { provider }) = (windows_config, credential) {
+        return store.resolve_stored(config, provider);
+    }
+    nxa_config::resolve_credential_at(credential, credentials_path(config_path).as_deref())
+}
+
+/// Resolves a provider credential from the sidecar file beside the
+/// configuration (or the platform default) and finally the environment
+/// reference.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+pub fn resolve_provider_credential(
+    config: &UserConfig,
+    config_path: Option<&Path>,
+    credential: &CredentialRef,
+) -> Result<String, ConfigError> {
+    let _ = config;
+    nxa_config::resolve_credential_at(credential, credentials_path(config_path).as_deref())
+}
+
+/// Whether an adapter's declared capabilities satisfy the runtime budgets.
+/// Unknown adapter limits are accepted; known limits must cover the effective
+/// runtime bound after applying the conversation and tool-output ceilings.
+#[must_use]
+pub fn adapter_satisfies_requirements(
+    capabilities: &ProviderCapabilities,
+    limits: &Limits,
+) -> bool {
+    capabilities.text
+        && capabilities.streaming
+        && capabilities.tool_calls
+        && capabilities.max_context_items.is_none_or(|maximum| {
+            maximum as usize
+                >= limits
+                    .retained_context_items
+                    .min(nxa_core::provider::MAX_CONVERSATION_ITEMS)
+        })
+        && capabilities.max_output_bytes.is_none_or(|maximum| {
+            maximum as usize
+                >= limits
+                    .max_tool_output_bytes
+                    .min(Limits::M0_TEST_TOOL_OUTPUT_BYTES)
+        })
+}
+
 /// A fully admitted provider selection whose context discovery has not run
 /// yet, so the caller can release its configuration lock first.
 pub struct SelectedProvider {
@@ -255,14 +328,23 @@ impl SelectedProvider {
     /// live adapter plus the optional bound profile/model pair.
     #[must_use]
     pub fn finish(self) -> (OpenAiProvider, Option<(ProviderProfile, ModelEntry)>) {
-        let adapter = self
-            .adapter
-            .with_context_management(self.context_management);
+        let (adapter, binding) = self.into_parts();
         let adapter = if adapter.supports_context_discovery() {
             adapter.discover_context_management()
         } else {
             adapter
         };
+        (adapter, binding)
+    }
+
+    /// Applies context management without context discovery, returning the
+    /// adapter plus the optional bound profile/model pair. Callers that defer
+    /// discovery to the start of a run use this instead of [`Self::finish`].
+    #[must_use]
+    pub fn into_parts(self) -> (OpenAiProvider, Option<(ProviderProfile, ModelEntry)>) {
+        let adapter = self
+            .adapter
+            .with_context_management(self.context_management);
         (adapter, self.entry.map(|entry| (self.profile, entry)))
     }
 }
@@ -275,6 +357,7 @@ pub fn select_provider<F>(
     id: &str,
     model: Option<&str>,
     provider_settings: &ProviderSettings,
+    limits: &Limits,
     resolve_credential: F,
 ) -> Result<SelectedProvider, SessionBuildError>
 where
@@ -306,7 +389,7 @@ where
         .as_ref()
         .map_or(profile.default_model.as_str(), |entry| &entry.name);
     let credential_value = resolve_credential(config, &profile.credential)
-        .map_err(|_| unavailable("provider credential is unavailable"))?;
+        .map_err(|_| credential_unavailable("provider credential is unavailable"))?;
     let adapter = OpenAiProvider::from_profile(&profile, vendor)
         .and_then(|adapter| adapter.with_operational_settings(provider_settings))
         .map_err(|_| invalid("selected provider is invalid"))?;
@@ -314,6 +397,11 @@ where
     if matches!(&profile.credential, CredentialRef::Stored { .. }) && !adapter.allows_saved_key() {
         return Err(invalid(
             "saved API keys require HTTPS or a literal loopback address",
+        ));
+    }
+    if !adapter_satisfies_requirements(&adapter.capabilities(), limits) {
+        return Err(invalid(
+            "provider capabilities do not satisfy runtime requirements",
         ));
     }
     Ok(SelectedProvider {
@@ -358,7 +446,7 @@ mod tests {
                     "gated",
                     "Gated",
                     AdapterKind::Direct,
-                    None,
+                    Some("http://127.0.0.1:1/v1".to_owned()),
                     CredentialRef::env_var("NXA_BOOTSTRAP_UNIT_ABSENT_9F2C").expect("valid"),
                     "m",
                 )
@@ -382,6 +470,19 @@ mod tests {
         Ok("test-value".to_owned())
     }
 
+    fn server_limits() -> Limits {
+        nxa_config::SettingsProfile::Server.default_limits()
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    fn resolve_credential(
+        config: &UserConfig,
+        path: Option<&Path>,
+        credential: &CredentialRef,
+    ) -> Result<String, ConfigError> {
+        resolve_provider_credential(config, path, credential)
+    }
+
     #[test]
     fn unknown_provider_is_invalid_request() {
         let error = failure(select_provider(
@@ -389,6 +490,7 @@ mod tests {
             "absent",
             None,
             &ProviderSettings::default(),
+            &server_limits(),
             ok_credential,
         ));
         assert_eq!(error.kind(), SessionBuildErrorKind::InvalidRequest);
@@ -414,6 +516,7 @@ mod tests {
             "disabled",
             None,
             &ProviderSettings::default(),
+            &server_limits(),
             ok_credential,
         ));
         assert_eq!(error.kind(), SessionBuildErrorKind::InvalidRequest);
@@ -444,6 +547,7 @@ mod tests {
             "gated",
             Some("second-fast"),
             &ProviderSettings::default(),
+            &server_limits(),
             ok_credential,
         ));
         assert_eq!(error.kind(), SessionBuildErrorKind::InvalidRequest);
@@ -460,6 +564,7 @@ mod tests {
             "gated",
             Some("absent"),
             &ProviderSettings::default(),
+            &server_limits(),
             ok_credential,
         ));
         assert_eq!(error.kind(), SessionBuildErrorKind::InvalidRequest);
@@ -467,16 +572,80 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_credential_is_unavailable() {
+    fn unavailable_credential_is_credential_unavailable() {
         let error = failure(select_provider(
             &config(),
             "gated",
             None,
             &ProviderSettings::default(),
+            &server_limits(),
             |_, credential| nxa_config::resolve_credential_at(credential, None),
         ));
-        assert_eq!(error.kind(), SessionBuildErrorKind::Unavailable);
+        assert_eq!(error.kind(), SessionBuildErrorKind::CredentialUnavailable);
         assert_eq!(error.message(), "provider credential is unavailable");
+    }
+
+    #[test]
+    fn server_default_limits_admit_the_current_openai_adapter() {
+        let limits = server_limits();
+        let selection = select_provider(
+            &config(),
+            "gated",
+            Some("gated-fast"),
+            &ProviderSettings::default(),
+            &limits,
+            ok_credential,
+        )
+        .expect("the current adapter satisfies the server limits");
+        let (adapter, binding) = selection.into_parts();
+        assert!(adapter_satisfies_requirements(
+            &adapter.capabilities(),
+            &limits
+        ));
+        let binding = binding.expect("the selected model is returned as a binding");
+        assert_eq!(binding.0.id, "gated");
+        assert_eq!(binding.1.id, "gated-fast");
+
+        let mut capabilities = adapter.capabilities();
+        capabilities.tool_calls = false;
+        assert!(!adapter_satisfies_requirements(&capabilities, &limits));
+    }
+
+    #[test]
+    fn credentials_path_is_beside_the_configuration_file() {
+        let config_path = Path::new("settings/provider.json");
+        assert_eq!(
+            credentials_path(Some(config_path)),
+            Some(config_path.with_file_name("credentials.json"))
+        );
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    #[test]
+    fn stored_credentials_resolve_beside_the_configuration_file() {
+        let fixture = fixture_root("credentials");
+        let config_path = fixture.join("provider.json");
+        std::fs::write(
+            fixture.join("credentials.json"),
+            r#"{"gated":"stored-value"}"#,
+        )
+        .unwrap();
+        let credential = CredentialRef::stored("gated").expect("valid reference");
+        assert_eq!(
+            resolve_credential(&config(), Some(&config_path), &credential).unwrap(),
+            "stored-value"
+        );
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    #[test]
+    fn missing_stored_credentials_keep_the_underlying_failure() {
+        let fixture = fixture_root("credentials-missing");
+        let config_path = fixture.join("provider.json");
+        let credential = CredentialRef::stored("gated").expect("valid reference");
+        assert!(resolve_credential(&config(), Some(&config_path), &credential).is_err());
+        std::fs::remove_dir_all(fixture).unwrap();
     }
 
     #[test]

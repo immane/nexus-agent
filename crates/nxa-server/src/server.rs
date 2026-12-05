@@ -51,8 +51,7 @@ use nxa_config::ToolsSettings;
 use nxa_config::settings::{ProviderSettings, ServerSettings};
 use nxa_config::{
     AdapterKind, ConfigError, CredentialRef, ModelEntry, ProtocolKind, ProviderProfile,
-    UpdateError, UserConfig, remove_stored_credential_at, resolve_credential_at,
-    store_stored_credential_at, summary,
+    UpdateError, UserConfig, remove_stored_credential_at, store_stored_credential_at, summary,
 };
 #[cfg(unix)]
 use nxa_core::ModelInstructions;
@@ -964,6 +963,7 @@ impl From<nxa_bootstrap::session::SessionBuildError> for SessionError {
             nxa_bootstrap::session::SessionBuildErrorKind::InvalidRequest => 400,
             nxa_bootstrap::session::SessionBuildErrorKind::Conflict => 409,
             nxa_bootstrap::session::SessionBuildErrorKind::Unavailable => 503,
+            nxa_bootstrap::session::SessionBuildErrorKind::CredentialUnavailable => 503,
             nxa_bootstrap::session::SessionBuildErrorKind::Internal => 500,
         };
         SessionError::new(status, error.message())
@@ -1794,6 +1794,7 @@ impl Server {
                 id,
                 model,
                 &self.provider_settings,
+                &self.limits,
                 |config, credential| self.resolve_provider_credential(config, credential),
             )
             .map_err(SessionError::from)?
@@ -1803,16 +1804,22 @@ impl Server {
 
     fn resolve_provider_credential(
         &self,
-        _config: &UserConfig,
+        config: &UserConfig,
         credential: &CredentialRef,
     ) -> Result<String, ConfigError> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if let (Some(store), CredentialRef::Stored { provider }) =
-            (&self.windows_config, credential)
-        {
-            return store.resolve_stored(_config, provider);
-        }
-        resolve_credential_at(credential, self.credentials_path().as_deref())
+        return nxa_bootstrap::session::resolve_provider_credential(
+            config,
+            self.config_path.as_deref(),
+            self.windows_config.as_ref(),
+            credential,
+        );
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        nxa_bootstrap::session::resolve_provider_credential(
+            config,
+            self.config_path.as_deref(),
+            credential,
+        )
     }
 
     /// Looks up a session by token.
@@ -3705,10 +3712,7 @@ impl Server {
     /// Stored credentials live beside the configured document. Without a
     /// configured path, the platform default is used, matching selection.
     fn credentials_path(&self) -> Option<PathBuf> {
-        self.config_path
-            .as_ref()
-            .map(|path| path.with_file_name("credentials.json"))
-            .or_else(nxa_config::credentials_path)
+        nxa_bootstrap::session::credentials_path(self.config_path.as_deref())
     }
 
     #[cfg(unix)]
