@@ -90,9 +90,9 @@ pub use settings::{
 pub use store::WindowsConfigStore;
 pub use store::{
     CONFIG_ENV_VAR, CONFIG_FILE_NAME, ConfigError, ConfigErrorKind, MAX_CREDENTIAL_BYTES,
-    credentials_path, default_path, default_path_with, load, remove_stored_credential,
+    UpdateError, credentials_path, default_path, default_path_with, load, remove_stored_credential,
     remove_stored_credential_at, resolve_credential, resolve_credential_at, resolve_path,
     resolve_path_with, resolve_with, save, store_stored_credential, store_stored_credential_at,
-    summary,
+    summary, update,
 };
 pub use tui_settings::{ThemeSettings, TuiSettings};

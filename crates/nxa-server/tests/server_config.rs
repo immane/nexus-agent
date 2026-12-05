@@ -705,7 +705,8 @@ fn favourites_refuse_unknown_models_and_a_full_list_without_changing_state() {
     assert_eq!(status, 400, "that id is not a configured model: {body}");
 
     // With every slot taken, the next known model conflicts.
-    let port = spawn_server(many_models(17), Some(path.clone()));
+    let full_path = temp_config("favourites-full");
+    let port = spawn_server(many_models(17), Some(full_path.clone()));
     for index in 0..16 {
         let (status, _) = post(
             port,
@@ -717,11 +718,12 @@ fn favourites_refuse_unknown_models_and_a_full_list_without_changing_state() {
     let (status, body) = post(port, "/config/favourites", r#"{"id":"m16"}"#);
     assert_eq!(status, 409, "a full list is a conflict: {body}");
     assert_eq!(
-        read_back(&path).favourites().len(),
+        read_back(&full_path).favourites().len(),
         16,
         "the refused addition was not persisted"
     );
     let _ = std::fs::remove_dir_all(path.parent().expect("temp directory"));
+    let _ = std::fs::remove_dir_all(full_path.parent().expect("temp directory"));
 }
 
 /// Removing a favourite arrives over the wire as `DELETE`: the stored
@@ -1292,4 +1294,35 @@ fn global_task_thinking_is_opt_in_persisted_and_rejected_on_unsupported_selectio
     assert_eq!(get(port, "/config/thinking").0, 404);
     assert_eq!(delete(port, "/config/thinking").0, 404);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A second edit reloads the file under the write lock, so an external
+/// change made between two HTTP requests is preserved instead of being
+/// overwritten by the server's stale in-memory copy.
+#[test]
+fn a_second_edit_preserves_an_external_file_change() {
+    let probe = resolvable_probe();
+    let path = temp_config("external-merge");
+    let port = spawn_server(configured(probe), Some(path.clone()));
+
+    let (status, body) = post(port, "/config/favourites", r#"{"id":"fast"}"#);
+    assert_eq!(status, 200, "the first edit saves: {body}");
+
+    let mut external = read_back(&path);
+    external
+        .upsert_model(ModelEntry::new("external", "acme", "external-model").unwrap())
+        .unwrap();
+    save(&external, &path).expect("the external change saves");
+
+    let (status, body) = post(port, "/config/favourites", r#"{"id":"strong"}"#);
+    assert_eq!(status, 200, "the second edit merges: {body}");
+    assert_eq!(body["favourites"], serde_json::json!(["fast", "strong"]));
+
+    let merged = read_back(&path);
+    assert!(
+        merged.model("external").is_some(),
+        "the externally added model survives the second edit"
+    );
+    assert_eq!(merged.favourites(), ["fast", "strong"]);
+    let _ = std::fs::remove_dir_all(path.parent().expect("temp directory"));
 }

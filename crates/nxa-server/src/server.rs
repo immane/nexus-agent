@@ -50,8 +50,9 @@ use std::time::{Duration, Instant};
 use nxa_config::ToolsSettings;
 use nxa_config::settings::{ProviderSettings, ServerSettings};
 use nxa_config::{
-    AdapterKind, ConfigError, CredentialRef, ModelEntry, ProtocolKind, ProviderProfile, UserConfig,
-    remove_stored_credential_at, resolve_credential_at, save, store_stored_credential_at, summary,
+    AdapterKind, ConfigError, CredentialRef, ModelEntry, ProtocolKind, ProviderProfile,
+    UpdateError, UserConfig, remove_stored_credential_at, resolve_credential_at,
+    store_stored_credential_at, summary,
 };
 #[cfg(unix)]
 use nxa_core::ModelInstructions;
@@ -3070,9 +3071,11 @@ impl Server {
             _ => return json_response(400, &json::error_body("task reasoning effort is invalid")),
         };
         let mut config = self.config.lock().expect("config lockable");
-        let mut next = config.clone();
-        next.set_task_reasoning_effort(effort);
-        if self.apply_config_edit(&mut config, next).is_err() {
+        let result = self.apply_config_edit(&mut config, |next| -> Result<(), ConfigError> {
+            next.set_task_reasoning_effort(effort);
+            Ok(())
+        });
+        if result.is_err() {
             return json_response(500, &json::error_body("configuration could not be saved"));
         }
         json_response(200, &body_json(summary(&config)))
@@ -3592,12 +3595,12 @@ impl Server {
             );
         }
         let provider_id = profile.id.clone();
-        let mut next = config.clone();
-        if let Err(error) = next.upsert_provider(profile) {
-            return json_response(400, &json::error_body(error.message()));
-        }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if let Some(store) = &self.windows_config {
+            let mut next = config.clone();
+            if let Err(error) = next.upsert_provider(profile) {
+                return json_response(400, &json::error_body(error.message()));
+            }
             let key = api_token
                 .as_deref()
                 .map(|token| (provider_id.as_str(), token));
@@ -3607,6 +3610,12 @@ impl Server {
             *config = next;
             return json_response(200, &body_json(summary(&config)));
         }
+        // Validate before storing the credential so a rejected provider
+        // cannot leave an orphaned secret behind.
+        let mut validation = config.clone();
+        if let Err(error) = validation.upsert_provider(profile.clone()) {
+            return json_response(400, &json::error_body(error.message()));
+        }
         if let Some(token) = api_token {
             let Some(path) = self.credentials_path() else {
                 return json_response(500, &json::error_body("credential storage is unavailable"));
@@ -3615,10 +3624,11 @@ impl Server {
                 return json_response(500, &json::error_body("API token could not be saved"));
             }
         }
-        if self.apply_config_edit(&mut config, next).is_err() {
-            return json_response(500, &json::error_body("configuration could not be saved"));
+        match self.apply_config_edit(&mut config, |next| next.upsert_provider(profile)) {
+            Ok(()) => json_response(200, &body_json(summary(&config))),
+            Err(UpdateError::Edit(error)) => json_response(400, &json::error_body(error.message())),
+            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
         }
-        json_response(200, &body_json(summary(&config)))
     }
 
     /// Removes a provider and, when it owned a stored credential, the
@@ -3631,26 +3641,33 @@ impl Server {
             );
         }
         let mut config = self.config.lock().expect("config lockable");
-        let Some(existing) = config.provider(id).cloned() else {
-            return json_response(404, &json::error_body("provider is unknown"));
+        let existing = match self.apply_config_edit(
+            &mut config,
+            |fresh| -> Result<Option<ProviderProfile>, ConfigError> {
+                let existing = fresh.provider(id).cloned();
+                fresh.remove_provider(id)?;
+                Ok(existing)
+            },
+        ) {
+            Ok(existing) => existing,
+            Err(UpdateError::Edit(error)) => {
+                let status = match error.message() {
+                    "provider is still referenced by a model" => 409,
+                    "provider is unknown" => 404,
+                    _ => 400,
+                };
+                return json_response(status, &json::error_body(error.message()));
+            }
+            Err(_) => {
+                return json_response(500, &json::error_body("configuration could not be saved"));
+            }
         };
-        let mut next = config.clone();
-        if let Err(error) = next.remove_provider(id) {
-            let status = if error.message() == "provider is still referenced by a model" {
-                409
-            } else {
-                400
-            };
-            return json_response(status, &json::error_body(error.message()));
-        }
-        if self.apply_config_edit(&mut config, next).is_err() {
-            return json_response(500, &json::error_body("configuration could not be saved"));
-        }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.windows_config.is_some() {
             return json_response(200, &body_json(summary(&config)));
         }
-        if matches!(&existing.credential, CredentialRef::Stored { provider } if provider == id)
+        if let Some(existing) = &existing
+            && matches!(&existing.credential, CredentialRef::Stored { provider } if provider == id)
             && let Some(path) = self.credentials_path()
             && remove_stored_credential_at(&path, id).is_err()
         {
@@ -3678,76 +3695,77 @@ impl Server {
             _ => return json_response(400, &json::error_body("model id is invalid")),
         };
         let mut config = self.config.lock().expect("config lockable");
-        let existing = config.model(original.unwrap_or(&id)).cloned();
-        if original.is_some() && existing.is_none() {
-            return json_response(404, &json::error_body("model is unknown"));
-        }
-        if original.is_some_and(|original| original != id) && config.model(&id).is_some() {
-            return json_response(409, &json::error_body("model id is already registered"));
-        }
-        let provider = match body_str(body, "provider") {
-            Some(provider) => provider.to_owned(),
-            None => match &existing {
-                Some(entry) => entry.provider.clone(),
-                None => {
-                    return json_response(400, &json::error_body("model provider is unknown"));
-                }
-            },
-        };
-        let name = match body.get("name") {
-            None => existing.as_ref().map_or(id.as_str(), |entry| {
-                if entry.name == entry.id {
-                    id.as_str()
-                } else {
-                    entry.name.as_str()
-                }
-            }),
-            Some(Value::Null) => id.as_str(),
-            Some(Value::String(name)) if name.trim().is_empty() => id.as_str(),
-            Some(Value::String(name)) => name.as_str(),
-            _ => return json_response(400, &json::error_body("model name is invalid")),
-        };
-        let context_window = match optional_positive_u32(body, "context_window_tokens") {
-            Ok(Some(value)) => value,
-            Ok(None) => existing.as_ref().and_then(|m| m.context_window_tokens),
-            Err(_) => return json_response(400, &json::error_body("context window is invalid")),
-        };
-        let max_output = match optional_positive_u32(body, "max_output_tokens") {
-            Ok(Some(value)) => value,
-            Ok(None) => existing.as_ref().and_then(|m| m.max_output_tokens),
-            Err(_) => return json_response(400, &json::error_body("max output tokens is invalid")),
-        };
-        let task_reasoning_effort = match optional_task_reasoning_effort(body) {
-            Ok(Some(effort)) => effort,
-            Ok(None) => existing
-                .as_ref()
-                .and_then(|entry| entry.task_reasoning_effort),
-            Err(()) => {
-                return json_response(400, &json::error_body("task reasoning effort is invalid"));
+        let result = self.apply_config_edit(&mut config, |fresh| -> Result<(), &'static str> {
+            let existing = fresh.model(original.unwrap_or(&id)).cloned();
+            if original.is_some() && existing.is_none() {
+                return Err("model is unknown");
             }
-        };
-        let entry = match ModelEntry::new(id.as_str(), provider, name) {
-            Ok(entry) => entry,
-            Err(error) => return json_response(400, &json::error_body(error.message())),
-        };
-        let mut entry = entry;
-        entry.context_window_tokens = context_window;
-        entry.max_output_tokens = max_output;
-        entry.task_reasoning_effort = task_reasoning_effort;
-        entry.context_management = existing.and_then(|entry| entry.context_management);
-        let mut next = config.clone();
-        let updated = if let Some(original) = original {
-            next.edit_model(original, entry)
-        } else {
-            next.upsert_model(entry)
-        };
-        if let Err(error) = updated {
-            return json_response(400, &json::error_body(error.message()));
+            if original.is_some_and(|original| original != id) && fresh.model(&id).is_some() {
+                return Err("model id is already registered");
+            }
+            let provider = match body_str(body, "provider") {
+                Some(provider) => provider.to_owned(),
+                None => match &existing {
+                    Some(entry) => entry.provider.clone(),
+                    None => return Err("model provider is unknown"),
+                },
+            };
+            let name = match body.get("name") {
+                None => existing.as_ref().map_or(id.as_str(), |entry| {
+                    if entry.name == entry.id {
+                        id.as_str()
+                    } else {
+                        entry.name.as_str()
+                    }
+                }),
+                Some(Value::Null) => id.as_str(),
+                Some(Value::String(name)) if name.trim().is_empty() => id.as_str(),
+                Some(Value::String(name)) => name.as_str(),
+                _ => return Err("model name is invalid"),
+            };
+            let context_window = match optional_positive_u32(body, "context_window_tokens") {
+                Ok(Some(value)) => value,
+                Ok(None) => existing.as_ref().and_then(|m| m.context_window_tokens),
+                Err(_) => return Err("context window is invalid"),
+            };
+            let max_output = match optional_positive_u32(body, "max_output_tokens") {
+                Ok(Some(value)) => value,
+                Ok(None) => existing.as_ref().and_then(|m| m.max_output_tokens),
+                Err(_) => return Err("max output tokens is invalid"),
+            };
+            let task_reasoning_effort = match optional_task_reasoning_effort(body) {
+                Ok(Some(effort)) => effort,
+                Ok(None) => existing
+                    .as_ref()
+                    .and_then(|entry| entry.task_reasoning_effort),
+                Err(()) => return Err("task reasoning effort is invalid"),
+            };
+            let entry =
+                ModelEntry::new(id.as_str(), provider, name).map_err(|error| error.message())?;
+            let mut entry = entry;
+            entry.context_window_tokens = context_window;
+            entry.max_output_tokens = max_output;
+            entry.task_reasoning_effort = task_reasoning_effort;
+            entry.context_management = existing.and_then(|entry| entry.context_management);
+            if let Some(original) = original {
+                fresh.edit_model(original, entry)
+            } else {
+                fresh.upsert_model(entry)
+            }
+            .map_err(|error| error.message())
+        });
+        match result {
+            Ok(()) => json_response(200, &body_json(summary(&config))),
+            Err(UpdateError::Edit(message)) => {
+                let status = match message {
+                    "model is unknown" => 404,
+                    "model id is already registered" => 409,
+                    _ => 400,
+                };
+                json_response(status, &json::error_body(message))
+            }
+            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
         }
-        if self.apply_config_edit(&mut config, next).is_err() {
-            return json_response(500, &json::error_body("configuration could not be saved"));
-        }
-        json_response(200, &body_json(summary(&config)))
     }
 
     fn remove_model(&self, id: &str) -> Response {
@@ -3758,14 +3776,11 @@ impl Server {
             );
         }
         let mut config = self.config.lock().expect("config lockable");
-        let mut next = config.clone();
-        if next.remove_model_and_references(id).is_err() {
-            return json_response(404, &json::error_body("model is unknown"));
+        match self.apply_config_edit(&mut config, |fresh| fresh.remove_model_and_references(id)) {
+            Ok(()) => json_response(200, &body_json(summary(&config))),
+            Err(UpdateError::Edit(_)) => json_response(404, &json::error_body("model is unknown")),
+            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
         }
-        if self.apply_config_edit(&mut config, next).is_err() {
-            return json_response(500, &json::error_body("configuration could not be saved"));
-        }
-        json_response(200, &body_json(summary(&config)))
     }
 
     /// Adds a favourite model and persists it. An unknown model is invalid
@@ -3779,16 +3794,13 @@ impl Server {
             }
         };
         let mut config = self.config.lock().expect("config lockable");
-        if config.model(&id).is_none() {
-            return json_response(400, &json::error_body("favourite model is unknown"));
-        }
-        let mut next = config.clone();
-        match next.add_favourite(&id) {
-            Ok(()) => match self.apply_config_edit(&mut config, next) {
-                Ok(()) => json_response(200, &Self::favourites_body(&config)),
-                Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
-            },
-            Err(_) => json_response(409, &json::error_body("favourite list is full")),
+        match self.apply_config_edit(&mut config, |fresh| fresh.add_favourite(&id)) {
+            Ok(()) => json_response(200, &Self::favourites_body(&config)),
+            Err(UpdateError::Edit(error)) if error.message() == "favourite list is full" => {
+                json_response(409, &json::error_body("favourite list is full"))
+            }
+            Err(UpdateError::Edit(error)) => json_response(400, &json::error_body(error.message())),
+            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
         }
     }
 
@@ -3797,13 +3809,12 @@ impl Server {
     /// exist, which is why this is not the same refusal as `add_favourite`.
     fn remove_favourite(&self, model: &str) -> Response {
         let mut config = self.config.lock().expect("config lockable");
-        let mut next = config.clone();
-        match next.remove_favourite(model) {
-            Ok(()) => match self.apply_config_edit(&mut config, next) {
-                Ok(()) => json_response(200, &Self::favourites_body(&config)),
-                Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
-            },
-            Err(_) => json_response(404, &json::error_body("favourite is unknown")),
+        match self.apply_config_edit(&mut config, |fresh| fresh.remove_favourite(model)) {
+            Ok(()) => json_response(200, &Self::favourites_body(&config)),
+            Err(UpdateError::Edit(_)) => {
+                json_response(404, &json::error_body("favourite is unknown"))
+            }
+            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
         }
     }
 
@@ -3814,30 +3825,29 @@ impl Server {
         body_json(serde_json::json!({ "favourites": config.favourites() }))
     }
 
-    fn apply_config_edit(
+    fn apply_config_edit<T, E>(
         &self,
         config: &mut UserConfig,
-        next: UserConfig,
-    ) -> Result<(), ConfigError> {
+        edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
+    ) -> Result<T, UpdateError<E>> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if let Some(store) = &self.windows_config {
-            store.update(config, &next, None)?;
+            let mut next = config.clone();
+            let value = edit(&mut next).map_err(UpdateError::Edit)?;
+            store
+                .update(config, &next, None)
+                .map_err(UpdateError::Save)?;
             *config = next;
-            return Ok(());
+            return Ok(value);
         }
-        // Keep the existing path-based frontend behavior: report a failure
-        // if the write fails, but keep the change for this process.
-        *config = next;
-        self.persist(config)
-    }
-
-    /// Writes the configuration to its configured path. With no path there
-    /// is nothing to save, which is a success: an unconfigured server
-    /// keeps every change in memory without reporting an error.
-    fn persist(&self, config: &UserConfig) -> Result<(), ConfigError> {
         match self.config_path.as_deref() {
-            None => Ok(()),
-            Some(path) => save(config, path),
+            None => {
+                let mut next = config.clone();
+                let value = edit(&mut next).map_err(UpdateError::Edit)?;
+                *config = next;
+                Ok(value)
+            }
+            Some(path) => nxa_config::store::update(path, config, edit),
         }
     }
 
@@ -4948,13 +4958,14 @@ impl Server {
             return;
         };
         let mut config = self.config.lock().expect("config lockable");
-        let mut next = config.clone();
-        if let Err(error) = next.record_use(&model) {
-            eprintln!("nxa-server: model usage was not recorded ({error})");
-            return;
-        }
-        if let Err(error) = self.apply_config_edit(&mut config, next) {
-            eprintln!("nxa-server: configuration could not be saved ({error})");
+        match self.apply_config_edit(&mut config, |next| next.record_use(&model)) {
+            Ok(()) => {}
+            Err(UpdateError::Edit(error)) => {
+                eprintln!("nxa-server: model usage was not recorded ({error})");
+            }
+            Err(UpdateError::Lock(error) | UpdateError::Load(error) | UpdateError::Save(error)) => {
+                eprintln!("nxa-server: configuration could not be saved ({error})");
+            }
         }
     }
 }

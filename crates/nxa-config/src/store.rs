@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::model::{CONFIG_REVISION, UserConfig};
 
@@ -28,6 +29,12 @@ pub const MAX_CREDENTIAL_BYTES: usize = 16_384;
 pub const CONFIG_ENV_VAR: &str = "NXA_CONFIG";
 /// Configuration file name under the platform config directory.
 pub const CONFIG_FILE_NAME: &str = "config.json";
+/// Cross-process write-lock file name beside the configuration or credentials.
+const LOCK_FILE_NAME: &str = ".nxa-config.lock";
+/// Total bounded wait for a busy write lock.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Retry interval while a write lock is held by another process.
+const LOCK_RETRY: Duration = Duration::from_millis(10);
 
 /// Error kind for configuration failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +87,19 @@ impl std::fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
+
+/// Failure from [`update`], distinguishing lock, load, edit, and save stages.
+#[derive(Debug)]
+pub enum UpdateError<E> {
+    /// The cross-process write lock was unavailable.
+    Lock(ConfigError),
+    /// The latest on-disk document could not be loaded.
+    Load(ConfigError),
+    /// The caller's edit rejected the change; the file was not written.
+    Edit(E),
+    /// The edited document could not be saved.
+    Save(ConfigError),
+}
 
 /// Builds an invalid-configuration error with a static message.
 pub(crate) fn invalid(message: &'static str) -> ConfigError {
@@ -179,6 +199,115 @@ pub fn load(path: &Path) -> Result<Option<UserConfig>, ConfigError> {
         }
     };
     UserConfig::from_json(&text).map(Some)
+}
+
+/// Applies `edit` to the latest on-disk document under the cross-process
+/// write lock, then saves the result atomically. A missing file starts from
+/// `current.clone()`. An invalid or unsupported document returns without
+/// writing. A read failure applies the edit to `current` only and reports
+/// the failure without writing, because the latest document is unknown. An
+/// edit failure restores
+/// `current` to the latest unedited document and returns the edit error. A
+/// save failure still keeps the edited document in `current`, matching the
+/// existing in-memory-first behavior.
+pub fn update<T, E>(
+    path: &Path,
+    current: &mut UserConfig,
+    edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
+) -> Result<T, UpdateError<E>> {
+    let _lock = ConfigLock::acquire(path).map_err(UpdateError::Lock)?;
+    let latest = match load(path) {
+        Ok(Some(latest)) => latest,
+        Ok(None) => current.clone(),
+        // The latest document is unknown, so writing could replace a newer
+        // one. Keep the change for this process, as a save failure does, and
+        // report the failure without writing.
+        Err(error) if error.kind() == ConfigErrorKind::Io => {
+            let mut edited = current.clone();
+            edit(&mut edited).map_err(UpdateError::Edit)?;
+            *current = edited;
+            return Err(UpdateError::Load(error));
+        }
+        Err(error) => return Err(UpdateError::Load(error)),
+    };
+    let mut edited = latest.clone();
+    let value = match edit(&mut edited) {
+        Ok(value) => value,
+        Err(error) => {
+            *current = latest;
+            return Err(UpdateError::Edit(error));
+        }
+    };
+    match save(&edited, path) {
+        Ok(()) => {
+            *current = edited;
+            Ok(value)
+        }
+        Err(error) => {
+            *current = edited;
+            Err(UpdateError::Save(error))
+        }
+    }
+}
+
+/// Held across a read-merge-write so another process cannot replace the
+/// document between loading and saving. The lock is released when the file
+/// handle drops; callers never hold two configuration locks at once.
+#[derive(Debug)]
+struct ConfigLock {
+    _file: std::fs::File,
+}
+
+impl ConfigLock {
+    fn acquire(path: &Path) -> Result<Self, ConfigError> {
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        if !parent.as_os_str().is_empty() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent).map_err(|_| lock_unavailable())?;
+        }
+        let lock_path = parent.join(LOCK_FILE_NAME);
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&lock_path).map_err(|_| lock_unavailable())?;
+        let deadline = Instant::now() + LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(lock_busy());
+                    }
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(std::fs::TryLockError::Error(_)) => return Err(lock_unavailable()),
+            }
+        }
+    }
+}
+
+fn lock_busy() -> ConfigError {
+    ConfigError {
+        kind: ConfigErrorKind::Io,
+        message: "configuration is busy",
+    }
+}
+
+fn lock_unavailable() -> ConfigError {
+    ConfigError {
+        kind: ConfigErrorKind::Io,
+        message: "configuration could not be locked",
+    }
 }
 
 /// Per-process nonce disambiguating concurrent saves: the temporary name
@@ -455,6 +584,7 @@ pub fn store_stored_credential_at(
     {
         return Err(invalid("credential value is invalid"));
     }
+    let _lock = ConfigLock::acquire(path)?;
     let mut object = read_credentials_at(path)?;
     object.insert(
         provider.to_owned(),
@@ -485,6 +615,7 @@ pub fn remove_stored_credential(provider: &str) -> Result<(), ConfigError> {
 /// entries are already in the requested state. An empty document removes the
 /// file instead of leaving an empty secret store behind.
 pub fn remove_stored_credential_at(path: &Path, provider: &str) -> Result<(), ConfigError> {
+    let _lock = ConfigLock::acquire(path)?;
     let mut object = read_credentials_at(path)?;
     if object.remove(provider).is_none() {
         return Ok(());
@@ -638,5 +769,144 @@ mod credential_tests {
         remove_stored_credential_at(&path, "other").unwrap();
         assert!(!path.exists(), "an empty credential store is removed");
         remove_stored_credential_at(&path, "other").unwrap();
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod write_tests {
+    use super::*;
+    use crate::model::{AdapterKind, CredentialRef, ModelEntry, ProviderProfile};
+
+    fn directory(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "nxa-config-update-test-{}-{}-{tag}",
+            std::process::id(),
+            SAVE_NONCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn provider(id: &str) -> ProviderProfile {
+        ProviderProfile::new(
+            id,
+            format!("{id} display"),
+            AdapterKind::Direct,
+            Some("https://api.example.com".to_owned()),
+            CredentialRef::env_var("NXA_TEST_KEY").expect("valid credential"),
+            "default-model",
+        )
+        .expect("valid provider")
+    }
+
+    fn base() -> UserConfig {
+        let mut config = UserConfig::default_config();
+        config.upsert_provider(provider("acme")).unwrap();
+        config
+            .upsert_model(ModelEntry::new("fast", "acme", "fast-model").unwrap())
+            .unwrap();
+        config
+    }
+
+    #[test]
+    fn stale_copies_merge_provider_and_recent_changes() {
+        let directory = directory("merge");
+        let path = directory.join("config.json");
+        let base = base();
+        save(&base, &path).unwrap();
+        let mut first = base.clone();
+        let mut second = base.clone();
+        update(&path, &mut first, |config| {
+            config.upsert_provider(provider("extra"))
+        })
+        .unwrap();
+        update(&path, &mut second, |config| config.record_use("fast")).unwrap();
+
+        let merged = load(&path).unwrap().unwrap();
+        assert!(merged.provider("extra").is_some());
+        assert_eq!(merged.recent(), ["fast".to_owned()]);
+        assert!(first.provider("extra").is_some());
+        assert_eq!(second.recent(), ["fast".to_owned()]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn an_edit_error_leaves_the_file_byte_identical() {
+        let directory = directory("edit-error");
+        let path = directory.join("config.json");
+        let base = base();
+        save(&base, &path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut current = base.clone();
+        let result: Result<(), UpdateError<&'static str>> =
+            update(&path, &mut current, |_| Err("rejected"));
+        assert!(matches!(result, Err(UpdateError::Edit("rejected"))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(current, base, "the unedited latest document is kept");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_held_lock_reports_busy_within_the_bound() {
+        let directory = directory("busy");
+        let path = directory.join("config.json");
+        let held = std::fs::File::create(directory.join(LOCK_FILE_NAME)).unwrap();
+        held.try_lock().unwrap();
+        let mut current = base();
+        let started = Instant::now();
+        let result: Result<(), UpdateError<&'static str>> = update(&path, &mut current, |_| Ok(()));
+        assert!(
+            matches!(result, Err(UpdateError::Lock(ref error)) if error.message() == "configuration is busy"),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(held);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_document_is_reported_and_not_overwritten() {
+        let directory = directory("invalid");
+        let path = directory.join("config.json");
+        std::fs::write(&path, b"not-json").unwrap();
+        let mut current = base();
+        let result: Result<(), UpdateError<&'static str>> = update(&path, &mut current, |_| Ok(()));
+        assert!(matches!(result, Err(UpdateError::Load(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"not-json");
+        assert_eq!(current, base());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_saved_document_stays_owner_only() {
+        let directory = directory("permissions");
+        let path = directory.join("config.json");
+        let mut current = base();
+        update(&path, &mut current, |config| config.record_use("fast")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn credential_writes_still_work_and_take_the_lock() {
+        let directory = directory("credentials");
+        let path = directory.join("credentials.json");
+        let held = std::fs::File::create(directory.join(LOCK_FILE_NAME)).unwrap();
+        held.try_lock().unwrap();
+        let started = Instant::now();
+        let error = store_stored_credential_at(&path, "acme", "secret").unwrap_err();
+        assert_eq!(error.message(), "configuration is busy");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(held);
+
+        store_stored_credential_at(&path, "acme", "secret").unwrap();
+        assert_eq!(resolve_stored_at("acme", &path).unwrap(), "secret");
+        remove_stored_credential_at(&path, "acme").unwrap();
+        assert!(!path.exists());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
