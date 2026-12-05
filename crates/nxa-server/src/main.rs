@@ -14,14 +14,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use nxa_config::{UserConfig, load, resolve_path};
-use nxa_server::projects::ProjectCatalog;
-#[cfg(unix)]
-use nxa_server::projects::path_near_config;
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+use nxa_bootstrap::initialize_windows_configuration;
+use nxa_bootstrap::{
+    BootstrapError, DEFAULT_PORT, ExecutionMode, LaunchRequest, ResolvedLaunch, load_configuration,
+    open_session_store, resolve_launch,
+};
 use nxa_server::{Server, ToolsMode};
-
-/// Default loopback port.
-const DEFAULT_PORT: u16 = 8471;
 #[cfg(test)]
 const BENCHMARK_MAX_MODEL_TURNS: u32 = 500;
 #[cfg(test)]
@@ -129,12 +133,6 @@ enum CliAction {
     },
     /// Print usage and exit 2.
     Usage,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ExecutionMode {
-    Local,
-    Container,
 }
 
 fn parse_args(argv: &[String]) -> CliAction {
@@ -297,168 +295,96 @@ fn parse_args(argv: &[String]) -> CliAction {
     }
 }
 
-fn valid_startup_selection(
-    execution: ExecutionMode,
-    tools_real: bool,
-    strict_tools: bool,
-    tools_root: Option<&str>,
-    gateway_image: Option<&str>,
-    workload_image: Option<&str>,
-    benchmark_pilot: bool,
-) -> bool {
-    if execution == ExecutionMode::Container
-        && (!tools_real
-            || strict_tools
-            || tools_root.is_some_and(str::is_empty)
-            || gateway_image.is_none()
-            || workload_image.is_none())
-    {
-        return false;
+fn print_config_check(
+    settings: &nxa_config::EffectiveSettings,
+    check_config: bool,
+    print_effective_config: bool,
+) {
+    if check_config {
+        println!("Configuration is valid.");
+        std::process::exit(0);
     }
-    if benchmark_pilot && (execution != ExecutionMode::Container || !tools_real || strict_tools) {
-        return false;
-    }
-    !(execution == ExecutionMode::Local && (gateway_image.is_some() || workload_image.is_some()))
-}
-
-struct ServerLaunchOptions {
-    port: u16,
-    tools_real: bool,
-    strict_tools: bool,
-    tools_root: Option<String>,
-    auth_token_env: Option<String>,
-    session_store: Option<String>,
-    execution: ExecutionMode,
-}
-
-struct CliLaunchOptions {
-    port: Option<u16>,
-    tools: Option<nxa_config::ServerToolsMode>,
-    strict_tools: bool,
-    tools_root: Option<String>,
-    auth_token_env: Option<String>,
-    session_store: Option<String>,
-    execution: Option<ExecutionMode>,
-}
-
-fn resolve_launch_options(
-    cli: CliLaunchOptions,
-    launch: &nxa_config::LaunchSettings,
-) -> ServerLaunchOptions {
-    ServerLaunchOptions {
-        port: cli.port.or(launch.server_port).unwrap_or(DEFAULT_PORT),
-        tools_real: cli
-            .tools
-            .or(launch.server_tools)
-            .is_some_and(|mode| mode == nxa_config::ServerToolsMode::Real),
-        strict_tools: cli.strict_tools || launch.strict_tools.unwrap_or(false),
-        tools_root: cli.tools_root.or_else(|| launch.tools_root.clone()),
-        auth_token_env: cli.auth_token_env.or_else(|| launch.auth_token_env.clone()),
-        session_store: cli.session_store.or_else(|| launch.session_store.clone()),
-        execution: cli.execution.unwrap_or(match launch.execution {
-            Some(nxa_config::ExecutionMode::Container) => ExecutionMode::Container,
-            Some(nxa_config::ExecutionMode::Local) | None => ExecutionMode::Local,
-        }),
+    if print_effective_config {
+        println!("{}", nxa_config::settings_json(settings));
+        std::process::exit(0);
     }
 }
 
-/// Loads the user configuration at startup.
-///
-/// A missing file is not an error: the server starts on
-/// [`UserConfig::default_config`] and simply has no configured selection
-/// until the file appears. A file that exists but cannot be parsed is a
-/// hard startup failure with a nonzero exit: serving with silent defaults
-/// would let a user believe a provider is configured when it is not.
-fn load_user_config(explicit: Option<&str>) -> (UserConfig, Option<PathBuf>) {
-    let Some(path) = resolve_path(explicit) else {
-        eprintln!("nxa-server: no configuration path is available; using built-in defaults");
-        return (UserConfig::default_config(), None);
-    };
-    match load(&path) {
-        Ok(Some(config)) => (config, Some(path)),
-        Ok(None) => {
-            eprintln!(
-                "nxa-server: no configuration file at {}; using built-in defaults",
-                path.display()
-            );
-            (UserConfig::default_config(), Some(path))
-        }
-        Err(error) => {
+fn bootstrap_failure(error: BootstrapError) -> ! {
+    let code = match error {
+        BootstrapError::Configuration { error, path } => {
             eprintln!("nxa-server: {error} ({})", path.display());
-            std::process::exit(1);
+            1
         }
-    }
-}
-
-#[cfg(all(
-    target_os = "windows",
-    target_arch = "x86_64",
-    target_env = "msvc",
-    feature = "windows-beta"
-))]
-fn windows_config_store(project: &str) -> nxa_config::WindowsConfigStore {
-    let root = std::path::absolute(project).unwrap_or_else(|_| {
-        eprintln!("nxa-server: Windows provider configuration needs a valid startup project");
-        std::process::exit(2);
-    });
-    if nxa_tools::windows_workspace_read_tools(&root, &nxa_config::ToolsSettings::default())
-        .is_err()
-    {
-        eprintln!("nxa-server: startup project cannot be bound for Windows provider configuration");
-        std::process::exit(2);
-    }
-    nxa_config::WindowsConfigStore::open_for_project(&root).unwrap_or_else(|error| {
-        eprintln!("nxa-server: {error}");
-        std::process::exit(1);
-    })
-}
-
-#[cfg(all(
-    target_os = "windows",
-    target_arch = "x86_64",
-    target_env = "msvc",
-    feature = "windows-beta"
-))]
-fn load_windows_provider_document(source: &std::path::Path) -> UserConfig {
-    match load(source) {
-        Ok(Some(config)) => config,
-        Ok(None) => {
+        BootstrapError::InvalidOperationalSettings { error, notices } => {
+            for notice in notices {
+                eprintln!("{notice}");
+            }
+            eprintln!("nxa-server: invalid operational settings ({error})");
+            2
+        }
+        BootstrapError::WindowsBetaRequiresStrictStartupProject => {
+            eprintln!(
+                "nxa-server: Windows Beta requires --tools real --strict-tools and an explicit startup project"
+            );
+            2
+        }
+        BootstrapError::WindowsProviderConfigurationNeedsStartupProject => {
+            eprintln!("nxa-server: Windows provider configuration needs a valid startup project");
+            2
+        }
+        BootstrapError::WindowsStartupProjectCannotBeBound => {
+            eprintln!(
+                "nxa-server: startup project cannot be bound for Windows provider configuration"
+            );
+            2
+        }
+        BootstrapError::WindowsConfigurationStore { error }
+        | BootstrapError::WindowsProviderDocument { error } => {
+            eprintln!("nxa-server: {error}");
+            1
+        }
+        BootstrapError::WindowsProviderDocumentNotFound => {
             eprintln!("nxa-server: explicit Windows provider document was not found");
-            std::process::exit(1);
+            1
         }
-        Err(error) => {
-            eprintln!("nxa-server: {error}");
-            std::process::exit(1);
+        BootstrapError::WindowsProviderConfigurationRequiresEnvironmentCredentials => {
+            eprintln!(
+                "nxa-server: Windows provider configuration requires environment credential references"
+            );
+            2
         }
-    }
-}
-
-#[cfg(all(
-    target_os = "windows",
-    target_arch = "x86_64",
-    target_env = "msvc",
-    feature = "windows-beta"
-))]
-fn initialize_windows_config(source: &str, project: &str) {
-    let config = load_windows_provider_document(std::path::Path::new(source));
-    if config.providers().iter().any(|provider| {
-        matches!(
-            &provider.credential,
-            nxa_config::CredentialRef::Stored { .. }
-        )
-    }) {
-        eprintln!(
-            "nxa-server: Windows provider configuration requires environment credential references"
-        );
-        std::process::exit(2);
-    }
-    windows_config_store(project)
-        .initialize(&config)
-        .unwrap_or_else(|error| {
-            eprintln!("nxa-server: {error}");
-            std::process::exit(1);
-        });
-    println!("Initialized private Windows provider configuration.");
+        BootstrapError::InvalidLaunchSelection => usage(),
+        BootstrapError::WindowsRealToolsRequireStrict => {
+            eprintln!(
+                "nxa-server: Windows real tools require --tools real --strict-tools (read/list only)"
+            );
+            2
+        }
+        BootstrapError::WindowsSessionStoreUnavailable => {
+            eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
+            2
+        }
+        BootstrapError::ProjectCatalog { error, path } => {
+            eprintln!("nxa-server: {error} ({})", path.display());
+            1
+        }
+        BootstrapError::ContainerFeatureDisabled => {
+            eprintln!(
+                "nxa-server: container execution is not enabled; rebuild with --features container"
+            );
+            2
+        }
+        BootstrapError::ContainerImageDigest => {
+            eprintln!("nxa-server: container images must use immutable sha256 digests");
+            2
+        }
+        BootstrapError::SessionStoreUnavailable => {
+            eprintln!("nxa-server: cannot open session store");
+            1
+        }
+    };
+    std::process::exit(code);
 }
 
 fn main() {
@@ -473,7 +399,10 @@ fn main() {
         && flag == "--initialize-windows-config"
         && root_flag == "--tools-root"
     {
-        initialize_windows_config(source, project);
+        match initialize_windows_configuration(source, project) {
+            Ok(()) => println!("Initialized private Windows provider configuration."),
+            Err(error) => bootstrap_failure(error),
+        }
         return;
     }
     if let [_, flag, path] = argv.as_slice()
@@ -550,192 +479,38 @@ fn main() {
         ),
         CliAction::Usage => usage(),
     };
-    #[cfg(not(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    )))]
-    let (config, path) = load_user_config(explicit_config.as_deref());
-    #[cfg(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    ))]
-    let file_config = (!windows_beta).then(|| load_user_config(explicit_config.as_deref()));
-    let settings_profile = if benchmark_pilot {
-        nxa_config::SettingsProfile::Benchmark
-    } else {
-        nxa_config::SettingsProfile::Server
-    };
-    let mut settings =
-        nxa_config::load_settings(settings_profile, base_config.as_deref(), &config_overlays)
-            .unwrap_or_else(|error| {
-                eprintln!("nxa-server: invalid operational settings ({error})");
-                std::process::exit(2);
-            });
-    settings.override_tool_network(network_access);
-    let print_config_check = || {
-        if check_config {
-            println!("Configuration is valid.");
-            std::process::exit(0);
-        }
-        if print_effective_config {
-            println!("{}", nxa_config::settings_json(&settings));
-            std::process::exit(0);
-        }
-    };
-    #[cfg(not(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    )))]
-    print_config_check();
-    #[cfg(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    ))]
-    if file_config.is_some() {
-        print_config_check();
-    }
-    let ServerLaunchOptions {
+    let request = LaunchRequest {
+        config: explicit_config,
+        base_config,
+        config_overlays,
+        network_access,
+        windows_beta,
         port,
-        tools_real,
+        tools,
         strict_tools,
         tools_root,
-        auth_token_env,
-        session_store,
         execution,
-    } = resolve_launch_options(
-        CliLaunchOptions {
-            port,
-            tools,
-            strict_tools,
-            tools_root,
-            auth_token_env,
-            session_store,
-            execution,
-        },
-        settings.launch(),
-    );
-    if windows_beta
-        && (!tools_real
-            || !strict_tools
-            || tools_root.is_none()
-            || execution != ExecutionMode::Local
-            || session_store.is_some()
-            || benchmark_pilot)
-    {
-        eprintln!(
-            "nxa-server: Windows Beta requires --tools real --strict-tools and an explicit startup project"
-        );
-        std::process::exit(2);
+        gateway_image,
+        workload_image,
+        auth_token_env,
+        benchmark_pilot,
+        session_store,
+    };
+    let mut loaded = load_configuration(&request).unwrap_or_else(|error| bootstrap_failure(error));
+    for notice in loaded.take_notices() {
+        eprintln!("{notice}");
     }
+    print_config_check(loaded.settings(), check_config, print_effective_config);
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
         target_env = "msvc",
         feature = "windows-beta"
     ))]
-    let (config, path, managed_config) = match file_config {
-        Some((config, path)) => (config, path, None),
-        None => {
-            if let Some(path) = resolve_path(explicit_config.as_deref()) {
-                let config = load_windows_provider_document(&path);
-                print_config_check();
-                (config, Some(path), None)
-            } else {
-                let store =
-                    windows_config_store(tools_root.as_deref().expect("validated startup project"));
-                let config = store.load().unwrap_or_else(|error| {
-                    eprintln!("nxa-server: {error}");
-                    std::process::exit(1);
-                });
-                print_config_check();
-                (
-                    config.unwrap_or_else(UserConfig::default_config),
-                    None,
-                    Some(store),
-                )
-            }
-        }
-    };
-    let gateway_image = gateway_image.or_else(|| {
-        (execution == ExecutionMode::Container)
-            .then(|| config.gateway_image().map(str::to_owned))
-            .flatten()
-    });
-    let workload_image = workload_image.or_else(|| {
-        (execution == ExecutionMode::Container)
-            .then(|| config.workload_image().map(str::to_owned))
-            .flatten()
-    });
-    if !valid_startup_selection(
-        execution,
-        tools_real,
-        strict_tools,
-        tools_root.as_deref(),
-        gateway_image.as_deref(),
-        workload_image.as_deref(),
-        benchmark_pilot,
-    ) {
-        usage();
-    }
-    #[cfg(not(unix))]
-    {
-        if execution != ExecutionMode::Local || benchmark_pilot || (tools_real && !strict_tools) {
-            eprintln!(
-                "nxa-server: Windows real tools require --tools real --strict-tools (read/list only)"
-            );
-            std::process::exit(2);
-        }
-        if session_store.is_some() {
-            eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
-            std::process::exit(2);
-        }
-    }
-    #[cfg(unix)]
-    let projects_path = (tools_real && execution == ExecutionMode::Local)
-        .then(|| path.as_ref().map(|path| path_near_config(path)))
-        .flatten();
-    #[cfg(not(unix))]
-    let projects_path = None::<PathBuf>;
-    let project_catalog = match projects_path.as_deref() {
-        Some(path) => match ProjectCatalog::load(path) {
-            Ok(Some(catalog)) => catalog,
-            Ok(None) => ProjectCatalog::default(),
-            Err(error) => {
-                eprintln!("nxa-server: {error} ({})", path.display());
-                std::process::exit(1);
-            }
-        },
-        None => ProjectCatalog::default(),
-    };
-    #[cfg(not(feature = "container"))]
-    let _ = (&gateway_image, &workload_image);
-    #[cfg(not(feature = "container"))]
-    if execution == ExecutionMode::Container {
-        eprintln!(
-            "nxa-server: container execution is not enabled; rebuild with --features container"
-        );
-        std::process::exit(2);
-    }
-    #[cfg(feature = "container")]
-    if execution == ExecutionMode::Container {
-        for image in [gateway_image.as_deref(), workload_image.as_deref()] {
-            if let Some(image) = image
-                && nxa_container::validate_image_reference(image).is_err()
-            {
-                eprintln!("nxa-server: container images must use immutable sha256 digests");
-                std::process::exit(2);
-            }
-        }
-    }
-    let needs_auth = tools_real || !config.providers().is_empty();
+    let managed_config = loaded.take_managed_configuration();
+    let resolved =
+        resolve_launch(&loaded, &request).unwrap_or_else(|error| bootstrap_failure(error));
+    let needs_auth = resolved.tools_real || !resolved.config.providers().is_empty();
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let (windows_desktop_handoff, wants_webview_profile) =
         match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
@@ -743,7 +518,7 @@ fn main() {
             Ok("2") => (true, true),
             _ => (false, false),
         };
-    let env_token = || match auth_token_env.as_deref() {
+    let env_token = || match resolved.auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
             Ok(value) => match nxa_server::server::validate_auth_token(&value) {
                 Ok(()) => Some(value),
@@ -767,7 +542,7 @@ fn main() {
     let token = if windows_desktop_handoff {
         use std::io::Read;
 
-        if port != 0 || auth_token_env.is_some() {
+        if resolved.port != 0 || resolved.auth_token_env.is_some() {
             eprintln!(
                 "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
             );
@@ -786,16 +561,28 @@ fn main() {
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     let token = env_token();
-    let session_store = session_store.map(|directory| {
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap_or_else(|_| {
-            eprintln!("nxa-server: cannot open session store");
-            std::process::exit(1);
-        });
-        (
-            nxa_runtime::SessionStoreHandle::new(Box::new(store)),
-            directory,
-        )
-    });
+    let opened_session_store =
+        open_session_store(&resolved).unwrap_or_else(|error| bootstrap_failure(error));
+    let ResolvedLaunch {
+        config,
+        config_path: path,
+        settings,
+        port,
+        tools_real,
+        strict_tools,
+        tools_root,
+        execution,
+        gateway_image,
+        workload_image,
+        benchmark_pilot,
+        windows_beta,
+        project_catalog,
+        projects_path,
+        ..
+    } = resolved;
+    let session_store = opened_session_store.map(|opened| (opened.handle, opened.directory));
+    // These are consumed by platform/feature-specific startup branches below.
+    let _ = (&gateway_image, &workload_image, windows_beta);
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|error| {
         eprintln!("nxa-server: cannot bind 127.0.0.1:{port} ({error})");
         std::process::exit(1);
@@ -1140,8 +927,7 @@ mod cov_main_args {
 
     use super::{
         BENCHMARK_MAX_MODEL_TURNS, BENCHMARK_MAX_TOOL_CALLS, BENCHMARK_MAX_TOOL_CALLS_PER_TURN,
-        BENCHMARK_RETAINED_CONTEXT_ITEMS, CliAction, CliLaunchOptions, DEFAULT_PORT, ExecutionMode,
-        parse_args, resolve_launch_options, valid_startup_selection,
+        BENCHMARK_RETAINED_CONTEXT_ITEMS, CliAction, DEFAULT_PORT, ExecutionMode, parse_args,
     };
     use nxa_core::Limits;
 
@@ -1324,64 +1110,6 @@ mod cov_main_args {
     }
 
     #[test]
-    fn cli_values_override_launch_defaults_without_weakening_strict_tools() {
-        let launch = nxa_config::LaunchSettings {
-            execution: Some(nxa_config::ExecutionMode::Container),
-            strict_tools: Some(true),
-            tools_root: Some("configured-root".into()),
-            server_port: Some(9300),
-            server_tools: Some(nxa_config::ServerToolsMode::Real),
-            session_store: Some("configured-store".into()),
-            auth_token_env: Some("CONFIG_TOKEN".into()),
-        };
-        let configured = resolve_launch_options(
-            CliLaunchOptions {
-                port: None,
-                tools: None,
-                strict_tools: false,
-                tools_root: None,
-                auth_token_env: None,
-                session_store: None,
-                execution: None,
-            },
-            &launch,
-        );
-        assert_eq!(configured.port, 9300);
-        assert!(configured.tools_real);
-        assert!(configured.strict_tools);
-        assert_eq!(configured.tools_root.as_deref(), Some("configured-root"));
-        assert_eq!(configured.auth_token_env.as_deref(), Some("CONFIG_TOKEN"));
-        assert_eq!(
-            configured.session_store.as_deref(),
-            Some("configured-store")
-        );
-        assert_eq!(configured.execution, ExecutionMode::Container);
-
-        let explicit = resolve_launch_options(
-            CliLaunchOptions {
-                port: Some(9400),
-                tools: Some(nxa_config::ServerToolsMode::Fake),
-                strict_tools: false,
-                tools_root: Some("cli-root".into()),
-                auth_token_env: Some("CLI_TOKEN".into()),
-                session_store: Some("cli-store".into()),
-                execution: Some(ExecutionMode::Local),
-            },
-            &launch,
-        );
-        assert_eq!(explicit.port, 9400);
-        assert!(!explicit.tools_real);
-        assert!(
-            explicit.strict_tools,
-            "CLI/config strict mode must not be weakened"
-        );
-        assert_eq!(explicit.tools_root.as_deref(), Some("cli-root"));
-        assert_eq!(explicit.auth_token_env.as_deref(), Some("CLI_TOKEN"));
-        assert_eq!(explicit.session_store.as_deref(), Some("cli-store"));
-        assert_eq!(explicit.execution, ExecutionMode::Local);
-    }
-
-    #[test]
     fn real_tools_default_to_development_and_strict_is_explicit() {
         assert!(matches!(
             parse_args(&argv(&["--tools", "real"])),
@@ -1426,26 +1154,6 @@ mod cov_main_args {
             parse_args(&argv(&["--execution", "container"])),
             CliAction::Run { .. }
         ));
-        assert!(!valid_startup_selection(
-            ExecutionMode::Container,
-            false,
-            false,
-            None,
-            None,
-            None,
-            false,
-        ));
-        #[cfg(feature = "container")]
-        assert!(nxa_container::validate_image_reference("gateway:latest").is_err());
-        assert!(!valid_startup_selection(
-            ExecutionMode::Container,
-            true,
-            true,
-            None,
-            Some("gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-            Some("worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-            false,
-        ));
     }
 
     #[test]
@@ -1453,24 +1161,6 @@ mod cov_main_args {
         assert!(matches!(
             parse_args(&argv(&["--benchmark-pilot"])),
             CliAction::Run { .. }
-        ));
-        assert!(!valid_startup_selection(
-            ExecutionMode::Local,
-            false,
-            false,
-            None,
-            None,
-            None,
-            true,
-        ));
-        assert!(!valid_startup_selection(
-            ExecutionMode::Local,
-            true,
-            false,
-            None,
-            None,
-            None,
-            true,
         ));
         let args = [
             "--tools",
@@ -1490,15 +1180,6 @@ mod cov_main_args {
                 execution: Some(ExecutionMode::Container),
                 ..
             }
-        ));
-        assert!(valid_startup_selection(
-            ExecutionMode::Container,
-            true,
-            false,
-            None,
-            Some("gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-            Some("worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-            true,
         ));
         usage(&["--benchmark-pilot", "--benchmark-pilot"]);
     }

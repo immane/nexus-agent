@@ -11,12 +11,13 @@ path = "src/main.rs"
 
 [features]
 default = []
-windows-beta = ["nxa-tools/windows-exec-beta"]
+windows-beta = ["nxa-tools/windows-exec-beta", "nxa-bootstrap/windows-beta"]
 container = [
     "nxa-runtime/container",
     "dep:nxa-container",
     "nxa-container/container-worker",
     "nxa-container/container-keeper",
+    "nxa-bootstrap/container",
 ]
 
 [[test]]
@@ -24,6 +25,8 @@ name = "behavior"
 path = "tests/behavior.rs"
 
 [dependencies]
+# Shared production process initialization (config, launch, store selection).
+nxa-bootstrap = { path = "../nxa-bootstrap" }
 # Core domain types plus the synchronous provider/tool ports. Behavior
 # (lifecycle, policy, events) lives in nxa-runtime; this crate only
 # transports its command/event port over loopback HTTP.

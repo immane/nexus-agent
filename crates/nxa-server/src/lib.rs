@@ -157,7 +157,7 @@ pub mod http;
 pub mod json;
 #[cfg(unix)]
 mod project_picker;
-pub mod projects;
+pub use nxa_config::projects;
 pub mod server;
 mod web;
 
