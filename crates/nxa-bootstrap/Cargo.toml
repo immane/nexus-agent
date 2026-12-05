@@ -7,10 +7,15 @@ publish = false
 [features]
 default = []
 # Mirrors the server's optional container execution selection. The bootstrap
-# only validates the selected mode; runtime/tool construction stays elsewhere.
-container = []
+# validates the selected mode and builds its tools inside the same feature.
+container = [
+    "dep:nxa-container",
+    "nxa-runtime/container",
+    "nxa-container/container-worker",
+    "nxa-container/container-keeper",
+]
 # Mirrors the server's native Windows Beta startup path.
-windows-beta = ["dep:nxa-tools"]
+windows-beta = ["nxa-tools/windows-exec-beta"]
 
 [dependencies]
 # User configuration, operational settings, and the adjacent project catalog.
@@ -19,7 +24,13 @@ nxa-config = { path = "../nxa-config" }
 nxa-session = { path = "../nxa-session" }
 # Shared store handle attached to runtimes by the transport.
 nxa-runtime = { path = "../nxa-runtime" }
-
-[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
-# Startup-project admission for the managed Windows configuration store.
-nxa-tools = { path = "../nxa-tools", optional = true }
+# Core domain types for tool registrations and context settings.
+nxa-core = { path = "../nxa-core" }
+# Configured provider adapter construction for a selected session model.
+nxa-openai = { path = "../nxa-openai" }
+# Real built-in tool compositions for local and native Windows sessions.
+nxa-tools = { path = "../nxa-tools" }
+# Scripted doubles for the demo tool mode.
+nxa-fakes = { path = "../nxa-fakes" }
+# Container-backed session tools, selected explicitly at startup.
+nxa-container = { path = "../nxa-container", optional = true }
