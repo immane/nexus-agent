@@ -416,6 +416,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nxa-bootstrap"
+version = "0.4.0-beta.2"
+dependencies = [
+ "nxa-config",
+ "nxa-runtime",
+ "nxa-session",
+ "nxa-tools",
+]
+
+[[package]]
 name = "nxa-config"
 version = "0.4.0-beta.2"
 dependencies = [
@@ -517,6 +527,7 @@ dependencies = [
 name = "nxa-server"
 version = "0.4.0-beta.2"
 dependencies = [
+ "nxa-bootstrap",
  "nxa-config",
  "nxa-container",
  "nxa-core",

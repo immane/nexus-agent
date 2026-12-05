@@ -1,0 +1,25 @@
+[package]
+name = "nxa-bootstrap"
+version = "0.4.0-beta.2"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+# Mirrors the server's optional container execution selection. The bootstrap
+# only validates the selected mode; runtime/tool construction stays elsewhere.
+container = []
+# Mirrors the server's native Windows Beta startup path.
+windows-beta = ["dep:nxa-tools"]
+
+[dependencies]
+# User configuration, operational settings, and the adjacent project catalog.
+nxa-config = { path = "../nxa-config" }
+# Explicitly selected private session persistence.
+nxa-session = { path = "../nxa-session" }
+# Shared store handle attached to runtimes by the transport.
+nxa-runtime = { path = "../nxa-runtime" }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+# Startup-project admission for the managed Windows configuration store.
+nxa-tools = { path = "../nxa-tools", optional = true }

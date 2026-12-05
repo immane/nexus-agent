@@ -119,14 +119,14 @@ impl Default for ProjectCatalog {
 }
 
 impl ProjectCatalog {
-    pub(crate) fn startup_name(&self, path: &Path) -> Option<&str> {
+    pub fn startup_name(&self, path: &Path) -> Option<&str> {
         self.startup_label
             .as_ref()
             .filter(|(root, _)| root == path)
             .map(|(_, name)| name.as_str())
     }
 
-    pub(crate) fn rename(
+    pub fn rename(
         &mut self,
         id: &str,
         name: &str,
@@ -360,7 +360,7 @@ impl ProjectCatalog {
         write_project_data(path, document.as_bytes())
     }
 
-    pub(crate) fn save_startup_label(&self, catalog_path: &Path) -> Result<(), ProjectError> {
+    pub fn save_startup_label(&self, catalog_path: &Path) -> Result<(), ProjectError> {
         let (path, name) = self
             .startup_label
             .as_ref()
@@ -436,7 +436,7 @@ fn validated_name(name: &str) -> Result<&str, ProjectError> {
 }
 
 #[cfg(unix)]
-pub(crate) fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), ProjectError> {
+pub fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), ProjectError> {
     let io_error = || error(ProjectErrorKind::Io, "project list could not be written");
     let parent = path.parent().ok_or_else(io_error)?;
     let pid = std::process::id();
@@ -474,7 +474,7 @@ pub(crate) fn write_project_data(path: &Path, contents: &[u8]) -> Result<(), Pro
 }
 
 #[cfg(not(unix))]
-pub(crate) fn write_project_data(_: &Path, _: &[u8]) -> Result<(), ProjectError> {
+pub fn write_project_data(_: &Path, _: &[u8]) -> Result<(), ProjectError> {
     Err(error(
         ProjectErrorKind::Io,
         "private project persistence is unavailable on Windows",

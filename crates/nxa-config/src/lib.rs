@@ -73,6 +73,7 @@
 #![forbid(unsafe_code)]
 
 pub mod model;
+pub mod projects;
 pub mod settings;
 pub mod store;
 pub mod tui_settings;

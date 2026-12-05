@@ -11,6 +11,7 @@ mod provider_sessions;
 mod server_config;
 #[cfg(unix)]
 mod session_store;
+mod startup_exits;
 mod support;
 #[cfg(unix)]
 mod tools_real;
