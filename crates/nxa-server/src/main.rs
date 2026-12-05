@@ -383,6 +383,10 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
             eprintln!("nxa-server: cannot open session store");
             1
         }
+        BootstrapError::DirectorySessionStoreUnavailable { detail } => {
+            eprintln!("nxa-server: cannot open directory session store ({detail})");
+            1
+        }
     };
     std::process::exit(code);
 }
@@ -495,6 +499,7 @@ fn main() {
         auth_token_env,
         benchmark_pilot,
         session_store,
+        settings_profile: None,
     };
     let mut loaded = load_configuration(&request).unwrap_or_else(|error| bootstrap_failure(error));
     for notice in loaded.take_notices() {
