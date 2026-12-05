@@ -10,14 +10,13 @@ use std::time::{Duration, Instant};
 
 use crate::plugins::PluginGrant;
 use nxa_core::{
-    EffectState, ErrorCategory, Evidence, ExecutionStatus, M0_REVISION, RetryGuidance, ToolCall,
-    ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
+    EffectState, ErrorCategory, Evidence, ExecutionStatus, HOST_EXEC_OUTPUT_LIMIT, M0_REVISION,
+    RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
 pub(crate) mod session;
 
 pub const HOST_EXEC_TOOL: &str = "host_exec";
-const OUTPUT_LIMIT: usize = 65_536;
 const CLEANUP_GRACE: Duration = Duration::from_millis(250);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const DRAIN_QUANTUM: usize = 64 * 1024;
@@ -447,8 +446,8 @@ impl SandboxedExecutor {
             abort_unreadable_pipes(&mut child, stdout, stderr);
             return Err(Failure::Input);
         }
-        let mut out = CapturedOutput::new(OUTPUT_LIMIT);
-        let mut err = CapturedOutput::new(OUTPUT_LIMIT);
+        let mut out = CapturedOutput::new(HOST_EXEC_OUTPUT_LIMIT);
+        let mut err = CapturedOutput::new(HOST_EXEC_OUTPUT_LIMIT);
         let mut status = None;
         let mut cleanup_deadline = None;
         let mut interruption = None;

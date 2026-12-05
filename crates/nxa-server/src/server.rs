@@ -5597,7 +5597,7 @@ mod tests {
                 ..settings.clone()
             },
             ToolsSettings {
-                list_entry_limit: 10_001,
+                list_entry_limit: nxa_core::LIST_ENTRY_LIMIT + 1,
                 ..settings.clone()
             },
             ToolsSettings {
@@ -5605,7 +5605,7 @@ mod tests {
                 ..settings.clone()
             },
             ToolsSettings {
-                search_file_bytes: 1_048_577,
+                search_file_bytes: nxa_core::SEARCH_FILE_BYTES + 1,
                 ..settings.clone()
             },
         ] {

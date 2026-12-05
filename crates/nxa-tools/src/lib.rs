@@ -48,6 +48,8 @@
 
 #![forbid(unsafe_code)]
 
+mod contract;
+
 #[cfg(unix)]
 mod development;
 #[cfg(unix)]
@@ -115,6 +117,7 @@ mod windows_beta_args;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod fs {
     pub use crate::windows_read::{
-        HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, valid_read_arguments,
+        HOST_LIST_TOOL, HOST_READ_TOOL, LIST_SCHEMA, READ_SCHEMA, SEARCH_SCHEMA,
+        valid_read_arguments,
     };
 }

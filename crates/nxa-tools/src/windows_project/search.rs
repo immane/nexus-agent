@@ -5,7 +5,6 @@ use std::io::Read;
 
 use super::*;
 
-const SEARCH_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"query":{"type":"string"}},"required":["path","query"],"additionalProperties":false}"#;
 const TOTAL_READ_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn windows_workspace_search_tool(

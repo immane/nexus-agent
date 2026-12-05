@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nxa_core::Limits;
+use nxa_core::{LIST_ENTRY_LIMIT, Limits, SEARCH_FILE_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -271,8 +271,8 @@ impl Default for ToolsSettings {
     fn default() -> Self {
         Self {
             network_access: true,
-            list_entry_limit: 10_000,
-            search_file_bytes: 1_048_576,
+            list_entry_limit: LIST_ENTRY_LIMIT,
+            search_file_bytes: SEARCH_FILE_BYTES,
         }
     }
 }
@@ -280,8 +280,8 @@ impl Default for ToolsSettings {
 impl ToolsSettings {
     /// Validates reductions of the hard listing and per-file search caps.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if !(1..=10_000).contains(&self.list_entry_limit)
-            || !(1..=1_048_576).contains(&self.search_file_bytes)
+        if !(1..=LIST_ENTRY_LIMIT).contains(&self.list_entry_limit)
+            || !(1..=SEARCH_FILE_BYTES).contains(&self.search_file_bytes)
         {
             return Err(invalid("tools settings are invalid"));
         }
@@ -1167,12 +1167,16 @@ mod tests {
 
     #[test]
     fn tools_bounds_types_and_unknown_fields_fail_closed_in_all_profiles() {
-        assert_eq!(ToolsSettings::default().list_entry_limit, 10_000);
-        assert_eq!(ToolsSettings::default().search_file_bytes, 1_048_576);
+        assert_eq!(ToolsSettings::default().list_entry_limit, LIST_ENTRY_LIMIT);
+        assert_eq!(
+            ToolsSettings::default().search_file_bytes,
+            SEARCH_FILE_BYTES
+        );
         ToolsSettings::default().validate().unwrap();
+        let search_max = usize::try_from(SEARCH_FILE_BYTES).unwrap();
         for (key, upper) in [
-            ("list_entry_limit", 10_000),
-            ("search_file_bytes", 1_048_576),
+            ("list_entry_limit", LIST_ENTRY_LIMIT),
+            ("search_file_bytes", search_max),
         ] {
             for value in [serde_json::json!(1), serde_json::json!(upper)] {
                 let mut settings = SettingsProfile::Tui.defaults();

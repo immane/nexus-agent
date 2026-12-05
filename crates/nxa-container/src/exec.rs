@@ -8,8 +8,8 @@
 use std::{sync::Arc, time::Instant};
 
 use nxa_core::{
-    BackendState, EffectState, Evidence, ExecutionStatus, M0_REVISION, ToolCall, ToolContext,
-    ToolId, ToolOutcome, ToolPort, ToolSpec,
+    BackendState, EffectState, Evidence, ExecutionStatus, HOST_EXEC_OUTPUT_LIMIT, M0_REVISION,
+    ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
 use crate::session::ContainerSession;
@@ -17,7 +17,6 @@ use crate::worker_transport::{DockerExecError, DockerExecTransport};
 
 const TOOL: &str = "host_exec";
 const REVISION: u32 = M0_REVISION + 2;
-const LIMIT: usize = 65_536;
 const MAX_ARGUMENT_BYTES: usize = 32 * 1024;
 const SCHEMA: &str = r#"{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"shell_command":{"type":"string","minLength":1,"maxLength":32757}},"minProperties":1,"maxProperties":1,"additionalProperties":false}"#;
 const DESCRIPTION: &str = "Run argv directly or shell_command via /bin/bash -c in the existing container at /workspace. Both use the same container boundary, deadline, cancellation, and output limit. No TTY; results may be uncertain if the Docker CLI is interrupted.";
@@ -169,7 +168,10 @@ impl<T: ExecTransport> ContainerExecTool<T> {
         }
         active(context)?;
         let cancelled = || context.is_cancelled();
-        match session.transport.run(&argv, LIMIT, deadline, &cancelled) {
+        match session
+            .transport
+            .run(&argv, HOST_EXEC_OUTPUT_LIMIT, deadline, &cancelled)
+        {
             Ok((code, out, err)) => {
                 let mut bytes = out;
                 if !err.is_empty() {
@@ -179,7 +181,7 @@ impl<T: ExecTransport> ContainerExecTool<T> {
                     bytes.extend(err);
                 }
                 let mut text = String::from_utf8_lossy(&bytes).into_owned();
-                let mut truncated = bytes.len() > LIMIT;
+                let mut truncated = bytes.len() > HOST_EXEC_OUTPUT_LIMIT;
                 if text.len() > context.output_budget_bytes() {
                     let mut end = context.output_budget_bytes();
                     while !text.is_char_boundary(end) {

@@ -173,7 +173,7 @@ impl DockerExecTransport {
                 .iter()
                 .try_fold(0usize, |total, arg| total.checked_add(arg.len()))
                 .is_none_or(|total| total > 32 * 1024)
-            || output_limit > 65_536
+            || output_limit > nxa_core::HOST_EXEC_OUTPUT_LIMIT
         {
             return Err(DockerExecError::InvalidConfiguration);
         }

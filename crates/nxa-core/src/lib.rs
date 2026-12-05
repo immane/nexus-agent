@@ -18,6 +18,7 @@ pub mod outcomes;
 pub mod provider;
 pub mod store;
 pub mod tool;
+pub mod tool_contract;
 
 pub use approval::{ApprovalBinding, ApprovedScope, NormalizedArgs};
 pub use commands::{
@@ -57,6 +58,11 @@ pub use store::{
     ToolIntentRecord, ToolOutcomeRecord,
 };
 pub use tool::{BackendState, ToolAccess, ToolContext, ToolPort, ToolRegistration, ToolSpec};
+pub use tool_contract::{
+    BROWSE_RESULT_LIMIT, BROWSE_SCAN_LIMIT, HOST_EXEC_OUTPUT_LIMIT, IMAGE_MAX_BYTES,
+    LIST_ENTRY_LIMIT, MAX_PATH_LEN, MAX_QUERY_LEN, MAX_TOOL_OUTPUT_BYTES, READ_CHUNK_BYTES,
+    READ_DEFAULT_LIMIT, READ_DEFAULT_OFFSET, READ_MAX_LIMIT, READ_MIN_LIMIT, SEARCH_FILE_BYTES,
+};
 
 #[cfg(test)]
 mod cov_lib_private {

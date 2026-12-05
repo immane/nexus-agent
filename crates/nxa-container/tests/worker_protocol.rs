@@ -45,8 +45,12 @@ fn response_expansion_is_bounded_before_writing() {
 
 #[test]
 fn read_pagination_round_trips_and_remains_closed_and_jailed() {
-    let arguments = json!({"path":"sub/file", "offset":8192, "limit":16384});
-    let wire = json!({"version":2,"operation":"host_read","arguments":arguments,"output_limit":20000,"tools":{"list_entry_limit":10000,"search_file_bytes":1048576}});
+    let arguments = json!({
+        "path":"sub/file",
+        "offset": nxa_core::READ_DEFAULT_LIMIT,
+        "limit": nxa_core::READ_MAX_LIMIT
+    });
+    let wire = json!({"version":2,"operation":"host_read","arguments":arguments,"output_limit":20000,"tools":{"list_entry_limit":nxa_core::LIST_ENTRY_LIMIT,"search_file_bytes":nxa_core::SEARCH_FILE_BYTES}});
     let request = read_request(&mut Cursor::new(wire.to_string())).unwrap();
     assert_eq!(request.arguments, arguments);
     assert!(validate_workspace_paths(&request.operation, &request.arguments).is_ok());
@@ -56,11 +60,11 @@ fn read_pagination_round_trips_and_remains_closed_and_jailed() {
         json!({"path":"a","offset":null}),
         json!({"path":"a","offset":9223372036854775808_u64}),
         json!({"path":"a","limit":0}),
-        json!({"path":"a","limit":16385}),
+        json!({"path":"a","limit":nxa_core::READ_MAX_LIMIT + 1}),
         json!({"path":"a","limit":"10"}),
         json!({"path":"a","offset":0,"extra":true}),
     ] {
-        let wire = json!({"version":2,"operation":"host_read","arguments":arguments,"output_limit":20000,"tools":{"list_entry_limit":10000,"search_file_bytes":1048576}});
+        let wire = json!({"version":2,"operation":"host_read","arguments":arguments,"output_limit":20000,"tools":{"list_entry_limit":nxa_core::LIST_ENTRY_LIMIT,"search_file_bytes":nxa_core::SEARCH_FILE_BYTES}});
         assert!(
             read_request(&mut Cursor::new(wire.to_string())).is_err(),
             "{arguments}"
@@ -69,7 +73,7 @@ fn read_pagination_round_trips_and_remains_closed_and_jailed() {
     assert!(
         validate_workspace_paths(
             "host_read",
-            &json!({"path":"../secret","offset":8192,"limit":4})
+            &json!({"path":"../secret","offset":nxa_core::READ_DEFAULT_LIMIT,"limit":nxa_core::READ_MIN_LIMIT})
         )
         .is_err()
     );

@@ -397,7 +397,7 @@ mod tests {
             },
             ToolsSettings {
                 network_access: true,
-                list_entry_limit: 10001,
+                list_entry_limit: nxa_core::LIST_ENTRY_LIMIT + 1,
                 search_file_bytes: 1,
             },
             ToolsSettings {
@@ -408,7 +408,7 @@ mod tests {
             ToolsSettings {
                 network_access: true,
                 list_entry_limit: 1,
-                search_file_bytes: 1048577,
+                search_file_bytes: nxa_core::SEARCH_FILE_BYTES + 1,
             },
         ] {
             assert!(matches!(
@@ -444,14 +444,17 @@ mod tests {
         let decoded: Value = serde_json::from_slice(&client.transport.request).unwrap();
         assert_eq!(
             decoded,
-            json!({"version":PROTOCOL_VERSION,"operation":"host_write","arguments":{"path":"a","content":"x"},"output_limit":12,"tools":{"list_entry_limit":10000,"search_file_bytes":1048576}})
+            json!({"version":PROTOCOL_VERSION,"operation":"host_write","arguments":{"path":"a","content":"x"},"output_limit":12,"tools":{"list_entry_limit":nxa_core::LIST_ENTRY_LIMIT,"search_file_bytes":nxa_core::SEARCH_FILE_BYTES}})
         );
         for (op, args) in [
             ("host_read", json!({"path":"a"})),
-            ("host_read", json!({"path":"a","offset":8192,"limit":16384})),
             (
                 "host_read",
-                json!({"path":"a","offset":8192.0,"limit":16384.0}),
+                json!({"path":"a","offset":nxa_core::READ_DEFAULT_LIMIT,"limit":nxa_core::READ_MAX_LIMIT}),
+            ),
+            (
+                "host_read",
+                json!({"path":"a","offset":nxa_core::READ_DEFAULT_LIMIT as f64,"limit":nxa_core::READ_MAX_LIMIT as f64}),
             ),
             ("host_list", json!({"path":"a"})),
             ("host_search", json!({"path":"a","query":"q"})),
@@ -475,7 +478,7 @@ mod tests {
             response: frame(&json!({"status":"Succeeded","effect":"KnownNotApplied","content":content,"truncated":true}).to_string()),
             ..Fake::default()
         });
-        let args = json!({"path":"a","offset":8192,"limit":4});
+        let args = json!({"path":"a","offset":nxa_core::READ_DEFAULT_LIMIT,"limit":nxa_core::READ_MIN_LIMIT});
         let outcome = client
             .execute(
                 "host_read",

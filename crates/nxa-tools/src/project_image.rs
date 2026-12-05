@@ -6,9 +6,11 @@ use std::path::{Component, Path};
 
 use nxa_permissions::DirectoryPolicy;
 
+use crate::contract::{
+    BROWSE_RESULT_LIMIT, BROWSE_SCAN_LIMIT, IMAGE_MAX_BYTES, MAX_PATH_LEN, MAX_QUERY_LEN,
+    image_extension, image_matches,
+};
 use crate::fs_access::BoundRoot;
-
-const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Lists directory entries and reads supported images under one pinned project root.
 pub struct ProjectImageReader {
@@ -34,8 +36,6 @@ impl ProjectImageReader {
     pub fn browse(&self, directory: &str, query: &str) -> Option<Vec<(String, bool)>> {
         use rustix::fs::{Dir, FileType};
 
-        const MAX_VISITED: usize = 4096;
-        const MAX_RESULTS: usize = 80;
         let safe = |text: &str| {
             !text.chars().any(|c| {
                 c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -44,7 +44,11 @@ impl ProjectImageReader {
         let hidden = |name: &str| {
             name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "vendor")
         };
-        if directory.len() > 4096 || query.len() > 256 || !safe(directory) || !safe(query) {
+        if directory.len() > MAX_PATH_LEN
+            || query.len() > MAX_QUERY_LEN
+            || !safe(directory)
+            || !safe(query)
+        {
             return None;
         }
         if !directory.is_empty() && directory.split('/').any(|p| p.is_empty() || hidden(p)) {
@@ -65,7 +69,7 @@ impl ProjectImageReader {
         let entries = Dir::read_from(&fd).ok()?;
         let query = query.to_lowercase();
         let mut results = Vec::new();
-        for entry in entries.take(MAX_VISITED).flatten() {
+        for entry in entries.take(BROWSE_SCAN_LIMIT).flatten() {
             let Some(name) = entry.file_name().to_str().ok() else {
                 continue;
             };
@@ -82,14 +86,14 @@ impl ProjectImageReader {
             }
         }
         results.sort_unstable_by(|(a, ad), (b, bd)| bd.cmp(ad).then_with(|| a.cmp(b)));
-        results.truncate(MAX_RESULTS);
+        results.truncate(BROWSE_RESULT_LIMIT);
         Some(results)
     }
 
     /// Returns bounded bytes for a regular image in this project, or no preview.
     /// SVG bytes are untrusted and must only be decoded in an image context.
     pub fn read(&self, raw: &str) -> Option<Vec<u8>> {
-        if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+        if raw.is_empty() || raw.len() > MAX_PATH_LEN || raw.chars().any(char::is_control) {
             return None;
         }
         let path = Path::new(raw);
@@ -104,36 +108,23 @@ impl ProjectImageReader {
         {
             return None;
         }
-        let extension = relative.extension()?.to_str()?.to_ascii_lowercase();
-        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "svg") {
-            return None;
-        }
+        let extension = image_extension(relative)?;
         let path = self.policy.root().join(relative);
         if self.policy.is_protected(&path) {
             return None;
         }
         let file = self.root.open_file(&path).ok()?;
         let metadata = file.metadata().ok()?;
-        if metadata.nlink() != 1 || metadata.len() > MAX_IMAGE_BYTES {
+        if metadata.nlink() != 1 || metadata.len() > IMAGE_MAX_BYTES {
             return None;
         }
         let mut bytes = Vec::new();
-        file.take(MAX_IMAGE_BYTES + 1)
+        file.take(IMAGE_MAX_BYTES + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+        if bytes.is_empty() || bytes.len() as u64 > IMAGE_MAX_BYTES {
             return None;
         }
-        let matches_image = match extension.as_str() {
-            "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-            "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-            "svg" => std::str::from_utf8(&bytes).is_ok_and(|text| {
-                let text = text.trim_start_matches('\u{feff}').trim_start();
-                text.starts_with('<') && text.contains("<svg")
-            }),
-            _ => false,
-        };
-        matches_image.then_some(bytes)
+        image_matches(&extension, &bytes).then_some(bytes)
     }
 }

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use nxa_config::ToolsSettings;
 use nxa_core::{
-    ApprovedScope, CallId, ExecutionStatus, M0_REVISION, NormalizedArgs, RunId, ToolCall,
-    ToolContext, ToolId, ToolPort, TurnId,
+    ApprovedScope, CallId, ExecutionStatus, LIST_ENTRY_LIMIT, M0_REVISION, NormalizedArgs, RunId,
+    SEARCH_FILE_BYTES, ToolCall, ToolContext, ToolId, ToolPort, TurnId,
 };
 use nxa_tools::{ScopedLister, ScopedSearcher};
 
@@ -204,7 +204,7 @@ fn adapters_and_factories_reject_invalid_operational_settings() {
             ..ToolsSettings::default()
         },
         ToolsSettings {
-            list_entry_limit: 10_001,
+            list_entry_limit: LIST_ENTRY_LIMIT + 1,
             ..ToolsSettings::default()
         },
         ToolsSettings {
@@ -212,7 +212,7 @@ fn adapters_and_factories_reject_invalid_operational_settings() {
             ..ToolsSettings::default()
         },
         ToolsSettings {
-            search_file_bytes: 1_048_577,
+            search_file_bytes: SEARCH_FILE_BYTES + 1,
             ..ToolsSettings::default()
         },
     ] {

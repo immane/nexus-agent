@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use nxa_core::{
     ApprovedScope, CallId, EffectState, Evidence, ExecutionStatus, Limits, M0_REVISION,
-    NormalizedArgs, RunId, ToolCall, ToolContext, ToolId, ToolPort, TurnId,
+    NormalizedArgs, READ_DEFAULT_LIMIT, READ_MAX_LIMIT, RunId, ToolCall, ToolContext, ToolId,
+    ToolPort, TurnId,
 };
 use nxa_tools::ScopedReader;
 
@@ -277,12 +278,14 @@ fn non_utf8_content_fails_without_mangling() {
 #[test]
 fn bounded_read_cut_inside_utf8_preserves_text_and_truncation() {
     let root = TempRoot::new();
-    let cap = 8192;
+    let cap = READ_DEFAULT_LIMIT;
     let mut text = "x".repeat(cap - 1);
     text.push_str("中文");
     root.file("big-utf8.txt", text.as_bytes());
-    let outcome =
-        reader_for(&root).execute(&call(r#"{"path":"big-utf8.txt"}"#), &context(16384, false));
+    let outcome = reader_for(&root).execute(
+        &call(r#"{"path":"big-utf8.txt"}"#),
+        &context(READ_MAX_LIMIT, false),
+    );
     assert_eq!(outcome.status(), ExecutionStatus::Succeeded);
     assert!(outcome.is_truncated());
     assert_eq!(
@@ -314,7 +317,7 @@ fn default_pages_bound_large_single_lines_and_reconstruct_the_whole_file() {
             &context(Limits::M0_TEST_TOOL_OUTPUT_BYTES, false),
         );
         assert_eq!(outcome.status(), ExecutionStatus::Succeeded);
-        assert!(outcome.content().len() <= 8192 + 64);
+        assert!(outcome.content().len() <= READ_DEFAULT_LIMIT + 64);
         if !outcome.is_truncated() {
             reconstructed.push_str(outcome.content());
             break;
@@ -363,12 +366,20 @@ fn explicit_pages_eof_and_invalid_options_are_honest() {
         r#""offset":null"#,
         r#""limit":0"#,
         r#""limit":3"#,
-        r#""limit":16385"#,
         r#""limit":4.5"#,
-        r#""limit":16384.1"#,
         r#""limit":"4""#,
         r#""other":1"#,
         r#""offset":5"#,
+    ] {
+        let outcome = reader.execute(
+            &call(&format!(r#"{{"path":"page.txt",{extra}}}"#)),
+            &context(4096, false),
+        );
+        assert_eq!(outcome.status(), ExecutionStatus::Failed, "{extra}");
+    }
+    for extra in [
+        format!(r#""limit":{}"#, READ_MAX_LIMIT + 1),
+        format!(r#""limit":{}.1"#, READ_MAX_LIMIT),
     ] {
         let outcome = reader.execute(
             &call(&format!(r#"{{"path":"page.txt",{extra}}}"#)),
@@ -384,12 +395,17 @@ fn maximum_page_and_tiny_output_budgets_stay_bounded() {
     root.file("large.txt", &vec![b'x'; 20_000]);
     let reader = reader_for(&root);
     let outcome = reader.execute(
-        &call(r#"{"path":"large.txt","limit":16384}"#),
+        &call(&format!(
+            r#"{{"path":"large.txt","limit":{READ_MAX_LIMIT}}}"#
+        )),
         &context(32_000, false),
     );
     assert_eq!(
         outcome.content(),
-        format!("[more; next_offset=16384]\n{}", "x".repeat(16384))
+        format!(
+            "[more; next_offset={READ_MAX_LIMIT}]\n{}",
+            "x".repeat(READ_MAX_LIMIT)
+        )
     );
     for budget in [1, 4, 20] {
         let outcome = reader.execute(&call(r#"{"path":"large.txt"}"#), &context(budget, false));

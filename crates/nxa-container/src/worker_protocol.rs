@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_REQUEST_BYTES: usize = 1_048_576;
-pub const MAX_OUTPUT_BYTES: usize = 262_144;
+pub const MAX_OUTPUT_BYTES: usize = nxa_core::MAX_TOOL_OUTPUT_BYTES;
 // A JSON string can expand each input byte to six ASCII bytes (`\\u00XX`).
 // Leave room for the response object and its metadata as well.
 pub const MAX_RESPONSE_BYTES: usize = MAX_OUTPUT_BYTES * 6 + 256;
@@ -328,7 +328,9 @@ mod tests {
                 _ => unreachable!(),
             };
             let input = format!(
-                r#"{{"version":2,"operation":"{operation}","arguments":{arguments},"output_limit":64,"tools":{{"list_entry_limit":10000,"search_file_bytes":1048576}}}}"#
+                r#"{{"version":2,"operation":"{operation}","arguments":{arguments},"output_limit":64,"tools":{{"list_entry_limit":{},"search_file_bytes":{}}}}}"#,
+                nxa_core::LIST_ENTRY_LIMIT,
+                nxa_core::SEARCH_FILE_BYTES
             );
             assert_eq!(frame(&input).unwrap().operation, operation);
         }
@@ -336,15 +338,24 @@ mod tests {
 
     #[test]
     fn read_pages_accept_integral_numbers_and_reject_fractional_values() {
+        let max_limit = nxa_core::READ_MAX_LIMIT;
         for (arguments, valid) in [
-            (r#"{"path":"a","offset":0.0,"limit":16384.0}"#, true),
-            (r#"{"path":"a","offset":8e0,"limit":4e0}"#, true),
-            (r#"{"path":"a","offset":1.5,"limit":4.0}"#, false),
-            (r#"{"path":"a","offset":0.0,"limit":4.5}"#, false),
-            (r#"{"path":"a","offset":9223372036854775808.0}"#, false),
+            (
+                format!(r#"{{"path":"a","offset":0.0,"limit":{max_limit}.0}}"#),
+                true,
+            ),
+            (r#"{"path":"a","offset":8e0,"limit":4e0}"#.to_owned(), true),
+            (r#"{"path":"a","offset":1.5,"limit":4.0}"#.to_owned(), false),
+            (r#"{"path":"a","offset":0.0,"limit":4.5}"#.to_owned(), false),
+            (
+                r#"{"path":"a","offset":9223372036854775808.0}"#.to_owned(),
+                false,
+            ),
         ] {
             let input = format!(
-                r#"{{"version":2,"operation":"host_read","arguments":{arguments},"output_limit":64,"tools":{{"list_entry_limit":10000,"search_file_bytes":1048576}}}}"#
+                r#"{{"version":2,"operation":"host_read","arguments":{arguments},"output_limit":64,"tools":{{"list_entry_limit":{},"search_file_bytes":{}}}}}"#,
+                nxa_core::LIST_ENTRY_LIMIT,
+                nxa_core::SEARCH_FILE_BYTES
             );
             assert_eq!(frame(&input).is_ok(), valid, "{arguments}");
         }
@@ -400,11 +411,17 @@ mod tests {
             assert!(frame(&wire).is_err(), "{wire}");
         }
         for (field, invalid) in [
-            ("list_entry_limit", "10001"),
-            ("search_file_bytes", "1048577"),
+            (
+                "list_entry_limit",
+                (nxa_core::LIST_ENTRY_LIMIT + 1).to_string(),
+            ),
+            (
+                "search_file_bytes",
+                (nxa_core::SEARCH_FILE_BYTES + 1).to_string(),
+            ),
         ] {
             for invalid in [
-                invalid,
+                invalid.as_str(),
                 "0",
                 "-1",
                 "1.5",
@@ -427,8 +444,12 @@ mod tests {
             }
         }
         for tools in [
-            r#"{"list_entry_limit":1,"search_file_bytes":1}"#,
-            r#"{"list_entry_limit":10000,"search_file_bytes":1048576}"#,
+            r#"{"list_entry_limit":1,"search_file_bytes":1}"#.to_owned(),
+            format!(
+                r#"{{"list_entry_limit":{},"search_file_bytes":{}}}"#,
+                nxa_core::LIST_ENTRY_LIMIT,
+                nxa_core::SEARCH_FILE_BYTES
+            ),
         ] {
             let wire = format!(
                 r#"{{"version":2,"operation":"host_read","arguments":{{"path":"a"}},"output_limit":10,"tools":{tools}}}"#

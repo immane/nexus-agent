@@ -64,7 +64,7 @@ impl Limits {
     /// M0-TEST: streamed tool-argument assembly budget in bytes. Not a product default.
     pub const M0_TEST_ARG_ASSEMBLY_BYTES: usize = 65_536;
     /// M0-TEST: tool output budget in bytes, shared by progress and final. Not a product default.
-    pub const M0_TEST_TOOL_OUTPUT_BYTES: usize = 262_144;
+    pub const M0_TEST_TOOL_OUTPUT_BYTES: usize = crate::tool_contract::MAX_TOOL_OUTPUT_BYTES;
     /// M0-TEST: event data channel capacity. Not a product default.
     pub const M0_TEST_EVENT_DATA_CAPACITY: usize = 1_024;
     /// M0-TEST: event control channel capacity. Not a product default.
